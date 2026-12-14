@@ -50,7 +50,7 @@ env:
   # produced. file and unzip are only for the "show what was produced" step.
   APT_DEPS: >-
     gcc make git pkg-config libusb-1.0-0-dev python3 python3-pip
-    autoconf automake libtool qemu-user qemu-user-static
+    autoconf automake libtool qemu-user
     file unzip
 
 jobs:
@@ -451,7 +451,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-user-static file unzip >/dev/null
+          sudo apt-get install -y -qq qemu-user file unzip >/dev/null
           sha=$(git rev-parse HEAD)
           rm -rf unz jniLibs && mkdir -p unz
           echo "--- artifact layout"; find dist -type f | sort
@@ -467,14 +467,17 @@ jobs:
               echo "::error::$abi: libspdhost.so is not a static $want executable"; exit 1 ;; esac
             # The core must say which commit built it, and it must be this one:
             # the APK and the zips come from one SHA (plan A3).
-            caps=$($qemu "jniLibs/$abi/libspdhost.so" caps </dev/null)
+            # qemu-user ships qemu-arm; older images' qemu-user-static ships
+            # qemu-arm-static. Take whichever the runner has.
+            q=$(command -v "$qemu" || command -v "$qemu-static") || { echo "::error::no $qemu on this runner"; exit 1; }
+            caps=$("$q" "jniLibs/$abi/libspdhost.so" caps </dev/null)
             got=$(printf '%s\n' "$caps" | sed -n 's/^build_sha=//p')
             printf '%s\n' "$caps" | grep -qx end || { echo "::error::$abi: caps output has no end line"; exit 1; }
             [ "$got" = "$sha" ] || { echo "::error::$abi: caps build_sha=$got, expected $sha"; exit 1; }
             echo "$abi: caps build_sha=$got"
           done <<'ABIS'
-          armeabi-v7a spdhost-arm32 qemu-arm-static ARM,
-          arm64-v8a spdhost-arm64 qemu-aarch64-static aarch64
+          armeabi-v7a spdhost-arm32 qemu-arm ARM,
+          arm64-v8a spdhost-arm64 qemu-aarch64 aarch64
           ABIS
           (cd jniLibs && sha256sum */libspdhost.so | tee SHA256SUMS)
           echo "short=$(printf '%s' "$sha" | cut -c1-7)" >>"$GITHUB_OUTPUT"
