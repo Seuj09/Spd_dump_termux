@@ -91,8 +91,9 @@ static void usage(void)
 		"                      runs; exit status is 1 and failures are listed\n"
 		"  --no-line-state     skip the smartphone line-state control transfer\n"
 		"  --yes               do not prompt before write / erase / repartition / reboot-*\n"
-		"                      Does NOT authorize verity, frp-reset, or danger-erase.\n"
-		"  --dangerous         authorize those three without a typed word. The menu\n"
+		"                      Does NOT authorize verity, frp-reset, danger-erase, or a\n"
+		"                      repartition that moves rows before the last.\n"
+		"  --dangerous         authorize those without a typed word. The menu\n"
 		"                      never passes this. A terminal user types dangerous.\n"
 		"  --confirm-token SHA256  authorize ONE misc write (reboot-*, write-part\n"
 		"                      misc; for set-active the sha256 of its patch\n"
@@ -2264,7 +2265,7 @@ static void plan_walk(struct pctx *P, int argc, char **argv, int first)
 			need(argc, i, 1, "repartition");
 			bind_file(P, i + 1, sha, &size);
 			snprintf(num, sizeof(num), "%llu", (unsigned long long)size);
-			add_step(P, a, PLAN_YES, "repartition", "table", "-", "-", num, NULL, "repartition from");
+			add_step(P, a, PLAN_DANGEROUS, "repartition", "table", "-", "-", num, NULL, "repartition from");
 			i += 2;
 		} else if (!strcmp(cmd, "set-active")) {
 			int bcb_kind = -1;
@@ -3746,9 +3747,24 @@ static int spdhost_main(int argc, char **argv)
 			}
 			/* R2: the diff and every refusal come before the question, so
 			 * the answer is given to what will actually be sent. */
-			if (spd_repartition_preview(io, argv[i + 1], NULL))
-				return 1;
-			confirm(yes, "repartition from", argv[i + 1]);
+			{
+				int moved = 0;
+				if (spd_repartition_preview(io, argv[i + 1], &moved))
+					return 1;
+				/* A row that moves takes its data with it (prodnv, persist, l_fixnv*:
+				 * IMEI and calibration), the same loss danger-erase asks the typed word
+				 * for, so --yes does not cover it. A plan cannot know that before the
+				 * live table is read, so a planned repartition is a dangerous step. */
+				if (moved || plan_mode) {
+					char what[96];
+					if (moved)
+						snprintf(what, sizeof(what), "repartition: %d row(s) move, with their data", moved);
+					else
+						snprintf(what, sizeof(what), "repartition from %s", argv[i + 1]);
+					confirm_dangerous(what, "repartition");
+				} else
+					confirm(yes, "repartition from", argv[i + 1]);
+			}
 			if (spd_repartition_xml(io, argv[i + 1]))
 				return 1;
 			i += 2;

@@ -2415,11 +2415,14 @@ static int repart_check(struct spd *io, const struct spd_xml_part *list, int n, 
 	if (moved_out)
 		*moved_out = 0;
 	/* H1: a 0 before the last row is a partition of nothing, and every one
-	 * after it moves down. The last row may be anything ("take the rest"). */
+	 * after it moves down. 0xffffffff is "take the rest", so before the last row
+	 * it would leave nothing for the rows after it, and the capacity check below
+	 * cannot catch it when the live last row has no size. */
 	for (i = 0; i + 1 < n; i++) {
-		if (list[i].size == 0) {
-			fprintf(stderr, "repartition: row %d %s has size 0; only the last row may be 0"
-				" or 0xffffffff. Refused; nothing was sent.\n", i + 1, list[i].name);
+		if (list[i].size == 0 || list[i].size == 0xffffffffu) {
+			fprintf(stderr, "repartition: row %d %s has size %s; only the last row may be 0"
+				" or 0xffffffff. Refused; nothing was sent.\n", i + 1, list[i].name,
+				list[i].size ? "0xffffffff" : "0");
 			return -1;
 		}
 	}

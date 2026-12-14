@@ -75,7 +75,7 @@ check "H1 repartition XML: a 0 row before the last is refused, nothing sent (rc 
 	bash -c "[ $rc != 0 ] && ! grep -qE '^SEQ 0b ' sh_h1zero.seq && grep -q 'has size 0' sh_h1zero.log"
 printf '%s\n' '<Partitions>' '    <Partition id="boot" size="4"/>' \
 	'    <Partition id="userdata" size="0"/>' '</Partitions>' > lastzero.xml
-sh h1last --part-xml=bk repartition lastzero.xml; rc=$?
+sh h1last --dangerous --part-xml=bk repartition lastzero.xml; rc=$?
 check "H1 repartition XML: 0 on the last row is still allowed (rc $rc)" \
 	bash -c "[ $rc = 0 ] && grep -qE '^SEQ 0b ' sh_h1last.seq"
 

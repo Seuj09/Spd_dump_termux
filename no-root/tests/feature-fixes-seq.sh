@@ -137,7 +137,7 @@ sh r2same --yes --part-xml=bk repartition same.xml; rc=$?
 check "R2: an XML equal to the live table is sent, diff says every row matches (rc $rc)" \
 	bash -c "[ $rc = 0 ] && [ \$(grep -cE '^SEQ 0b ' sh_r2same.seq) = 1 ] && grep -q 'every row before the last matches' sh_r2same.log &&
 		grep -qE '^  3 +boot 4 @2 +boot 4 @2 +same' sh_r2same.log && grep -q 'backup of the current table: bk/partition_' sh_r2same.log"
-sh r2grow --yes --part-xml=bk repartition grow.xml; rc=$?
+sh r2grow --yes --dangerous --part-xml=bk repartition grow.xml; rc=$?
 check "R2: a grown row shows old/new size and start, and the rows it moves (rc $rc)" \
 	bash -c "[ $rc = 0 ] && grep -qE '^  3 +boot 4 @2 +boot 8 @2 +SIZE CHANGED' sh_r2grow.log &&
 		grep -qE '^  4 +super 8 @6 +super 8 @10 +MOVED' sh_r2grow.log && grep -q 'WARNING 2 row(s) before the last differ' sh_r2grow.log"
@@ -169,7 +169,7 @@ check "R2: an unverified table unit blocks the repartition (rc $rc)" \
 sh r2ask --part-xml=bk repartition grow.xml; rc=$?
 check "R2: the diff is printed before the confirm question (rc $rc)" \
 	bash -c "[ $rc != 0 ] && ! grep -qE '^SEQ 0b ' sh_r2ask.seq &&
-		awk '/SIZE CHANGED/{d=NR} /refusing repartition from/{q=NR} END{exit !(d && q && d < q)}' sh_r2ask.log"
+		awk '/SIZE CHANGED/{d=NR} /refusing repartition/{q=NR} END{exit !(d && q && d < q)}' sh_r2ask.log"
 
 # ---- U2: the menu's erase session, bak first ------------------------------------------------
 printf '%s\n' 'splloader 256' 'splloader_bak 256' 'misc 1024' 'uboot 1024' 'boot 4096' 'userdata 8192' > ptu

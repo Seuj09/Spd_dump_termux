@@ -65,7 +65,7 @@ awk 'f&&/SEQ 02/{print; exit} /6c005f006600690078006e0076003100/{f=1}' sh_wnv.se
 check "fixnv1 MIDST matches spd_dump" bash -c '[ -s a_mid ] && diff -q a_mid b_mid >/dev/null'
 
 MOCK_PTABLE=$tmp/ptbig sd rep skip_confirm 1 repartition parts.xml; sdrc=$?
-MOCK_PTABLE=$tmp/ptbig sh rep --part-xml=bk repartition parts.xml; shrc=$?
+MOCK_PTABLE=$tmp/ptbig sh rep --dangerous --part-xml=bk repartition parts.xml; shrc=$?
 awk '/^SEQ 0b /{print; exit}' sd_rep.seq > a_rep
 awk '/^SEQ 0b /{print; exit}' sh_rep.seq > b_rep
 check "repartition packet matches spd_dump (rc $sdrc/$shrc)" \
@@ -96,11 +96,11 @@ sh old parts pt.txt write-part metadata grow.img; rc=$?
 check "the same file is refused before the repartition, so the growth is what fits it (rc $rc)" \
 	bash -c "[ $rc != 0 ] && grep -q 'nothing sent' sh_old.log &&
 		! grep -q 'write metadata: 2097152 bytes from' sh_old.log"
-MOCK_PTABLE=$tmp/ptbig sh grow --part-xml=bk parts pt.txt repartition grow.xml write-part metadata grow.img; rc=$?
+MOCK_PTABLE=$tmp/ptbig sh grow --dangerous --part-xml=bk parts pt.txt repartition grow.xml write-part metadata grow.img; rc=$?
 check "a write after a repartition uses the new size, not the old one (rc $rc)" \
 	bash -c "[ $rc = 0 ] && grep -q 'write metadata: 2097152 bytes' sh_grow.log &&
 		grep -qE '^SEQ 01 len=76 ' sh_grow.seq"
-MOCK_PTABLE=$tmp/ptbig sh add --part-xml=bk parts pt.txt repartition grow.xml write-part newpart newpart.img; rc=$?
+MOCK_PTABLE=$tmp/ptbig sh add --dangerous --part-xml=bk parts pt.txt repartition grow.xml write-part newpart newpart.img; rc=$?
 check "a partition added by the repartition resolves in the same session (rc $rc)" \
 	bash -c "[ $rc = 0 ] && grep -q 'write newpart: ' sh_add.log &&
 		! grep -q 'not in the live partition table' sh_add.log"
@@ -114,7 +114,7 @@ for n in (129, 863):
         ''.join('    <Partition id="p%03d" size="16"/>\n' % i for i in range(n)) +
         '</Partitions>\n')
 PY
-MOCK_PTABLE=$tmp/ptbig sh n129 --part-xml=bk repartition n129.xml; rc=$?
+MOCK_PTABLE=$tmp/ptbig sh n129 --dangerous --part-xml=bk repartition n129.xml; rc=$?
 check "129 entries: past spd_dump's 128-entry table, and still sent (rc $rc)" \
 	bash -c "[ $rc = 0 ] && grep -qE '^SEQ 0b len=9804 ' sh_n129.seq"
 MOCK_PTABLE=$tmp/ptbig sh n863 --part-xml=bk repartition n863.xml; rc=$?
@@ -298,7 +298,7 @@ check "a zero-size row is refused with a clear error instead of hanging (rc $rc)
 # and it has to parse whole: 73 entries is 5548 bytes, well inside the 862 the
 # 16-bit frame allows, and none of its names or sizes may be dropped.
 cp "$root/tests/repart-super10g.xml" .
-MOCK_PTABLE=$tmp/ptbig sh real --part-xml=bk repartition repart-super10g.xml; rc=$?
+MOCK_PTABLE=$tmp/ptbig sh real --dangerous --part-xml=bk repartition repart-super10g.xml; rc=$?
 check "the real 5 GB -> 10 GB super table is sent whole (73 entries, rc $rc)" \
 	bash -c "[ $rc = 0 ] && grep -qE '^SEQ 0b len=5548 ' sh_real.seq &&
 		grep -q 'repartition: \[46\] super size=10000' sh_real.log &&

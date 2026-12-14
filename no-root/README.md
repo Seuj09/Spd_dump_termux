@@ -147,7 +147,7 @@ Three levels of gate, in increasing order:
 
 | Gate | Covers | Notes |
 |---|---|---|
-| typed `yes` (or `--yes`) | `write-part`, `w-force`, `write-files`, `write-parts*`, `repartition`, `set-active`, `reboot-*` | `--yes` is for CLI automation. `reset` and `power-off` are sent with no second prompt, the same as spd_dump; the menu asks before it runs them |
+| typed `yes` (or `--yes`) | `write-part`, `w-force`, `write-files`, `write-parts*`, `repartition`, `set-active`, `reboot-*` | `--yes` is for CLI automation. A `repartition` whose diff moves rows before the last is not covered by it: it asks for the typed `dangerous`.  `reset` and `power-off` are sent with no second prompt, the same as spd_dump; the menu asks before it runs them |
 | the word `dangerous` (or `--dangerous`) | `verity`, `frp-reset`, `danger-erase` | `--yes` is **not** enough; without a terminal they send nothing unless `--dangerous` is passed |
 | `--confirm-token SHA256` | the misc write it is passed with | authorizes one misc write whose exact bytes hash to that value; a second misc write in the same session is refused |
 
