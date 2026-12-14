@@ -485,10 +485,65 @@ int spd_confirm_read(int yes, const char *what)
  * --dangerous does (tests and a caller that already took the word). */
 static int dangerous_ok;
 
-static void confirm_dangerous(const char *what)
+/* A typed "dangerous" covers the dangerous steps its prompt NAMED, not the rest
+ * of the process. The prompt lists every dangerous step still ahead in argv and
+ * only those are let through afterwards, so a chain (the unlock session erases
+ * splloader_bak and then splloader) is answered once, while a step the prompt
+ * never listed asks again. */
+#define DANGER_MAX 8
+static char danger_key[DANGER_MAX][96];
+static int danger_nkey;
+static int g_argc;
+static char **g_argv;
+
+static int danger_authorized(const char *key)
 {
-	char buf[64], prompt[320], hex[3 * 64 + 1];
-	int in_fd = -1, out_fd = -1, tty = -1, n, k;
+	int k;
+	for (k = 0; k < danger_nkey; k++)
+		if (!strcmp(danger_key[k], key))
+			return 1;
+	return 0;
+}
+
+static void danger_remember(const char *key)
+{
+	if (danger_nkey < DANGER_MAX && !danger_authorized(key))
+		snprintf(danger_key[danger_nkey++], sizeof(danger_key[0]), "%s", key);
+}
+
+/* The dangerous step spelled at argv[j]: its authorization key and the words
+ * the prompt shows. 0 when argv[j] is not one. Same arity as the command loop:
+ * danger-erase NAME, frp-reset DIR, verity 0|1. */
+static int danger_step_at(int j, char *key, size_t ksz, char *label, size_t lsz)
+{
+	const char *c = g_argv[j];
+	const char *a = j + 1 < g_argc ? g_argv[j + 1] : NULL;
+
+	if (!a)
+		return 0;
+	if (!strcmp(c, "danger-erase")) {
+		snprintf(key, ksz, "danger-erase %s", a);
+		snprintf(label, lsz, "erase %s", a);
+		return 1;
+	}
+	if (!strcmp(c, "frp-reset")) {
+		snprintf(key, ksz, "frp-reset");
+		snprintf(label, lsz, "reset FRP");
+		return 1;
+	}
+	if (!strcmp(c, "verity") && (!strcmp(a, "0") || !strcmp(a, "1"))) {
+		snprintf(key, ksz, "verity %s", a);
+		snprintf(label, lsz, "%s verity", a[0] == '0' ? "disable" : "enable");
+		return 1;
+	}
+	return 0;
+}
+
+static void confirm_dangerous(const char *what, const char *key)
+{
+	char buf[64], prompt[1024], hex[3 * 64 + 1];
+	char pkey[DANGER_MAX][96], plabel[DANGER_MAX][96];
+	int in_fd = -1, out_fd = -1, tty = -1, n, k, j, npend = 0;
 
 	if (plan_mode) {
 		plan_gate(2, what, what, NULL, 0);
@@ -498,7 +553,26 @@ static void confirm_dangerous(const char *what)
 		fprintf(stderr, "DANGEROUS confirmed via --dangerous: %s\n", what);
 		return;
 	}
+	if (danger_authorized(key)) {
+		fprintf(stderr, "spdhost: DANGEROUS confirmed earlier in this run: %s\n", what);
+		return;
+	}
 	fprintf(stderr, "spdhost: DANGEROUS: %s. --yes does not authorize this.\n", what);
+	/* Every other dangerous step still ahead in argv goes on the same prompt. */
+	for (j = cur_argi + 1; cur_argi >= 0 && j < g_argc && npend < DANGER_MAX; j++) {
+		char sk[96], sl[96];
+		int dup = 0;
+		if (!danger_step_at(j, sk, sizeof(sk), sl, sizeof(sl)) || !strcmp(sk, key))
+			continue;
+		for (k = 0; k < npend; k++)
+			if (!strcmp(pkey[k], sk))
+				dup = 1;
+		if (dup)
+			continue;
+		memcpy(pkey[npend], sk, sizeof(sk));
+		memcpy(plabel[npend], sl, sizeof(sl));
+		npend++;
+	}
 	tty = open("/dev/tty", O_RDWR | O_NOCTTY | O_CLOEXEC);
 	if (isatty(STDIN_FILENO))
 		in_fd = STDIN_FILENO;
@@ -509,7 +583,11 @@ static void confirm_dangerous(const char *what)
 		exit(1);
 	}
 	out_fd = tty >= 0 ? tty : STDIN_FILENO;
-	snprintf(prompt, sizeof(prompt), "spdhost: type dangerous to %s: ", what);
+	n = snprintf(prompt, sizeof(prompt), "spdhost: type dangerous to %s", what);
+	for (k = 0; k < npend && n > 0 && (size_t)n < sizeof(prompt); k++)
+		n += snprintf(prompt + n, sizeof(prompt) - (size_t)n, "; then %s", plabel[k]);
+	if (n > 0 && (size_t)n < sizeof(prompt))
+		snprintf(prompt + n, sizeof(prompt) - (size_t)n, ": ");
 	put_fd(out_fd, prompt);
 	fprintf(stderr, "%s(waiting for input on the terminal)\n", prompt);
 	n = read_line_fd(in_fd, buf, sizeof(buf));
@@ -524,10 +602,11 @@ static void confirm_dangerous(const char *what)
 			l--;
 		buf[l] = 0;
 		if (strcmp(buf, "dangerous") == 0) {
-			/* One typed word covers the rest of this process. The unlock
-			 * session erases splloader_bak and then splloader; a second
-			 * refusal would exit after the first erase. */
-			dangerous_ok = 1;
+			/* The typed word covers this step and the ones the prompt
+			 * listed; anything else asks again. */
+			danger_remember(key);
+			for (k = 0; k < npend; k++)
+				danger_remember(pkey[k]);
 			fprintf(stderr, "spdhost: DANGEROUS confirmed: %s\n", what);
 			return;
 		}
@@ -3097,6 +3176,8 @@ static int spdhost_main(int argc, char **argv)
 		if (spd_ev_fd >= 0)
 			ev_cmd_next(io, cmd, nfailed);
 		cur_argi = i;
+		g_argc = argc;
+		g_argv = argv;
 		if (strcmp(cmd, "ping") == 0) {
 			int fdl = 0;
 			if (i + 1 < argc && strcmp(argv[i + 1], "--fdl") == 0) {
@@ -3799,7 +3880,7 @@ static int spdhost_main(int argc, char **argv)
 				return 1;
 			i += 3;
 		} else if (strcmp(cmd, "verity") == 0) {
-			char what[64];
+			char what[64], vkey[16];
 			need(argc, i, 1, "verity");
 			need_fdl2(io, "verity");
 			if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) {
@@ -3821,7 +3902,8 @@ static int spdhost_main(int argc, char **argv)
 					fprintf(stderr, "verity: a patched vbmeta boots only with an UNLOCKED"
 						" bootloader (the flags are inside the signed header); a locked one"
 						" refuses it. `verity 1` (or the saved original) is the undo.\n");
-				confirm_dangerous(what);
+				snprintf(vkey, sizeof(vkey), "verity %s", argv[i + 1]);
+				confirm_dangerous(what, vkey);
 				if (spd_verity(io, argv[i + 1][0] == '1', bdir))
 					return 1;
 				i += 2 + extra;
@@ -3838,7 +3920,7 @@ static int spdhost_main(int argc, char **argv)
 				return 1;
 			}
 			snprintf(frpwhat, sizeof(frpwhat), "reset FRP (backup %s, then erase it)", fb);
-			confirm_dangerous(frpwhat);
+			confirm_dangerous(frpwhat, "frp-reset");
 			if (frp_reset(io, argv[i + 1]))
 				return 1;
 			i += 2;
@@ -3846,8 +3928,10 @@ static int spdhost_main(int argc, char **argv)
 			char what[80];
 			need(argc, i, 1, "danger-erase");
 			need_fdl2(io, "danger-erase");
+			char dkey[96];
 			snprintf(what, sizeof(what), "erase %s", argv[i + 1]);
-			confirm_dangerous(what);
+			snprintf(dkey, sizeof(dkey), "danger-erase %s", argv[i + 1]);
+			confirm_dangerous(what, dkey);
 			if (danger_erase(io, argv[i + 1]))
 				return 1;
 			i += 2;

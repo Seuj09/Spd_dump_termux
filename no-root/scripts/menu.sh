@@ -2202,21 +2202,6 @@ list_partitions_menu() {
 	pause
 }
 
-# Fallback/doc: synthesize a 2048-byte misc BCB with dd (menu reboot [2]/[3]
-# prefer spdhost reboot-recovery / reboot-fastboot). Kept for inspection.
-# recovery:  "boot-recovery"
-# fastbootd: "boot-recovery" and, at offset 0x40, "recovery\n--fastboot\n"
-write_misc_command() {
-	local kind=$1 dest
-	dest=$(mktemp "${TMPDIR:-/tmp}/spdhost-misc.XXXXXX")
-	dd if=/dev/zero of="$dest" bs=2048 count=1 status=none
-	printf 'boot-recovery' | dd of="$dest" conv=notrunc status=none
-	if [[ $kind == fastboot ]]; then
-		printf 'recovery\n--fastboot\n' | dd of="$dest" bs=1 seek=64 conv=notrunc status=none
-	fi
-	printf '%s\n' "$dest"
-}
-
 # Brick-adjacent: never pass --yes for misc/reboot/wipe. The menu's typed
 # confirm on its own TTY is THE gate. On "yes" it sets MISC_CONFIRM_TOKEN to
 # the sha256 of the exact bytes spdhost will write to misc; guarded_misc_session
@@ -4508,7 +4493,7 @@ pac_extract_action() {
 	echo "== $pac =="
 	"$bin" unpac list "$pac" || { echo "unpac list failed: not a PAC?" >&2; return 1; }
 	echo
-	echo "[1] Verify the CRCs (check)"
+	echo "[1] Verify the CRCs (check) - do this first; extract does not check"
 	echo "[2] Extract every entry"
 	echo "[3] Extract chosen entries"
 	echo "[0] Back"
