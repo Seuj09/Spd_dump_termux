@@ -36,7 +36,10 @@ class SessionArgsTest {
         assertEquals(listOf("--preset", "boot", "power-off"),
             SessionArgs.dump(l, dir, SessionArgs.Preset.One("boot"), SessionArgs.Ending.POWER_OFF).takeLast(3))
         assertEquals(listOf("--preset", "all", "reset"), SessionArgs.dump(l, dir, SessionArgs.Preset.All, SessionArgs.Ending.RESET).takeLast(3))
-        val menu = File("../../no-root/scripts/menu.sh").readText()
+        val menuDir = File("../../no-root/scripts")
+        val menu = (listOf(File(menuDir, "menu.sh")) +
+            (File(menuDir, "lib").listFiles()?.filter { it.extension == "sh" }?.sorted() ?: emptyList()))
+            .joinToString("\n") { it.readText() }
         assertTrue(menu.contains("ops dump \"\$DUMP_DIR\" \"\${pre[@]}\" \"\$BOOT_AFTER\""))
         assertTrue(menu.contains("run_session --keep-going fdl"))
         assertTrue(menu.contains("prefix=(--timeout \"\${SPDHOST_TIMEOUT:-3000}\")"))
