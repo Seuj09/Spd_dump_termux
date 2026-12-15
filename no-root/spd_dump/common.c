@@ -181,17 +181,23 @@ void find_endpoints(libusb_device_handle *dev_handle, int result[2]) {
 				int addr = endpoint->bEndpointAddress;
 				err = 0;
 				if (addr & 0x80) {
-					if (endp_in >= 0) ERR_EXIT("more than one endp_in\n");
+					if (endp_in >= 0) {
+						libusb_free_config_descriptor(config);
+						ERR_EXIT("more than one endp_in\n");
+					}
 					endp_in = addr;
-					claim = 1;
 				}
 				else {
-					if (endp_out >= 0) ERR_EXIT("more than one endp_out\n");
+					if (endp_out >= 0) {
+						libusb_free_config_descriptor(config);
+						ERR_EXIT("more than one endp_out\n");
+					}
 					endp_out = addr;
-					claim = 1;
 				}
 			}
 		}
+		if (endp_in >= 0 && endp_out >= 0)
+			claim = 1;
 		if (claim) {
 			i = interface_desc->bInterfaceNumber;
 #if LIBUSB_DETACH
@@ -199,8 +205,10 @@ void find_endpoints(libusb_device_handle *dev_handle, int result[2]) {
 			if (err > 0) {
 				DBG_LOG("kernel driver is active, trying to detach\n");
 				err = libusb_detach_kernel_driver(dev_handle, i);
-				if (err < 0)
+				if (err < 0) {
+					libusb_free_config_descriptor(config);
 					ERR_EXIT("libusb_detach_kernel_driver failed : %s\n", libusb_error_name(err));
+				}
 			}
 #endif
 			err = libusb_claim_interface(dev_handle, i);
@@ -208,6 +216,7 @@ void find_endpoints(libusb_device_handle *dev_handle, int result[2]) {
 				if (err == LIBUSB_ERROR_BUSY)
 					DBG_LOG("interface %d is busy: a previous run or another app still holds it.\n"
 						"Unplug the device, replug it into download mode and retry.\n", i);
+				libusb_free_config_descriptor(config);
 				ERR_EXIT("libusb_claim_interface failed : %s\n", libusb_error_name(err));
 			}
 			g_claimed_handle = dev_handle;
@@ -215,9 +224,9 @@ void find_endpoints(libusb_device_handle *dev_handle, int result[2]) {
 			break;
 		}
 	}
+	libusb_free_config_descriptor(config);
 	if (endp_in < 0) ERR_EXIT("endp_in not found\n");
 	if (endp_out < 0) ERR_EXIT("endp_out not found\n");
-	libusb_free_config_descriptor(config);
 
 	//DBG_LOG("USB endp_in=%02x, endp_out=%02x\n", endp_in, endp_out);
 
@@ -258,6 +267,9 @@ spdio_t *spdio_init(int flags) {
 	io->verbose = 0;
 	io->timeout = 1000;
 	io->part_count = 0;
+#if USE_LIBUSB
+	io->wrapped_fd = -1;
+#endif
 	memset(io->recv_buf, 0, 8);
 	return io;
 }
@@ -274,7 +286,11 @@ void spdio_free(spdio_t *io) {
 #if USE_LIBUSB
 	if (bListenLibusb) stopUsbEventHandle();
 	spd_usb_release();
-	libusb_close(io->dev_handle);
+	if (io->dev_handle) libusb_close(io->dev_handle);
+	if (io->wrapped_fd >= 0) {
+		close(io->wrapped_fd);
+		io->wrapped_fd = -1;
+	}
 	libusb_exit(NULL);
 #else
 	call_DisconnectChannel(io->handle);
@@ -359,7 +375,8 @@ void encode_msg(spdio_t *io, int type, const void *data, size_t len) {
 	p = p0 = io->raw_buf;
 	WRITE16_BE(p, type); p += 2;
 	WRITE16_BE(p, len); p += 2;
-	memcpy(p, data, len); p += len;
+	if (len && p != data) memcpy(p, data, len);
+	p += len;
 
 	len = p - p0;
 	if (io->flags & FLAGS_CRC16)
@@ -424,7 +441,8 @@ int recv_msg_orig(spdio_t *io) {
 
 	len = io->recv_len;
 	pos = io->recv_pos;
-	memset(io->recv_buf, 0, 8);
+	if (pos >= len)
+		memset(io->recv_buf, 0, 8);
 	for (;;) {
 		if (pos >= len) {
 			if (m_bOpened == -1) {
@@ -1117,8 +1135,8 @@ partition_t *partition_list(spdio_t *io, const char *fn, int *part_count_ptr) {
 		DBG_LOG("detecting sector size\n");
 		p = io->raw_buf + 4;
 		for (i = 0; i < n; i++, p += 0x4c) {
-			size = READ32_LE(p + 0x48);
-			while (!(size >> divisor)) divisor--;
+			uint32_t u = READ32_LE(p + 0x48);
+			while (u && divisor > 0 && !(u >> divisor)) divisor--;
 		}
 		if (divisor == 10) Da_Info.dwStorageType = 0x102;
 		else Da_Info.dwStorageType = 0x103;
@@ -1635,8 +1653,13 @@ void get_partition_info(spdio_t *io, const char *name, int need_size) {
 				break;
 			}
 		}
-		strcpy(gPartInfo.name, name);
-		gPartInfo.size = (*(io->ptable + i)).size;
+		if (i < io->part_count) {
+			snprintf(gPartInfo.name, sizeof(gPartInfo.name), "%s", name);
+			gPartInfo.size = (*(io->ptable + i)).size;
+		} else {
+			gPartInfo.name[0] = 0;
+			gPartInfo.size = 0;
+		}
 		io->verbose = verbose;
 		return;
 	}
@@ -1937,7 +1960,7 @@ void load_partitions(spdio_t *io, const char *path, unsigned step, int force_ab)
 			continue;
 		}
 	}
-	int metadata_in_dump = 0, super_in_dump = 0, metadata_id, super_id;
+	int metadata_in_dump = 0, super_in_dump = 0, metadata_id = -1, super_id = -1;
 	for (int i = 0; i < partition_count; i++) {
 		if (!partitions[i].written_flag) {
 			fn = partitions[i].name;
@@ -2109,7 +2132,7 @@ void w_mem_to_part_offset(spdio_t *io, const char *name, size_t offset, uint8_t 
 int load_partition_unify(spdio_t *io, const char *name, const char *fn, unsigned step) {
 	char name0[36], name1[36];
 	unsigned size0, size1;
-	int isVBMETA;
+	int isVBMETA = 0;
 	if (strstr(name, "fixnv1")) { load_nv_partition(io, name, fn, 4096); return 1; }
 	if (!strcmp(name, "vbmeta")) isVBMETA = 1;
 	else if (selected_ab > 0 ||
@@ -2417,6 +2440,8 @@ void *UsbThrdFunc(void *param) {
 	return NULL;
 }
 
+static int gUsbEventStarted = 0;
+
 void startUsbEventHandle(void) {
 	int ret = libusb_hotplug_register_callback(
 		NULL,
@@ -2437,10 +2462,13 @@ void startUsbEventHandle(void) {
 	}
 
 	bListenLibusb = 1;
+	gUsbEventStarted = 1;
 }
 
 void stopUsbEventHandle(void) {
 	bListenLibusb = 0;
+	if (!gUsbEventStarted) return;
+	gUsbEventStarted = 0;
 	libusb_hotplug_deregister_callback(NULL, gHotplugCbHandle);
 
 	int ret = pthread_join(gUsbEventThrd, NULL);
@@ -2456,7 +2484,7 @@ void stopUsbEventHandle(void) {
 }
 #endif
 void ChangeMode(spdio_t *io, int ms, int bootmode, int at) {
-	int err, bytes_written, bytes_read;
+	int err, bytes_written = 0, bytes_read = 0;
 	if (bootmode >= 0x80) ERR_EXIT("mode not exist\n");
 	int done = 0;
 
@@ -2483,6 +2511,7 @@ void ChangeMode(spdio_t *io, int ms, int bootmode, int at) {
 				DBG_LOG("send (%d):\n", (int)sizeof(hello));
 				print_mem(stderr, hello, sizeof(hello));
 			}
+			bytes_read = 0;
 			err = libusb_bulk_transfer(io->dev_handle, io->endp_in, io->recv_buf, RECV_BUF_LEN, &bytes_read, io->timeout);
 			if (err == LIBUSB_ERROR_NO_DEVICE)
 				ERR_EXIT("connection closed\n");
@@ -2494,9 +2523,9 @@ void ChangeMode(spdio_t *io, int ms, int bootmode, int at) {
 				DBG_LOG("read (%d):\n", bytes_read);
 				print_mem(stderr, io->recv_buf, bytes_read);
 			}
-			if (io->recv_buf[2] == BSL_REP_VER ||
+			if (bytes_read >= 6 && (io->recv_buf[2] == BSL_REP_VER ||
 				io->recv_buf[2] == BSL_REP_VERIFY_ERROR ||
-				io->recv_buf[2] == BSL_REP_UNSUPPORTED_COMMAND) {
+				io->recv_buf[2] == BSL_REP_UNSUPPORTED_COMMAND)) {
 				int chk1, chk2, a = READ16_BE(io->recv_buf + bytes_read - 3);
 				chk1 = spd_crc16(0, io->recv_buf + 1, bytes_read - 4);
 				if (a == chk1) io->flags |= FLAGS_CRC16;
@@ -2519,6 +2548,7 @@ void ChangeMode(spdio_t *io, int ms, int bootmode, int at) {
 			DBG_LOG("send (%d):\n", (int)sizeof(payload));
 			print_mem(stderr, payload, sizeof(payload));
 		}
+		bytes_read = 0;
 		err = libusb_bulk_transfer(io->dev_handle, io->endp_in, io->recv_buf, RECV_BUF_LEN, &bytes_read, io->timeout);
 		if (err == LIBUSB_ERROR_NO_DEVICE)
 			DBG_LOG("connection closed\n");
@@ -2530,9 +2560,9 @@ void ChangeMode(spdio_t *io, int ms, int bootmode, int at) {
 				DBG_LOG("read (%d):\n", bytes_read);
 				print_mem(stderr, io->recv_buf, bytes_read);
 			}
-			if (io->recv_buf[2] == BSL_REP_VER ||
+			if (bytes_read >= 6 && (io->recv_buf[2] == BSL_REP_VER ||
 				io->recv_buf[2] == BSL_REP_VERIFY_ERROR ||
-				io->recv_buf[2] == BSL_REP_UNSUPPORTED_COMMAND) {
+				io->recv_buf[2] == BSL_REP_UNSUPPORTED_COMMAND)) {
 				int chk1, chk2, a = READ16_BE(io->recv_buf + bytes_read - 3);
 				chk1 = spd_crc16(0, io->recv_buf + 1, bytes_read - 4);
 				if (a == chk1) io->flags |= FLAGS_CRC16;
@@ -2541,10 +2571,10 @@ void ChangeMode(spdio_t *io, int ms, int bootmode, int at) {
 					if (a == chk2) fdl1_loaded = 1;
 					else ERR_EXIT("bad checksum (0x%04x, expected 0x%04x or 0x%04x)\n", a, chk1, chk2);
 				}
-				if (io->recv_buf[2] == BSL_REP_VER) { if (io->recv_buf[9] < '4') return; }
+				if (io->recv_buf[2] == BSL_REP_VER) { if (bytes_read > 9 && io->recv_buf[9] < '4') return; }
 				else return;
 			}
-			else if (io->recv_buf[2] != 0x7e) {
+			else if (bytes_read >= 3 && io->recv_buf[2] != 0x7e) {
 				uint8_t autod[] = { 0x7e,0,0,0,0,0x20,0,0x68,0,0x41,0x54,0x2b,0x53,0x50,0x52,0x45,0x46,0x3d,0x22,0x41,0x55,0x54,0x4f,0x44,0x4c,0x4f,0x41,0x44,0x45,0x52,0x22,0xd,0xa,0x7e };
 				usleep(500000);
 				err = libusb_bulk_transfer(io->dev_handle, io->endp_out, autod, sizeof(autod), &bytes_written, io->timeout);

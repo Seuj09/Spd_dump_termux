@@ -140,7 +140,10 @@ Or pass the FD explicitly:
 | `SPD_USB_ATTACHED_GRACE` | `0` | Seconds before accepting an already-attached single device (was ~3s); cold new-device path unchanged |
 | `SPD_USB_SKIP_REQUEST` | unset/`0` | `1` = omit `termux-usb -r` (warm already-authorized only); default keeps `-r` |
 | `SPD_USB_LIST_TIMEOUT` | `8` | Timeout seconds for each `termux-usb -l` |
-| `SPD_USB_ANY` | unset | Skip the `1782:4d00` ID check inside `spd_dump` |
+| `SPD_USB_NO_SYSFS` | `0` | `1` = skip `/sys/bus/usb/devices` vendor probing and use plain path polling |
+| `SPD_USB_BUS` | unset | Explicit `/dev/bus/usb/N/M` path (skips polling, equivalent to passing the path as `$1`) |
+| `SPD_USB_NOTIFY` | `0` | `1` = show a Termux notification when waiting for the USB permission dialog |
+| `SPD_USB_ANY` | unset | Skip the `1782:4d00` ID check inside `spd_dump` (`1` to override; `0`/unset keeps check) |
 
 Always-on thin stderr timing (no env needed):
 

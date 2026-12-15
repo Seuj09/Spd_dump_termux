@@ -88,6 +88,10 @@ int spd_ops_dump_args(int argc, char **argv, int i, struct spd_ops_dump_args *a)
 				return -1;
 			}
 			errno = 0;
+			if (argv[i + 1][0] < '0' || argv[i + 1][0] > '9') {
+				fprintf(stderr, "ops dump: bad --headroom %s (MiB, 0..1048576)\n", argv[i + 1]);
+				return -1;
+			}
 			v = strtoul(argv[i + 1], &end, 10);
 			if (end == argv[i + 1] || *end || errno || v > 1048576ul) {
 				fprintf(stderr, "ops dump: bad --headroom %s (MiB, 0..1048576)\n", argv[i + 1]);
@@ -239,7 +243,7 @@ static int sums_set(const char *dir, const char *key, const char *hex)
 /* sha256 of PATH; *BYTES gets its length. -1 on a read error. */
 static int hash_file(const char *path, char hex[65], uint64_t *bytes)
 {
-	static uint8_t buf[1 << 20];
+	uint8_t buf[65536];
 	struct sha256_ctx c;
 	size_t n;
 	FILE *f = fopen(path, "rb");
@@ -440,38 +444,46 @@ int spd_ops_dump(struct spd *io, const struct spd_ops_dump_args *a, int yes)
 			nmiss++;
 			continue;
 		}
-		need += b;
+		if (b > UINT64_MAX - need)
+			need = UINT64_MAX;
+		else
+			need += b;
 		files += f;
 	}
-	if (statvfs(a->dir, &vf) == 0) {
-		avail = (uint64_t)vf.f_bavail * (uint64_t)(vf.f_frsize ? vf.f_frsize : vf.f_bsize);
-		have_avail = 1;
-	}
-	fprintf(stderr, "ops dump: plan %d file(s), %llu bytes (+%lu MiB headroom), slot %s, table %s; free %s%llu bytes\n",
-		files, (unsigned long long)need, a->headroom_mib, slot == 1 ? "a" : slot == 2 ? "b" : "none",
-		spd_ptab_sizes_verified(io) ? "verified" : "UNVERIFIED (device sizes each row)",
-		have_avail ? "" : "unknown ", (unsigned long long)avail);
-	SPD_EV("preflight", "\"op\":\"dump\",\"files\":%d,\"need\":%llu,\"headroom\":%llu,\"avail\":%lld,"
-		"\"slot\":\"%s\",\"table_verified\":%s,\"ok\":%s",
-		files, (unsigned long long)need, (unsigned long long)headroom,
-		have_avail ? (long long)avail : -1LL, slot == 1 ? "a" : slot == 2 ? "b" : "none",
-		spd_ptab_sizes_verified(io) ? "true" : "false",
-		!have_avail || avail >= need + headroom ? "true" : "false");
-	if (have_avail && avail < need + headroom) {
-		fprintf(stderr, "ops dump: REFUSED: not enough free space in %s\n"
-			"  need about %llu bytes (%llu planned + %lu MiB headroom), have %llu free. Nothing was read.\n",
-			a->dir, (unsigned long long)(need + headroom), (unsigned long long)need,
-			a->headroom_mib, (unsigned long long)avail);
-		m = fopen(mp, "w");
-		if (m) {
-			fprintf(m, "slot %s\nplan %d %llu\nrefused space %llu %llu\n",
-				slot == 1 ? "a" : slot == 2 ? "b" : "none", files, (unsigned long long)need,
-				(unsigned long long)(need + headroom), (unsigned long long)avail);
-			fclose(m);
+	{
+		uint64_t need_total = headroom > UINT64_MAX - need ? UINT64_MAX : need + headroom;
+		if (statvfs(a->dir, &vf) == 0) {
+			uint64_t bs = (uint64_t)(vf.f_frsize ? vf.f_frsize : vf.f_bsize);
+			avail = (bs && (uint64_t)vf.f_bavail > UINT64_MAX / bs)
+				? UINT64_MAX : (uint64_t)vf.f_bavail * bs;
+			have_avail = 1;
 		}
-		spd_dump_unprepare();
-		SPD_EV("op", "\"op\":\"dump\",\"state\":\"refused\",\"why\":\"space\"");
-		return 1;
+		fprintf(stderr, "ops dump: plan %d file(s), %llu bytes (+%lu MiB headroom), slot %s, table %s; free %s%llu bytes\n",
+			files, (unsigned long long)need, a->headroom_mib, slot == 1 ? "a" : slot == 2 ? "b" : "none",
+			spd_ptab_sizes_verified(io) ? "verified" : "UNVERIFIED (device sizes each row)",
+			have_avail ? "" : "unknown ", (unsigned long long)avail);
+		SPD_EV("preflight", "\"op\":\"dump\",\"files\":%d,\"need\":%llu,\"headroom\":%llu,\"avail\":%lld,"
+			"\"slot\":\"%s\",\"table_verified\":%s,\"ok\":%s",
+			files, (unsigned long long)need, (unsigned long long)headroom,
+			have_avail ? (long long)avail : -1LL, slot == 1 ? "a" : slot == 2 ? "b" : "none",
+			spd_ptab_sizes_verified(io) ? "true" : "false",
+			!have_avail || avail >= need_total ? "true" : "false");
+		if (have_avail && avail < need_total) {
+			fprintf(stderr, "ops dump: REFUSED: not enough free space in %s\n"
+				"  need about %llu bytes (%llu planned + %lu MiB headroom), have %llu free. Nothing was read.\n",
+				a->dir, (unsigned long long)need_total, (unsigned long long)need,
+				a->headroom_mib, (unsigned long long)avail);
+			m = fopen(mp, "w");
+			if (m) {
+				fprintf(m, "slot %s\nplan %d %llu\nrefused space %llu %llu\n",
+					slot == 1 ? "a" : slot == 2 ? "b" : "none", files, (unsigned long long)need,
+					(unsigned long long)need_total, (unsigned long long)avail);
+				fclose(m);
+			}
+			spd_dump_unprepare();
+			SPD_EV("op", "\"op\":\"dump\",\"state\":\"refused\",\"why\":\"space\"");
+			return 1;
+		}
 	}
 	if (!have_avail)
 		fprintf(stderr, "note: could not read free space for %s (%s); continuing without a preflight.\n",

@@ -132,29 +132,24 @@ static int read_at(FILE *f, uint64_t off, void *buf, size_t n)
  * character. Matching is case-sensitive. */
 static int wildcard_match(const char *pat, const char *s)
 {
-	while (*pat) {
+	const char *star = NULL, *ss = NULL;
+	while (*s) {
 		if (*pat == '*') {
-			while (*pat == '*')
-				pat++;
-			if (!*pat)
-				return 1;
-			for (;; s++) {
-				if (wildcard_match(pat, s))
-					return 1;
-				if (!*s)
-					return 0;
-			}
-		}
-		if (*pat == '?') {
-			if (!*s)
-				return 0;
-		} else if (*pat != *s) {
+			star = pat++;
+			ss = s;
+		} else if (*pat == '?' || *pat == *s) {
+			pat++;
+			s++;
+		} else if (star) {
+			pat = star + 1;
+			s = ++ss;
+		} else {
 			return 0;
 		}
-		pat++;
-		s++;
 	}
-	return *s == '\0';
+	while (*pat == '*')
+		pat++;
+	return *pat == '\0';
 }
 
 int spd_pac_selftest(void)
@@ -404,8 +399,10 @@ static int mkdir_p(const char *dir)
 	if (len == 0 || len >= sizeof tmp)
 		return -1;
 	memcpy(tmp, dir, len + 1);
-	if (tmp[len - 1] == '/')
+	while (len > 1 && tmp[len - 1] == '/')
 		tmp[--len] = '\0';
+	if (len == 1 && tmp[0] == '/')
+		return 0;
 	for (i = 1; i < len; i++) {
 		if (tmp[i] != '/')
 			continue;
@@ -484,7 +481,7 @@ static int pac_extract(FILE *f, const uint8_t *hdr, const struct pac_head *h,
 		/* Refuse anything that could escape the output directory. The
 		 * vendor tool stops here too (though its exit status depends on
 		 * whether another entry follows, which we do not copy). */
-		if (strpbrk(e.name, "/\\:")) {
+		if (strpbrk(e.name, "/\\:") || !strcmp(e.name, ".") || !strcmp(e.name, "..")) {
 			printf("!!! unsafe filename detected\n");
 			return 1;
 		}

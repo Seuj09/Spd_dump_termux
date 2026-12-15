@@ -175,7 +175,9 @@ static int index_load(struct index *ix, const char *path, char *err, size_t errs
 	}
 	snprintf(tmp, sizeof(tmp), "%s", path);
 	slash = strrchr(tmp, '/');
-	if (slash)
+	if (slash == tmp)
+		tmp[1] = 0;
+	else if (slash)
 		*slash = 0;
 	else
 		snprintf(tmp, sizeof(tmp), ".");
@@ -195,14 +197,21 @@ static int index_load(struct index *ix, const char *path, char *err, size_t errs
 			BAD("%s:%d: line too long", path, lineno);
 		while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
 			line[--len] = 0;
-		if (!len || line[0] == '#')
-			continue;
-		if (have_end)
-			BAD("%s:%d: text after end", path, lineno);
-		for (p = strtok_r(line, " \t", &save); p && nt < 8; p = strtok_r(NULL, " \t", &save))
-			tok[nt++] = p;
+		{
+			char *s = line;
+			while (*s == ' ' || *s == '\t')
+				s++;
+			if (!*s || *s == '#')
+				continue;
+			if (have_end)
+				BAD("%s:%d: text after end", path, lineno);
+			for (p = strtok_r(s, " \t", &save); p && nt < 8; p = strtok_r(NULL, " \t", &save))
+				tok[nt++] = p;
+		}
 		if (p)
 			BAD("%s:%d: too many fields", path, lineno);
+		if (!nt)
+			continue;
 		if (!have_magic) {
 			if (nt != 2 || strcmp(tok[0], "spdhost-fdl-index") || strcmp(tok[1], "1"))
 				BAD("%s: not an spdhost fdl index (format 1)", path);
@@ -313,9 +322,7 @@ static int index_load(struct index *ix, const char *path, char *err, size_t errs
 static const char *find_index(const char *self_path)
 {
 	static char out[PATH_MAX];
-	const char *rel[] = { "%s/fdl/index", "%s/../fdl/index", NULL };
 	const char *slash = self_path ? strrchr(self_path, '/') : NULL;
-	int k;
 	if (slash) {
 		char dir[PATH_MAX];
 		size_t n = (size_t)(slash - self_path);
@@ -323,11 +330,12 @@ static const char *find_index(const char *self_path)
 			n = sizeof(dir) - 1;
 		memcpy(dir, self_path, n);
 		dir[n] = 0;
-		for (k = 0; rel[k]; k++) {
-			snprintf(out, sizeof(out), rel[k], dir);
-			if (access(out, R_OK) == 0)
-				return out;
-		}
+		snprintf(out, sizeof(out), "%.4000s/fdl/index", dir);
+		if (access(out, R_OK) == 0)
+			return out;
+		snprintf(out, sizeof(out), "%.4000s/../fdl/index", dir);
+		if (access(out, R_OK) == 0)
+			return out;
 	}
 	snprintf(out, sizeof(out), "fdl/index");
 	if (access(out, R_OK) == 0)
@@ -358,13 +366,33 @@ static int file_sha(const char *path, char out[65], char *err, size_t errsz)
 		close(fd);
 		return -1;
 	}
-	sha256_init(&c);
-	while ((n = read(fd, buf, sizeof(buf))) > 0)
-		sha256_update(&c, buf, (size_t)n);
-	if (n < 0) {
-		snprintf(err, errsz, "read %s: %s", path, strerror(errno));
-		close(fd);
-		return -1;
+	{
+		uint64_t total = 0;
+		sha256_init(&c);
+		for (;;) {
+			n = read(fd, buf, sizeof(buf));
+			if (n < 0) {
+				if (errno == EINTR)
+					continue;
+				snprintf(err, errsz, "read %s: %s", path, strerror(errno));
+				close(fd);
+				return -1;
+			}
+			if (n == 0)
+				break;
+			total += (uint64_t)n;
+			if (total > LOADER_MAX_BYTES) {
+				snprintf(err, errsz, "%s is too large for a loader", path);
+				close(fd);
+				return -1;
+			}
+			sha256_update(&c, buf, (size_t)n);
+		}
+		if (total == 0) {
+			snprintf(err, errsz, "%s is empty", path);
+			close(fd);
+			return -1;
+		}
 	}
 	close(fd);
 	sha256_final_hex(&c, out);
@@ -658,12 +686,15 @@ static int cmd_check(int argc, char **argv, const char *self_path)
 				const char *slash = self_path ? strrchr(self_path, '/') : NULL;
 				int found = 0;
 				if (slash) {
-					const char *rel[] = { "%.*s/fdl/%s/custom_exec_no_verify_%x.bin",
-						"%.*s/../fdl/%s/custom_exec_no_verify_%x.bin", NULL };
-					int k;
-					for (k = 0; rel[k] && !found; k++) {
-						snprintf(stub_path, sizeof(stub_path), rel[k], (int)(slash - self_path),
-							self_path, stub_soc->name, (unsigned)ea);
+					int dlen = (int)(slash - self_path);
+					snprintf(stub_path, sizeof(stub_path),
+						"%.*s/fdl/%s/custom_exec_no_verify_%x.bin",
+						dlen, self_path, stub_soc->name, (unsigned)ea);
+					found = access(stub_path, R_OK) == 0;
+					if (!found) {
+						snprintf(stub_path, sizeof(stub_path),
+							"%.*s/../fdl/%s/custom_exec_no_verify_%x.bin",
+							dlen, self_path, stub_soc->name, (unsigned)ea);
 						found = access(stub_path, R_OK) == 0;
 					}
 				}

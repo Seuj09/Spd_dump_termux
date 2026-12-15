@@ -22,7 +22,10 @@ gen() {
 	echo "soc sc9863a fdl1=0x5000 fdl2=0x9efffe00 stub=0x4ee8 stub_alt=0x4f48"
 	local rel soc base kind addr sha dir model
 	declare -A f1addr=([ums9230]=0x65000800 [ums512]=0x5500 [sc9863a]=0x5000)
+	local file_list dir_list
+	file_list=$(cd "$fdl" && find . -type f ! -name index | sed 's#^\./##' | sort)
 	while IFS= read -r rel; do
+		[[ -n $rel ]] || continue
 		soc=${rel%%/*}
 		[[ -n ${f1addr[$soc]:-} ]] || { echo "gen-fdl-index: $rel: not under a known chip folder" >&2; return 1; }
 		[[ $rel != *[[:space:]]* ]] || { echo "gen-fdl-index: $rel: whitespace in path" >&2; return 1; }
@@ -41,27 +44,33 @@ gen() {
 		esac
 		sha=$(sha256sum "$fdl/$rel" | cut -d' ' -f1)
 		echo "file $sha $kind $soc $addr $rel"
-	done < <(cd "$fdl" && find . -type f ! -name index | sed 's#^\./##' | sort)
+	done <<<"$file_list"
+	dir_list=$(cd "$fdl" && find . -type f -name fdl1-dl.bin | sed 's#^\./##; s#/fdl1-dl.bin$##' | sort)
 	while IFS= read -r dir; do
+		[[ -n $dir ]] || continue
 		[[ -f $fdl/$dir/fdl2-dl.bin ]] || continue
 		soc=${dir%%/*}
 		model=${dir#*/}
 		model=${model/\/alternatif\//\/}
 		model=${model/\/alternativ\//\/}
 		echo "pair $soc $model $dir/fdl1-dl.bin $dir/fdl2-dl.bin"
-	done < <(cd "$fdl" && find . -type f -name fdl1-dl.bin | sed 's#^\./##; s#/fdl1-dl.bin$##' | sort)
+	done <<<"$dir_list"
 	echo "end"
 }
 
 out=$(gen)
 if (( check )); then
-	if [[ ! -f $fdl/index ]] || [[ $(cat "$fdl/index") != "$out" ]]; then
+	if [[ ! -f $fdl/index ]] || ! cmp -s "$fdl/index" <(printf '%s\n' "$out"); then
 		echo "fdl/index is stale: run scripts/gen-fdl-index.sh" >&2
-		diff <(cat "$fdl/index" 2>/dev/null) <(printf '%s\n' "$out") >&2 || true
+		diff <(cat "$fdl/index" 2>/dev/null || true) <(printf '%s\n' "$out") >&2 || true
 		exit 1
 	fi
 	echo "fdl/index is current ($(grep -c '^file ' "$fdl/index") files, $(grep -c '^pair ' "$fdl/index") pairs)"
 	exit 0
 fi
-printf '%s\n' "$out" >"$fdl/index"
+tmp=$(mktemp "$fdl/.index.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+printf '%s\n' "$out" >"$tmp"
+mv -f "$tmp" "$fdl/index"
+trap - EXIT
 echo "wrote $fdl/index ($(grep -c '^file ' "$fdl/index") files, $(grep -c '^pair ' "$fdl/index") pairs)"

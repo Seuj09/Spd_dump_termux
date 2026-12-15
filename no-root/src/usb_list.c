@@ -287,7 +287,7 @@ static int parse_u10(const char *s, unsigned *out)
 	char *end = NULL;
 	unsigned long v;
 
-	if (!s || !s[0])
+	if (!s || s[0] < '0' || s[0] > '9')
 		return 0;
 	errno = 0;
 	v = strtoul(s, &end, 10);
@@ -299,15 +299,17 @@ static int parse_u10(const char *s, unsigned *out)
 
 static int parse_hex_token(const char *s, unsigned *out)
 {
-	char tmp[24];
-	int nw;
+	char *end = NULL;
+	unsigned long v;
 
-	if (!s || !s[0] || strlen(s) > 8)
+	if (!s || !s[0] || strlen(s) > 8 || s[0] == '-' || s[0] == '+' || s[0] == ' ' || s[0] == '\t')
 		return 0;
-	nw = snprintf(tmp, sizeof(tmp), "0x%s", s);
-	if (nw < 0 || nw >= (int)sizeof(tmp))
+	errno = 0;
+	v = strtoul(s, &end, 16);
+	if (errno || end == s || *end || v > 0xfffful)
 		return 0;
-	return parse_id(tmp, tmp + nw, out);
+	*out = (unsigned)v;
+	return 1;
 }
 
 static int path_bus_dev(const char *path, unsigned *bus, unsigned *dev)

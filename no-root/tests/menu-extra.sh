@@ -26,11 +26,9 @@ mkdir -p "$tmp/dump" "$tmp/input" "$tmp/ran"
 cp "$root/fdl/ums9230/infinix/fdl1-dl.bin" "$root/fdl/ums9230/infinix/fdl2-dl.bin" "$tmp/"
 # A real spdhost for pack-slot (offline). The mock FDL2 only supplies the USB
 # symbols; the offline tools never open a device.
-gcc -O2 -w -std=c11 -D_GNU_SOURCE -I"$root/tests" \
-	"$root/src/main.c" "$root/src/plan.c" "$root/src/loaders.c" "$root/src/ops.c" "$root/src/usb.c" "$root/src/usb_list.c" "$root/src/proto.c" "$root/src/events.c" \
-	"$root/src/dumpcmd.c" "$root/src/writecmd.c" "$root/src/sha256.c" \
-	"$root/src/dhtb.c" "$root/src/pac.c" "$root/tests/mock_fdl2.c" \
-	-o "$tmp/spdhost" || exit 1
+# shellcheck source=/dev/null
+source "$root/tests/lib/build.sh"
+build_spdhost_mock "$tmp/spdhost" || exit 1
 
 cat >"$tmp/runner" <<R
 #!/usr/bin/env bash
@@ -454,7 +452,7 @@ check "C1 pac: a failed extract keeps every file" tree_intact "$sh7"
 check "C1 pac: ...adds nothing (no subfolder, no stage)" \
 	bash -c '[ "$(cd "$1" && find . | sort)" = "$2" ]' _ "$sh7" "$before"
 # Static: inside pac_extract_action the only rm -rf is on the mktemp stage.
-pac_body=$(sed -n '/^pac_extract_action()/,/^}/p' "$root/scripts/menu.sh" | grep -v '^[[:space:]]*#')
+pac_body=$(sed -n '/^pac_extract_action()/,/^}/p' "$root/scripts/lib/extra.sh" | grep -v '^[[:space:]]*#')
 check "C1 pac: the only rm -rf in the extract is on its own stage" \
 	bash -c '[ "$(printf "%s\n" "$1" | grep -c "rm -rf")" = 1 ] && printf "%s\n" "$1" | grep -q "rm -rf -- \"\$stage\""' _ "$pac_body"
 

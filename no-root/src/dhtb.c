@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 #define _FILE_OFFSET_BITS 64
 
 #include "dhtb.h"
@@ -7,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
 
 #define DHTB_MAGIC  0x42544844u /* "DHTB" */
 #define AARCH64_NOP 0xD503201Fu
@@ -164,16 +166,19 @@ int spd_dhtb_selftest(void)
 	quiet = 1;
 	wr32(m, 0x42544845u);
 	if (spd_dhtb_size(m, 0x1000, &size, &short_image) != -1) {
+		quiet = 0;
 		fprintf(stderr, "dhtb self-test: bad magic accepted\n");
 		return 1;
 	}
 	wr32(m, DHTB_MAGIC);
 	wr32(m + 0x30, 0);
 	if (spd_dhtb_size(m, 0x1000, &size, &short_image) != -1) {
+		quiet = 0;
 		fprintf(stderr, "dhtb self-test: zero header offset accepted\n");
 		return 1;
 	}
 	if (spd_dhtb_size(m, 0x20, &size, &short_image) != -1) {
+		quiet = 0;
 		fprintf(stderr, "dhtb self-test: truncated header accepted\n");
 		return 1;
 	}
@@ -266,21 +271,26 @@ int spd_dhtb_selftest(void)
 static uint8_t *read_file(const char *path, size_t *len)
 {
 	FILE *f = fopen(path, "rb");
-	long n = 0;
+	off_t n = 0;
 	uint8_t *b;
 
 	if (!f) {
 		fprintf(stderr, "open %s: %s\n", path, strerror(errno));
 		return NULL;
 	}
-	if (fseek(f, 0, SEEK_END) != 0 || (n = ftell(f)) <= 0 || fseek(f, 0, SEEK_SET) != 0) {
+	if (fseeko(f, 0, SEEK_END) != 0 || (n = ftello(f)) <= 0 || fseeko(f, 0, SEEK_SET) != 0) {
 		fprintf(stderr, "%s: %s\n", path, n == 0 ? "empty" : "cannot size file");
+		fclose(f);
+		return NULL;
+	}
+	if ((uint64_t)n > (64ull << 20) || (uint64_t)n > SIZE_MAX) {
+		fprintf(stderr, "%s: too large for a bootloader image (%lld bytes)\n", path, (long long)n);
 		fclose(f);
 		return NULL;
 	}
 	b = malloc((size_t)n);
 	if (!b) {
-		fprintf(stderr, "%s: out of memory (%ld bytes)\n", path, n);
+		fprintf(stderr, "%s: out of memory (%lld bytes)\n", path, (long long)n);
 		fclose(f);
 		return NULL;
 	}

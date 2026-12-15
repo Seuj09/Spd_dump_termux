@@ -21,7 +21,10 @@ ok() { echo "PASS: $*"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
 check() { local d=$1; shift; if "$@"; then ok "$d"; else bad "$d"; fi; }
 cc=${CC:-cc}
-srcs=("$root"/src/{main,plan,loaders,ops,usb,usb_list,proto,events,dumpcmd,writecmd,sha256,dhtb,pac}.c)
+# shellcheck source=/dev/null
+source "$root/tests/lib/build.sh"
+spdhost_load_srcs "$root" || exit 1
+srcs=("${SPDHOST_SRCS[@]}")
 $cc -O2 -w -std=c11 -D_GNU_SOURCE -I"$root/tests" "${srcs[@]}" "$root/tests/mock_fdl2.c" -o "$tmp/sh" || exit 1
 wraps=-Wl,--wrap=libusb_init,--wrap=libusb_init_context,--wrap=libusb_wrap_sys_device,--wrap=libusb_open_device_with_vid_pid
 $cc -O1 -w -std=c11 -D_FILE_OFFSET_BITS=64 $(pkg-config --cflags libusb-1.0 2>/dev/null) -o "$tmp/trapped" "${srcs[@]}" \
@@ -307,7 +310,7 @@ run d1 "${L[@]}" parts pt.txt write-part boot_a boot.img reset; rc=$?
 check "without --confirm-plan and no tty: still the typed-confirm refusal, nothing written (rc $rc)" \
 	bash -c "[ $rc != 0 ] && grep -q \"spdhost: refusing write 'boot_a' without --yes/--confirm-token\" d1.log && nowrite d1"
 check "the plan code never sets --yes or --dangerous (no assignment to yes/dangerous_ok under plan_mode)" \
-	bash -c "! sed -n '/---- P0-4 confirm-plan/,/^static int spdhost_main(int argc, char \*\*argv);/p' '$root/src/main.c' | grep -qE '(^|[^_])yes = 1|dangerous_ok = 1'"
+	bash -c "! grep -qE '(^|[^_])yes = 1|(spd_)?dangerous_ok = 1' '$root/src/plan_cli.c'"
 check "caps lists cap=confirm-plan" bash -c "./sh caps | grep -qx cap=confirm-plan"
 check "--help documents plan and --confirm-plan" bash -c "./sh --help 2>&1 | grep -q -- '--confirm-plan SHA' && ./sh --help 2>&1 | grep -q '^  plan '"
 (unset SPDHOST_STATE_DIR; export HOME=$tmp/home XDG_STATE_HOME=; mkdir -p "$HOME"; ./sh plan "${C[@]}" >/dev/null 2>hs.log; true)

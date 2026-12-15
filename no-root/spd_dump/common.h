@@ -81,10 +81,10 @@ void usleep(unsigned int us);
 } while (0)
 
 #define READ32_LE(p) ( \
-	((uint8_t*)(p))[0] | \
-	((uint8_t*)(p))[1] << 8 | \
-	((uint8_t*)(p))[2] << 16 | \
-	((uint8_t*)(p))[3] << 24)
+	(uint32_t)((uint8_t*)(p))[0] | \
+	((uint32_t)((uint8_t*)(p))[1] << 8) | \
+	((uint32_t)((uint8_t*)(p))[2] << 16) | \
+	((uint32_t)((uint8_t*)(p))[3] << 24))
 
 #define WRITE16_BE(p, a) do { \
 	((uint8_t*)(p))[0] = (a) >> 8; \
@@ -103,10 +103,10 @@ void usleep(unsigned int us);
 	((uint8_t*)(p))[1])
 
 #define READ32_BE(p) ( \
-	((uint8_t*)(p))[0] << 24 | \
-	((uint8_t*)(p))[1] << 16 | \
-	((uint8_t*)(p))[2] << 8 | \
-	((uint8_t*)(p))[3])
+	((uint32_t)((uint8_t*)(p))[0] << 24) | \
+	((uint32_t)((uint8_t*)(p))[1] << 16) | \
+	((uint32_t)((uint8_t*)(p))[2] << 8) | \
+	(uint32_t)((uint8_t*)(p))[3])
 
 
 typedef struct {
@@ -119,6 +119,7 @@ typedef struct {
 #if USE_LIBUSB
 	libusb_device_handle *dev_handle;
 	int endp_in, endp_out;
+	int wrapped_fd;
 #else
 	ClassHandle *handle;
 #endif

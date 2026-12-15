@@ -220,8 +220,23 @@ fi
 echo
 echo "== scripts/cross-arm32.sh copies what the menu needs =="
 pkg_src=$(cat "$root/scripts/cross-arm32.sh")
-ck_has "packaging copies the menu and the wrapper" "$pkg_src" \
-	'"$root/scripts/"*.sh "$root/scripts/spdhost-usb"'
+pkg_block=$(awk '/^# --- package/{s=1} s' "$root/scripts/cross-arm32.sh")
+ck_has "packaging copies menu.sh and spdhost-usb" "$pkg_block" \
+	'"$root/scripts/menu.sh" "$root/scripts/spdhost-usb"'
+ck_has "packaging copies usb-pick.sh and usb-wrap.sh" "$pkg_block" \
+	'"$root/scripts/usb-pick.sh"'
+ck_has "packaging copies usb-wrap.sh" "$pkg_block" \
+	'"$root/scripts/usb-wrap.sh"'
+ck_has "packaging copies install-termux.sh" "$pkg_block" \
+	'"$root/scripts/install-termux.sh"'
+ck_has "packaging copies scripts/lib/*.sh" "$pkg_block" \
+	'cp "$root/scripts/lib/"*.sh "$pkg/scripts/lib/"'
+ck_has "packaging copies docs/*.md" "$pkg_block" \
+	'cp "$root/docs/"*.md "$pkg/docs/"'
+! grep -qE 'cp .*(cross-arm|cross-both|fdl-pack|gen-fdl-index|scripts/"\*\.sh|scripts/\*\.sh)' <<<"$pkg_block"
+ck "packaging excludes dev tools (cross-*, fdl-pack, gen-fdl-index) from release zips" $?
+ck_has "packaging checks fdl/index freshness before copying fdl/" "$pkg_block" \
+	'gen-fdl-index.sh" --check "$root/fdl"'
 ck_has "packaging copies fdl/ (loaders)" "$pkg_src" \
 	'cp -r "$root/fdl" "$pkg/fdl"'
 ck_has "packaging copies misc/ (BCB images)" "$pkg_src" \

@@ -303,23 +303,30 @@ int spd_mem_to_part_file(struct spd *io, const char *name, uint64_t offset,
 		fprintf(stderr, "wof/wov %s: part not exist\n", name);
 		return -1;
 	}
+	if (strstr(resolved, "fixnv") || strstr(resolved, "runtimenv") || strstr(resolved, "userdata")
+		|| !strcmp(resolved, "misc")) {
+		fprintf(stderr, "wof/wov %s (%s): blacklisted (fixnv / runtimenv / userdata / misc)\n",
+			name, resolved);
+		return -1;
+	}
 	if (psz > 0xffffffffu) {
 		fprintf(stderr, "wof/wov %s: partition is %llu bytes, past the 32-bit"
 			" limit spd_dump reads it with\n", name, (unsigned long long)psz);
 		return -1;
 	}
-	if (offset > psz) {
-		fprintf(stderr, "wof/wov %s: offset %llu is past the end of the %llu-byte"
-			" partition\n", name, (unsigned long long)offset, (unsigned long long)psz);
+	if (offset > psz || len > psz - offset) {
+		fprintf(stderr, "wof/wov %s: offset %llu + %zu bytes is past the end of the %llu-byte"
+			" partition\n", name, (unsigned long long)offset, len, (unsigned long long)psz);
 		return -1;
 	}
-	if (dir && dir[0])
-		snprintf(tmp, sizeof(tmp), "%s/%s.bin", dir, name);
-	else
-		snprintf(tmp, sizeof(tmp), "%s.bin", name);
-	if (strlen(tmp) + 1 > out_sz) {
-		fprintf(stderr, "wof/wov %s: path too long\n", name);
-		return -1;
+	{
+		int nw = (dir && dir[0])
+			? snprintf(tmp, sizeof(tmp), "%s/%s.bin", dir, name)
+			: snprintf(tmp, sizeof(tmp), "%s.bin", name);
+		if (nw < 0 || (size_t)nw >= sizeof(tmp) || (size_t)nw + 1 > out_sz) {
+			fprintf(stderr, "wof/wov %s: path too long\n", name);
+			return -1;
+		}
 	}
 	strcpy(out, tmp);
 
@@ -699,9 +706,9 @@ struct spd_op *spd_plan_writes(struct spd *io, const char *dir, int force_ab, in
 			fclose(mf);
 		if (from_file)
 			slot = from_file;
-		else if (vab & 1)
+		else if (have_a && (vab & 1))
 			slot = 1;
-		else if (vab & 2)
+		else if (have_a && (vab & 2))
 			slot = 2;
 		fprintf(stderr, "write-parts: slot from %s -> %s\n", misc_path,
 			slot == 1 ? "a" : slot == 2 ? "b" : "not A/B");
@@ -876,10 +883,17 @@ static int verity_backup(const char *dir, const char *resolved, const uint8_t *b
 			path, strerror(errno), resolved);
 		return -1;
 	}
-	if (fwrite(buf, 1, len, fo) != len || fclose(fo) != 0) {
-		fprintf(stderr, "verity: writing the backup %s failed; %s not written\n", path, resolved);
-		remove(path);
-		return -1;
+	{
+		int wbad = fwrite(buf, 1, len, fo) != len;
+		if (!wbad && fflush(fo) != 0)
+			wbad = 1;
+		if (!wbad)
+			(void)fsync(fileno(fo));
+		if (fclose(fo) != 0 || wbad) {
+			fprintf(stderr, "verity: writing the backup %s failed; %s not written\n", path, resolved);
+			remove(path);
+			return -1;
+		}
 	}
 	sha256_hex(buf, len, hex);
 	fprintf(stderr, "verity: original %s saved to %s (%llu bytes) sha256 %s\n",

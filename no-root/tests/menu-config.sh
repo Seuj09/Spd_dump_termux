@@ -478,6 +478,7 @@ check "hex mode: flipping again goes back to the primary and saves that" \
 # the search path can turn up the second one.
 mkdir -p "$tmp/pkg/scripts" "$tmp/pkg/fdl/ums9230"
 cp "$root/scripts/menu.sh" "$tmp/pkg/scripts/"
+cp -r "$root/scripts/lib" "$tmp/pkg/scripts/lib"
 cp "$UMK1" "$UMK2" "$tmp/pkg/fdl/ums9230/"
 : >"$tmp/pkg/fdl/ums9230/custom_exec_no_verify_65015f08.bin"
 P1=$tmp/pkg/fdl/ums9230/fdl1-dl.bin

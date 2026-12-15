@@ -47,6 +47,7 @@ int spd_ev_fd = -1;
 
 static int ev_sock;          /* send() with MSG_DONTWAIT|MSG_NOSIGNAL */
 static int ev_restore = -1;  /* original file status flags to put back */
+static int ev_owned;         /* 1 if spd_ev_open opened/reopened spd_ev_fd */
 static int ev_dead;          /* reader gone: everything counts as dropped */
 static int ev_ended;
 static unsigned long long ev_seq;
@@ -202,16 +203,26 @@ void spd_event(const char *ev, const char *fmt, ...)
 	if (spd_ev_fd < 0)
 		return;
 	k = ev_head(line, sizeof(line) - 2, ev);
+	if (k < 0)
+		return;
 	if (fmt && fmt[0] && k < (int)sizeof(line) - 2) {
+		int added;
 		line[k++] = ',';
 		va_start(ap, fmt);
-		k += vsnprintf(line + k, sizeof(line) - 2 - (size_t)k, fmt, ap);
+		added = vsnprintf(line + k, sizeof(line) - 2 - (size_t)k, fmt, ap);
 		va_end(ap);
+		if (added < 0)
+			return;
+		k += added;
 	}
 	if (k > (int)sizeof(line) - 3) {
 		/* Too long for one line: send a well-formed marker instead. */
-		k = snprintf(line, sizeof(line) - 2, "{\"v\":1,\"seq\":%llu,\"t\":%lld,\"ev\":\"%s\",\"truncated\":true",
+		k = snprintf(line, sizeof(line) - 2, "{\"v\":1,\"seq\":%llu,\"t\":%lld,\"ev\":\"%.64s\",\"truncated\":true",
 			ev_seq, ev_ms() - ev_t0, ev);
+		if (k < 0)
+			return;
+		if (k > (int)sizeof(line) - 2)
+			k = (int)sizeof(line) - 2;
 	}
 	line[k++] = '}';
 	line[k++] = '\n';
@@ -344,8 +355,15 @@ void spd_ev_end(int rc)
 	spd_event("end", "\"rc\":%d,\"dropped\":%llu", rc, ev_dropped_total);
 	if (ev_pend_len)
 		(void)ev_flush(); /* one last try; never waits */
-	if (ev_restore >= 0)
+	if (ev_restore >= 0) {
 		(void)fcntl(spd_ev_fd, F_SETFL, ev_restore);
+		ev_restore = -1;
+	}
+	if (ev_owned) {
+		close(spd_ev_fd);
+		ev_owned = 0;
+		spd_ev_fd = -1;
+	}
 }
 
 /* Same open file: the same pipe/FIFO/file (dev, ino), or the same device
@@ -413,6 +431,7 @@ void spd_ev_open(const char *spec, const char *build_sha, const char *build_dirt
 			int pfd = ev_reopen(cfd);
 			if (pfd >= 0) {
 				fd = pfd;
+				ev_owned = 1;
 			} else {
 				/* No private description: the shared one would also
 				 * be spdhost's own stdout/stderr, which must keep
@@ -453,6 +472,7 @@ void spd_ev_open(const char *spec, const char *build_sha, const char *build_dirt
 			close(fd);
 			return;
 		}
+		ev_owned = 1;
 	}
 	ev_sock = S_ISSOCK(st.st_mode);
 	signal(SIGPIPE, SIG_IGN);

@@ -13,6 +13,8 @@
 #ifdef __ANDROID__
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <sys/stat.h>
 
 /* Strict parse of a USB file descriptor number. Returns -1 if invalid.
  * 0-2 are stdio, never a USB device, so a small value is almost certainly a
@@ -20,10 +22,10 @@
 static int parse_usb_fd(const char *s) {
 	char *end = NULL;
 	long v;
-	if (!s || !s[0]) return -1;
+	if (!s || s[0] < '0' || s[0] > '9') return -1;
 	errno = 0;
 	v = strtol(s, &end, 10);
-	if (errno || end == s || *end != '\0' || v < 3 || v > 0x7fffffff) return -1;
+	if (errno || end == s || *end != '\0' || v < 3 || v > INT_MAX) return -1;
 	return (int)v;
 }
 #endif
@@ -48,6 +50,8 @@ void print_help(void) {
 		"\t\t(unstable, a device in brom/fdl1 stage can be reconnected infinite times, but only once in fdl2 stage)\n"
 		"\t--verbose <level>\n"
 		"\t\tSets the verbosity level of the output (supports 0, 1, or 2).\n"
+		"\t--usb-fd <fd>\n"
+		"\t\t(Android/Termux) Use an open usbfs FD (or set TERMUX_USB_FD / SPD_USB_FD; SPD_USB_ANY=1 skips 1782:4d00 check).\n"
 		"\t--kick\n"
 		"\t\tConnects the device using the route boot_diag -> cali_diag -> dl_diag.\n"
 		"\t--kickto <mode>\n"
@@ -176,11 +180,23 @@ int main(int argc, char **argv) {
 	//libusb_device_handle *handle; // Use spdio_t.dev_handle
 	//libusb_device* device; //use curPort
 	struct libusb_device_descriptor desc;
+#if defined(LIBUSB_API_VERSION) && LIBUSB_API_VERSION >= 0x0100010A
+	{
+		struct libusb_init_option opt = {
+			.option = LIBUSB_OPTION_NO_DEVICE_DISCOVERY,
+			.value = { .ival = 1 }
+		};
+		ret = libusb_init_context(NULL, &opt, 1);
+	}
+#else
 	ret = libusb_set_option(NULL, LIBUSB_OPTION_NO_DEVICE_DISCOVERY);
 	if (ret)
 		DBG_LOG("warning: libusb NO_DEVICE_DISCOVERY unavailable (%s), libusb is probably too old; run: pkg upgrade libusb\n", libusb_error_name(ret));
-#endif
 	ret = libusb_init(NULL);
+#endif
+#else
+	ret = libusb_init(NULL);
+#endif
 	if (ret < 0)
 		ERR_EXIT("libusb_init failed: %s\n", libusb_error_name(ret));
 #else
@@ -205,28 +221,39 @@ int main(int argc, char **argv) {
 			stage = 99;
 			argc -= 2; argv += 2;
 		}
-		else if (strstr(argv[1], "-r")) {
+		else if (!strcmp(argv[1], "-r") || !strcmp(argv[1], "--reconnect")) {
 			stage = 99;
 			argc -= 1; argv += 1;
 		}
-		else if (strstr(argv[1], "help") || strstr(argv[1], "-h") || strstr(argv[1], "-?")) {
+		else if (!strcmp(argv[1], "help") || !strcmp(argv[1], "-h") ||
+			!strcmp(argv[1], "--help") || !strcmp(argv[1], "-?")) {
 			print_help();
+			free(execfile);
+			spdio_free(io);
 			return 0;
 #ifdef __ANDROID__
 		}
 		else if (!strcmp(argv[1], "--usb-fd")) { // Termux / Android USB FD
 			if (argc <= 2) ERR_EXIT("bad option\n");
 			/* Prefer next argv when it is a FD number (spd_dump-usb / -E /
-			 * ProcessBuilder). Fall back to last argv for legacy
-			 * termux-usb -e "./spd_dump --usb-fd" which appends the FD. */
+			 * ProcessBuilder). Fall back to last argv only for legacy
+			 * termux-usb -e "./spd_dump --usb-fd ..." which appends the FD,
+			 * never when argc == 3 (explicit bad value) or when the arg
+			 * before the trailing number is an option taking a value. */
 			if (argv[2][0] >= '0' && argv[2][0] <= '9') {
 				xfd = parse_usb_fd(argv[2]);
 				if (xfd < 0) ERR_EXIT("bad --usb-fd value: %s\n", argv[2]);
 				argc -= 2; argv += 2;
-			} else {
+			} else if (argc > 3 &&
+				strcmp(argv[argc - 2], "--wait") != 0 &&
+				strcmp(argv[argc - 2], "--verbose") != 0 &&
+				strcmp(argv[argc - 2], "--stage") != 0 &&
+				strcmp(argv[argc - 2], "--kickto") != 0 &&
+				parse_usb_fd(argv[argc - 1]) >= 0) {
 				xfd = parse_usb_fd(argv[argc - 1]);
-				if (xfd < 0) ERR_EXIT("bad --usb-fd value: %s\n", argv[argc - 1]);
 				argc -= 2; argv += 1;
+			} else {
+				ERR_EXIT("bad --usb-fd value: %s\n", argv[2]);
 			}
 #endif
 		}
@@ -270,26 +297,44 @@ int main(int argc, char **argv) {
 			"  It only exists inside the command started by termux-usb.\n"
 			"  Run through ./scripts/spd_dump-usb, or termux-usb -r -E -e ...\n",
 			xfd, strerror(errno));
+	{
+		struct stat st;
+		if (fstat(xfd, &st) == 0 && !S_ISCHR(st.st_mode))
+			ERR_EXIT("USB file descriptor %d is not a character device (need a live usbfs FD from termux-usb).\n", xfd);
+	}
 
 	ret = libusb_wrap_sys_device(NULL, (intptr_t)xfd, &io->dev_handle);
 	if (ret)
 		ERR_EXIT("libusb_wrap_sys_device failed on fd %d: %s\n"
-			"  The fd is stale if the device re-enumerated or was replugged;\n"
-			"  start again so termux-usb hands out a fresh one.\n",
+			"  The fd must be a live usbfs FD from termux-usb (or is stale if the\n"
+			"  device re-enumerated or was replugged); start again for a fresh one.\n",
 			xfd, libusb_error_name(ret));
+	io->wrapped_fd = xfd;
 
 	curPort = libusb_get_device(io->dev_handle);
+	if (!curPort) {
+		spdio_free(io);
+		ERR_EXIT("libusb_get_device failed\n");
+	}
 	ret = libusb_get_device_descriptor(curPort, &desc);
-	if (ret)
+	if (ret) {
+		spdio_free(io);
 		ERR_EXIT("libusb_get_device_descriptor failed: %s\n", libusb_error_name(ret));
+	}
 
 	DBG_LOG("Vendor ID: %04x\nProduct ID: %04x\n", desc.idVendor, desc.idProduct);
-	if ((desc.idVendor != 0x1782 || desc.idProduct != 0x4d00) && !getenv("SPD_USB_ANY"))
-		ERR_EXIT("Device %04x:%04x is not a Spreadtrum/Unisoc download-mode device (expected 1782:4d00).\n"
-			"  Check that the wrapper picked the right USB device (pass its /dev/bus/usb path),\n"
-			"  or set SPD_USB_ANY=1 to skip this check.\n", desc.idVendor, desc.idProduct);
+	{
+		const char *any = getenv("SPD_USB_ANY");
+		int allow_any = any && any[0] && strcmp(any, "0") != 0;
+		if ((desc.idVendor != 0x1782 || desc.idProduct != 0x4d00) && !allow_any) {
+			spdio_free(io);
+			ERR_EXIT("Device %04x:%04x is not a Spreadtrum/Unisoc download-mode device (expected 1782:4d00).\n"
+				"  Check that the wrapper picked the right USB device (pass its /dev/bus/usb path),\n"
+				"  or set SPD_USB_ANY=1 to skip this check.\n", desc.idVendor, desc.idProduct);
+		}
+	}
+	atexit(spd_usb_release); /* registered before claim so init-error exits still release */
 	call_Initialize_libusb(io);
-	atexit(spd_usb_release); /* also covers ERR_EXIT paths */
 #else
 #if !USE_LIBUSB
 	bListenLibusb = 0;
@@ -393,8 +438,7 @@ int main(int argc, char **argv) {
 		}
 		else {
 			send_msg(io);
-			recv_msg(io);
-			ret = recv_type(io);
+			ret = recv_msg(io) ? recv_type(io) : 0;
 		}
 		if (ret == BSL_REP_ACK || ret == BSL_REP_VER || ret == BSL_REP_VERIFY_ERROR) {
 			if (ret == BSL_REP_VER) {
@@ -480,8 +524,15 @@ int main(int argc, char **argv) {
 				DBG_LOG("FDL1 >");
 			else
 				DBG_LOG("BROM >");
-			ret = scanf("%[^\n]", str1);
-			while ('\n' != getchar());
+			if (!fgets(str1, sizeof(str1), stdin)) {
+				free(str2);
+				break;
+			}
+			{
+				size_t sl = strlen(str1);
+				while (sl > 0 && (str1[sl - 1] == '\n' || str1[sl - 1] == '\r'))
+					str1[--sl] = '\0';
+			}
 
 			temp = strtok(str1, " ");
 			while (temp) {
@@ -498,15 +549,17 @@ int main(int argc, char **argv) {
 					temp += 1;
 				}
 				else if (in_quote) {
-					strcat(str2[argcount], " ");
+					if (strlen(str2[argcount]) + 1 < ARGV_LEN)
+						strcat(str2[argcount], " ");
 				}
 
-				if (temp[strlen(temp) - 1] == ifs) {
+				if (temp[0] && temp[strlen(temp) - 1] == ifs) {
 					in_quote = 0;
 					temp[strlen(temp) - 1] = 0;
 				}
 
-				strcat(str2[argcount], temp);
+				if (strlen(str2[argcount]) + strlen(temp) < ARGV_LEN)
+					strcat(str2[argcount], temp);
 				temp = strtok(NULL, " ");
 			}
 			argcount++;
@@ -559,10 +612,10 @@ int main(int argc, char **argv) {
 			int addr_in_name = !strncmp(str2[1], "loadfdl", 7);
 			int argchange;
 
-			fn = str2[2];
 			if (addr_in_name) {
 				argchange = 2;
 				if (argcount <= argchange) { DBG_LOG("loadfdl FILE\n"); argc = 1; continue; }
+				fn = str2[2];
 				char *pos = NULL, *last_pos = NULL;
 
 				pos = strstr(fn, "0X");
@@ -583,6 +636,7 @@ int main(int argc, char **argv) {
 			else {
 				argchange = 3;
 				if (argcount <= argchange) { DBG_LOG("fdl FILE addr\n"); argc = 1; continue; }
+				fn = str2[2];
 				addr = strtoul(str2[3], NULL, 0);
 			}
 
@@ -606,8 +660,13 @@ int main(int argc, char **argv) {
 					else fclose(fi);
 					if (exec_addr_v2) {
 						size_t execsize = send_file(io, fn, addr, 0, 528, 0, 0);
-						int n, gapsize = exec_addr - addr - execsize;
-						uint8_t *buf = malloc(528);
+						int n, gapsize;
+						uint8_t *buf;
+						if (exec_addr < addr || (size_t)(exec_addr - addr) < execsize)
+							ERR_EXIT("exec_addr 0x%x overlaps fdl1 (0x%x + %zu)\n", exec_addr, addr, execsize);
+						gapsize = (int)(exec_addr - addr - execsize);
+						buf = calloc(1, 528);
+						if (!buf) ERR_EXIT("malloc failed\n");
 						for (i = 0; i < gapsize; i += n) {
 							n = gapsize - i;
 							if (n > 528) n = 528;
@@ -616,16 +675,17 @@ int main(int argc, char **argv) {
 						}
 						free(buf);
 						buf = loadfile(execfile, &execsize, 0);
+						if (!buf) ERR_EXIT("loadfile(%s) failed\n", execfile);
 						encode_msg(io, BSL_CMD_MIDST_DATA, buf, execsize);
 						if (send_and_check(io)) exit(1);
-						free(execfile);
+						free(execfile); execfile = NULL;
 						free(buf);
 					}
 					else {
 						send_file(io, fn, addr, end_data, 528, 0, 0);
 						if (exec_addr) {
 							send_file(io, execfile, exec_addr, 0, 528, 0, 0);
-							free(execfile);
+							free(execfile); execfile = NULL;
 						}
 						else {
 							encode_msg(io, BSL_CMD_EXEC_DATA, NULL, 0);
@@ -649,8 +709,7 @@ int main(int argc, char **argv) {
 				encode_msg(io, BSL_CMD_CHECK_BAUD, NULL, 1);
 				for (i = 0; ; i++) {
 					send_msg(io);
-					recv_msg(io);
-					if (recv_type(io) == BSL_REP_VER) break;
+					if (recv_msg(io) && recv_type(io) == BSL_REP_VER) break;
 					DBG_LOG("CHECK_BAUD FAIL\n");
 					if (i == 4) ERR_EXIT("wrong command or wrong mode detected, reboot your phone by pressing POWER and VOL_UP for 7-10 seconds.\n");
 					usleep(500000);
@@ -829,8 +888,8 @@ int main(int argc, char **argv) {
 				else if ((ch = strrchr(execfile, '\\'))) fn = ch + 1;
 				else fn = execfile;
 				char straddr[9] = { 0 };
-				ret = sscanf(fn, "custom_exec_no_verify_%[0-9a-fA-F]", straddr);
-				exec_addr = strtoul(straddr, NULL, 16);
+				ret = sscanf(fn, "custom_exec_no_verify_%8[0-9a-fA-F]", straddr);
+				exec_addr = (ret == 1) ? strtoul(straddr, NULL, 16) : 0;
 				fi = fopen(execfile, "r");
 				if (fi == NULL) { DBG_LOG("%s does not exist\n", execfile); exec_addr = 0; }
 				else fclose(fi);
@@ -946,10 +1005,11 @@ int main(int argc, char **argv) {
 
 		}
 		else if (!strcmp(str2[1], "r")) {
-			const char *name = str2[2];
+			const char *name;
 			int loop_count = 0, in_loop = 0;
 			const char *list[] = { "vbmeta", "splloader", "uboot", "sml", "trustos", "teecfg", "boot", "recovery" };
 			if (argcount <= 2) { DBG_LOG("r all/all_lite/part_name/part_id\n"); argc = 1; continue; }
+			name = str2[2];
 			if (!strcmp(name, "preset_modem")) {
 				if (gpt_failed == 1) io->ptable = partition_list(io, fn_partlist, &io->part_count);
 				if (!io->part_count) { DBG_LOG("Partition table not available\n"); argc -= 2; argv += 2; continue; }
@@ -1063,8 +1123,9 @@ rloop:
 
 		}
 		else if (!strcmp(str2[1], "erase_part") || !strcmp(str2[1], "e")) {
-			const char *name = str2[2];
+			const char *name;
 			if (argcount <= 2) { DBG_LOG("erase_part part_name/part_id\n"); argc = 1; continue; }
+			name = str2[2];
 			if (!strcmp(name, "all")) {
 				if (!check_confirm("erase all")) {
 					argc -= 2; argv += 2;
@@ -1096,8 +1157,9 @@ rloop:
 		}
 		else if (!strcmp(str2[1], "write_part") || !strcmp(str2[1], "w")) {
 			const char *fn; FILE *fi;
-			const char *name = str2[2];
+			const char *name;
 			if (argcount <= 3) { DBG_LOG("write_part part_name/part_id FILE\n"); argc = 1; continue; }
+			name = str2[2];
 			fn = str2[3];
 			fi = fopen(fn, "r");
 			if (fi == NULL) { DBG_LOG("File does not exist.\n"); argc -= 3; argv += 3; continue; }
@@ -1125,8 +1187,9 @@ rloop:
 		}
 		else if (!strcmp(str2[1], "w_force")) {
 			const char *fn; FILE *fi;
-			const char *name = str2[2];
+			const char *name;
 			if (argcount <= 3) { DBG_LOG("w_force part_name/part_id FILE\n"); argc = 1; continue; }
+			name = str2[2];
 			if (Da_Info.dwStorageType == 0x101) { DBG_LOG("w_force is not allowed on NAND(UBI) devices\n"); argc -= 3; argv += 3; continue; }
 			if (!io->part_count) { DBG_LOG("Partition table not available\n"); argc -= 3; argv += 3; continue; }
 			fn = str2[3];
@@ -1152,8 +1215,9 @@ rloop:
 			uint64_t offset;
 			size_t length;
 			uint8_t *src;
-			const char *name = str2[2];
+			const char *name;
 			if (argcount <= 4) { DBG_LOG("wof part_name offset FILE\nwov part_name offset VALUE(max is 0xFFFFFFFF)\n"); argc = 1; continue; }
+			name = str2[2];
 			if (strstr(name, "fixnv") || strstr(name, "runtimenv") || strstr(name, "userdata")) {
 				DBG_LOG("blacklist!\n");
 				argc -= 4; argv += 4;
@@ -1372,6 +1436,7 @@ rloop:
 			break;
 		}
 	}
+	free(execfile);
 	spdio_free(io);
 	return 0;
 }

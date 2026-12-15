@@ -3,17 +3,18 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/.." && pwd)
-"$here/cross-arm32.sh"
-"$here/cross-arm64.sh"
+out=$root/dist
+OUT="$out/arm32" "$here/cross-arm32.sh"
+OUT="$out/arm64" "$here/cross-arm64.sh"
 sha=$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)
 short=$(printf '%s' "$sha" | cut -c1-7)
-out=$root/dist
 zipname=spdhost-arm32-arm64-static-$short.zip
 python3 - "$out/$zipname" "$out/arm32/pkg" "$out/arm64/pkg" <<'PY'
 import os, sys, zipfile
 out, arm32, arm64 = sys.argv[1:]
 def add(z, src, rootname):
-    for d, _, fs in os.walk(src):
+    for d, ds, fs in os.walk(src):
+        ds.sort()
         for f in sorted(fs):
             p = os.path.join(d, f)
             rel = os.path.relpath(p, src)

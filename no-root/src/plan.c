@@ -156,7 +156,10 @@ char *spd_table_text(const struct spd *io)
 	fprintf(f, "# spdhost-table 1 rows %d\n", io->nparts);
 	for (i = 0; i < io->nparts; i++)
 		fprintf(f, "%s %llu\n", io->ptab[i].name, (unsigned long long)io->ptab[i].size);
-	fclose(f);
+	if (ferror(f) || fclose(f) != 0) {
+		free(buf);
+		return NULL;
+	}
 	return buf;
 }
 
@@ -189,7 +192,10 @@ void spd_state_save_table(const struct spd *io)
 	snprintf(tmp, sizeof(tmp), "%s/table-last.%ld.tmp", d, (long)getpid());
 	fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
 	if (fd >= 0) {
-		if (write_all(fd, t, strlen(t)) == 0 && fsync(fd) == 0 && close(fd) == 0) {
+		int ok = (write_all(fd, t, strlen(t)) == 0 && fsync(fd) == 0);
+		if (close(fd) != 0)
+			ok = 0;
+		if (ok) {
 			if (rename(tmp, path) == 0)
 				fsync_dir(d);
 			else
@@ -276,18 +282,37 @@ static long text_long(const char *text, const char *key)
 static char *slurp(const char *path, size_t cap)
 {
 	int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	struct stat st;
 	char *b;
 	ssize_t n;
-	size_t got = 0;
+	size_t got = 0, alloc;
 	if (fd < 0)
 		return NULL;
-	b = malloc(cap + 1);
-	if (!b) {
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
 		close(fd);
+		errno = EINVAL;
 		return NULL;
 	}
-	while (got < cap && (n = read(fd, b + got, cap - got)) > 0)
+	alloc = (uint64_t)st.st_size < cap ? (size_t)st.st_size : cap;
+	b = malloc(alloc + 1);
+	if (!b) {
+		close(fd);
+		errno = ENOMEM;
+		return NULL;
+	}
+	while (got < alloc) {
+		n = read(fd, b + got, alloc - got);
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			free(b);
+			close(fd);
+			return NULL;
+		}
+		if (n == 0)
+			break;
 		got += (size_t)n;
+	}
 	close(fd);
 	b[got] = 0;
 	return b;
@@ -336,10 +361,11 @@ void spd_plan_prune(time_t now)
 				continue;
 			snprintf(f, sizeof(f), "%s/%s", p, de->d_name);
 			t = slurp(f, 1 << 20);
-			exp = t ? text_long(t, "expires-at") : -1;
+			if (!t)
+				continue; /* transient open/read/OOM error: never drop a live marker */
+			exp = text_long(t, "expires-at");
 			free(t);
-			/* A record that cannot be read or carries no expiry is
-			 * junk; it is never accepted anyway. */
+			/* A readable record with no expiry or an elapsed expiry is done. */
 			if (exp < 0 || exp < (long)now)
 				unlink(f);
 		}
@@ -362,6 +388,11 @@ void spd_plan_prune(time_t now)
 		if (fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) != 0) {
 			close(fd);
 			continue;
+		}
+		if (fd < 0 && errno == ENOENT) {
+			struct stat st;
+			if (lstat(f, &st) == 0 && st.st_mtime >= now - 5)
+				continue; /* freshly created dir before .lock is opened */
 		}
 		if (fd >= 0)
 			close(fd);
@@ -401,7 +432,7 @@ int spd_plan_consume(const char *nonce, const char *sha, long expires)
 	char dir[1100], path[1200], text[160];
 	const char *d = spd_state_dir();
 	int rc;
-	if (!d || strlen(nonce) != 32 || strspn(nonce, "0123456789abcdef") != 32)
+	if (!d || !sha_ok(sha) || strlen(nonce) != 32 || strspn(nonce, "0123456789abcdef") != 32)
 		return -1;
 	snprintf(dir, sizeof(dir), "%s/used", d);
 	snprintf(path, sizeof(path), "%s/%s", dir, nonce);
@@ -477,6 +508,8 @@ static int stage_dir(const char *nonce)
 	char l[1200];
 	if (run_stage[0])
 		return 0;
+	if (!nonce || strlen(nonce) != 32 || strspn(nonce, "0123456789abcdef") != 32)
+		return -1;
 	d = spd_state_dir();
 	if (!d)
 		return -1;
@@ -488,6 +521,10 @@ static int stage_dir(const char *nonce)
 	snprintf(l, sizeof(l), "%s/.lock", run_stage);
 	stage_lock = open(l, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
 	if (stage_lock < 0 || flock(stage_lock, LOCK_EX | LOCK_NB) != 0) {
+		if (stage_lock >= 0) {
+			close(stage_lock);
+			stage_lock = -1;
+		}
 		run_stage[0] = 0;
 		return -1;
 	}
@@ -507,7 +544,13 @@ static int want_stream(const char *path, uint64_t size)
 	/* Copy only with the image plus 64 MiB to spare. */
 	if (statvfs(run_stage, &vs) != 0)
 		return 1;
-	return (uint64_t)vs.f_bavail * vs.f_frsize < size + (64ull << 20);
+	{
+		uint64_t bs = (uint64_t)(vs.f_frsize ? vs.f_frsize : vs.f_bsize);
+		uint64_t avail = (bs && (uint64_t)vs.f_bavail > UINT64_MAX / bs)
+			? UINT64_MAX : (uint64_t)vs.f_bavail * bs;
+		uint64_t need = size > UINT64_MAX - (64ull << 20) ? UINT64_MAX : size + (64ull << 20);
+		return avail < need;
+	}
 }
 
 int spd_plan_choose(const char *nonce, uint64_t bytes)
@@ -581,16 +624,20 @@ int spd_plan_take_image(const char *path, const char *nonce, const char *tag, in
 			fprintf(stderr, "confirm-plan: staging %s: %s\n", path, strerror(errno));
 			goto fail;
 		}
+		if (src_add(dst, sha, n, out, 1))
+			goto fail;
 		close(in);
 		snprintf(staged, cap, "%s", dst);
 		staged_n++;
-		return src_add(dst, sha, n, out, 1);
+		return 0;
 	}
 	/* Stream: the write reads this same open descriptor again, hashing as it
 	 * sends; a mismatch at the end marks the partition suspect. */
+	if (src_add(path, sha, n, in, 0))
+		goto fail;
 	snprintf(staged, cap, "%s", path);
 	stream_n++;
-	return src_add(path, sha, n, in, 0);
+	return 0;
 fail:
 	close(in);
 	if (out >= 0) {
@@ -610,7 +657,11 @@ int spd_plan_register_file(const char *path)
 	fd = open(path, O_RDONLY | O_CLOEXEC);
 	if (fd < 0)
 		return -1;
-	return src_add(path, sha, n, fd, 0);
+	if (src_add(path, sha, n, fd, 0)) {
+		close(fd);
+		return -1;
+	}
+	return 0;
 }
 
 int spd_plan_staged_count(void) { return staged_n; }

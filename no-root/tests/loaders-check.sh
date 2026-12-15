@@ -58,10 +58,11 @@ check "loaders list: the soc table is ums9230/ums512/sc9863a with the menu's add
 		grep -qx "soc sc9863a fdl1=0x5000 fdl2=0x9efffe00 stub=0x4ee8 stub_alt=0x4f48" <<<"$1"' _ "$out"
 # The menu's soc_profile table and the core's must agree.
 check "menu.sh soc_profile uses the same addresses as fdl/index" \
-	bash -c 'for r in "ums9230 0x65000800 0x65015f08 0x65015f48" "ums512 0x5500 0x3ee8 0x3f48" "sc9863a 0x5000 0x4ee8 0x4f48"; do
-		set -- $r; grep -A4 "^		$1)$" "'"$root"'/scripts/menu.sh" | grep -q "SOC_FDL1_ADDR=$2" || exit 1
-		grep -A4 "^		$1)$" "'"$root"'/scripts/menu.sh" | grep -q "EXEC_ADDR_DEFAULT=$3" || exit 1
-		grep -A5 "^		$1)$" "'"$root"'/scripts/menu.sh" | grep -q "EXEC_ADDR_ALT=$4" || exit 1; done'
+	bash -c 'SPDHOST_MENU_LIB=1 SPDHOST_MENU_RUNNER=/bin/true source "'"$root"'/scripts/menu.sh" || exit 1
+		for r in "ums9230 0x65000800 0x65015f08 0x65015f48" "ums512 0x5500 0x3ee8 0x3f48" "sc9863a 0x5000 0x4ee8 0x4f48"; do
+			set -- $r; soc_profile "$1" || exit 1
+			[ "$SOC_FDL1_ADDR" = "$2" ] && [ "$EXEC_ADDR_DEFAULT" = "$3" ] && [ "$EXEC_ADDR_ALT" = "$4" ] || exit 1
+		done'
 
 echo "== every shipped pair passes, with both of its chip's stubs =="
 nok=0 nbad=0
@@ -192,7 +193,10 @@ check "--dry-run in front changes nothing (menu.sh calls it that way)" \
 check "caps lists loaders-check" bash -c '"$1" caps | grep -qx cap=loaders-check' _ "$bin"
 
 echo "== offline: no libusb call at all (trap build) =="
-srcs=("$root"/src/{main,usb,usb_list,proto,dumpcmd,writecmd,sha256,dhtb,pac,events,plan,loaders,ops}.c)
+# shellcheck source=/dev/null
+source "$root/tests/lib/build.sh"
+spdhost_load_srcs "$root" || exit 1
+srcs=("${SPDHOST_SRCS[@]}")
 wraps=-Wl,--wrap=libusb_init,--wrap=libusb_init_context,--wrap=libusb_wrap_sys_device,--wrap=libusb_open_device_with_vid_pid
 if $cc -O1 -w -std=c11 -D_FILE_OFFSET_BITS=64 $(pkg-config --cflags libusb-1.0 2>/dev/null) \
 	-o "$root/.loaders-trapped" "${srcs[@]}" "$root/tests/libusb_trap.c" "$wraps" \
@@ -324,7 +328,7 @@ chmod +x "$tmp/oldbin"
 SPDHOST_BIN=$tmp/oldbin menu_run "$tmp/cboot.conf" need_loaders >/dev/null 2>&1; rc=$?
 check "an spdhost without the check (older build): need_loaders falls back to the bash checks (rc 0)" test "$rc" = 0
 check "menu.sh calls the check as '--dry-run loaders check' (an old build never opens USB)" \
-	grep -q '"\$bin" --dry-run loaders check' "$root/scripts/menu.sh"
+	grep -q '"\$bin" --dry-run loaders check' "$root/scripts/menu.sh" "$root/scripts/lib/"*.sh
 
 echo "== fdl-pack-<sha7>.zip =="
 "$root/scripts/fdl-pack.sh" "$tmp/p1" abc1234 >/dev/null 2>"$tmp/fp.err"; rc1=$?

@@ -122,8 +122,10 @@ int spd_pack_slot_file(char which, const char *in_path, const char *out_path)
 		fprintf(stderr, "pack-slot: open %s: %s\n", in_path, strerror(errno));
 		return -1;
 	}
-	if (fseeko(fi, 0, SEEK_END) != 0 || (sz = ftello(fi)) < 0x820 || fseeko(fi, 0, SEEK_SET) != 0) {
-		fprintf(stderr, "pack-slot: %s must be a full misc image (at least 0x820 bytes)\n", in_path);
+	if (fseeko(fi, 0, SEEK_END) != 0 || (sz = ftello(fi)) < 0x820 ||
+		(uint64_t)sz > (64ull << 20) || (uint64_t)sz > (uint64_t)SIZE_MAX ||
+		fseeko(fi, 0, SEEK_SET) != 0) {
+		fprintf(stderr, "pack-slot: %s must be a full misc image (0x820..64 MiB)\n", in_path);
 		fclose(fi);
 		return -1;
 	}
@@ -143,14 +145,20 @@ int spd_pack_slot_file(char which, const char *in_path, const char *out_path)
 	}
 	memcpy(buf + 0x800, abc, 32);
 	fo = fopen(out_path, "wb");
-	if (!fo || fwrite(buf, 1, (size_t)sz, fo) != (size_t)sz) {
+	if (!fo) {
 		fprintf(stderr, "pack-slot: write %s failed\n", out_path);
-		if (fo)
-			fclose(fo);
 		free(buf);
 		return -1;
 	}
-	fclose(fo);
+	{
+		int wbad = fwrite(buf, 1, (size_t)sz, fo) != (size_t)sz;
+		if (fclose(fo) != 0 || wbad) {
+			fprintf(stderr, "pack-slot: write %s failed\n", out_path);
+			remove(out_path);
+			free(buf);
+			return -1;
+		}
+	}
 	free(buf);
 	fprintf(stderr, "pack-slot: %c -> %s (%lld bytes, slot block at 0x800)\n",
 		which, out_path, (long long)sz);
@@ -177,9 +185,10 @@ void spd_nv_read_adjust(const char *name, char *alt, size_t cap,
 	memcpy(alt, name, i);
 	alt[i] = '2';
 	memcpy(alt + i + 1, p + 1, strlen(p + 1) + 1);
+	if (*n <= 512)
+		return;
 	*off = 512;
-	if (*n > 512)
-		*n -= 512;
+	*n -= 512;
 	fprintf(stderr, "dump: %s reads %s at offset 512, %llu bytes (spd_dump nv1)\n",
 		name, alt, (unsigned long long)*n);
 }
@@ -205,8 +214,13 @@ int spd_lookup_part(struct spd *io, const char *name, int slot,
 		if (!isdigit((unsigned char)name[i]))
 			all_digit = 0;
 	if (all_digit) {
-		int id = atoi(name);
-		if (id == 0) {
+		char *end = NULL;
+		unsigned long uid;
+		errno = 0;
+		uid = strtoul(name, &end, 10);
+		if (errno || end == name || *end)
+			return -1;
+		if (uid == 0) {
 			snprintf(out, cap, "splloader");
 			*size = SPLLOADER_BYTES;
 			return 0;
@@ -221,10 +235,10 @@ int spd_lookup_part(struct spd *io, const char *name, int slot,
 			*size = 0;
 			return -2;
 		}
-		if (id < 1 || id > io->nparts)
+		if (uid < 1 || uid > (unsigned long)io->nparts)
 			return -1;
-		snprintf(out, cap, "%s", io->ptab[id - 1].name);
-		*size = io->ptab[id - 1].size;
+		snprintf(out, cap, "%s", io->ptab[uid - 1].name);
+		*size = io->ptab[uid - 1].size;
 		return *size ? 0 : -1;
 	}
 	/* spd_dump get_partition_info: splloader* is 256 KiB even with no table row. */
@@ -351,10 +365,11 @@ static void metadata_path(const char *super_out, char *out, size_t cap)
  * SUPER_OUT and returns 0 on success, -1 on a failed or impossible read. */
 int spd_metadata_beside(struct spd *io, const char *super_out, int slot)
 {
-	char mp[1024];
+	char mp[1024], tmp[1032];
 	uint64_t n;
+	int rc;
 	metadata_path(super_out, mp, sizeof(mp));
-	if (!mp[0]) {
+	if (!mp[0] || snprintf(tmp, sizeof(tmp), "%s.tmp", mp) >= (int)sizeof(tmp)) {
 		fprintf(stderr, "dump: metadata path too long for %s; not read\n", super_out);
 		return -1;
 	}
@@ -365,7 +380,17 @@ int spd_metadata_beside(struct spd *io, const char *super_out, int slot)
 	}
 	fprintf(stderr, "dump: metadata beside super -> %s (%llu bytes)\n",
 		mp, (unsigned long long)n);
-	return spd_read_part(io, "metadata", 0, n, mp);
+	rc = spd_read_part(io, "metadata", 0, n, tmp);
+	if (rc) {
+		remove(tmp);
+		return rc;
+	}
+	if (rename(tmp, mp) != 0) {
+		fprintf(stderr, "dump: rename %s -> %s: %s\n", tmp, mp, strerror(errno));
+		remove(tmp);
+		return -1;
+	}
+	return 0;
 }
 
 /* spd_dump dump_partition()'s userdata rule (common.c:811): the read asks
@@ -733,7 +758,10 @@ int spd_dump_plan(struct spd *io, const char *target, int slot, uint64_t *bytes,
 			const char *n = preset_resign[i];
 			int idx;
 			if (!strcmp(n, "splloader")) {
-				if (find_part(io, n) < 0)
+				idx = find_part(io, n);
+				if (idx >= 0)
+					PLAN_ROW(idx);
+				else
 					plan_add(bytes, files, SPLLOADER_BYTES);
 				continue;
 			}
@@ -848,8 +876,9 @@ int spd_dump(struct spd *io, const char *target, const char *outdir, int yes)
 		for (i = PRESET_RESIGN_N - 1; i >= 0; i--) {
 			const char *n = preset_resign[i];
 			if (!strcmp(n, "splloader")) {
-				if (find_part(io, n) < 0)
-					dump_one(io, n, SPLLOADER_BYTES, outdir, failed, sizeof(failed), &nfail, slot, yes);
+				int idx = find_part(io, n);
+				uint64_t sz = (idx >= 0 && io->ptab[idx].size) ? io->ptab[idx].size : SPLLOADER_BYTES;
+				dump_one(io, n, sz, outdir, failed, sizeof(failed), &nfail, slot, yes);
 				continue;
 			}
 			{
@@ -901,12 +930,16 @@ static uint64_t guard_len;
 
 uint64_t spd_misc_size(struct spd *io)
 {
-	int i = find_part(io, "misc");
-	uint64_t table = i >= 0 && io->ptab[i].size ? io->ptab[i].size : MISC_SLOT_BYTES;
+	int i;
+	uint64_t table;
+	if (!io)
+		return MISC_SLOT_BYTES;
+	i = find_part(io, "misc");
+	table = i >= 0 && io->ptab[i].size ? io->ptab[i].size : MISC_SLOT_BYTES;
 	/* N5: on an unverified table the row alone may be a 2 MiB guess that fails
 	 * the read. Probe (answers under 2 MiB are "not sized" per N2); fall back
 	 * to the safe 1 MiB slot size when the probe does not answer. */
-	if (io && !spd_ptab_sizes_verified(io) && i >= 0) {
+	if (!spd_ptab_sizes_verified(io) && i >= 0) {
 		uint64_t probed = spd_check_partition(io, "misc", 1, 0);
 		if (probed)
 			return probed;

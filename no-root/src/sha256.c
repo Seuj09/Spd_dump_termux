@@ -45,7 +45,8 @@ void sha256_hex(const uint8_t *data, size_t len, char out[65])
 	for (i = 0; i + 64 <= len; i += 64)
 		block(h, data + i);
 	memset(tail, 0, sizeof(tail));
-	memcpy(tail, data + len - rem, rem);
+	if (rem)
+		memcpy(tail, data + len - rem, rem);
 	tail[rem] = 0x80;
 	tl = rem < 56 ? 64 : 128;
 	for (i = 0; i < 8; i++)
@@ -69,6 +70,8 @@ void sha256_init(struct sha256_ctx *c)
 void sha256_update(struct sha256_ctx *c, const void *data, size_t len)
 {
 	const uint8_t *p = data;
+	if (!len)
+		return;
 	c->len += len;
 	if (c->nbuf) {
 		size_t take = 64 - c->nbuf < len ? 64 - c->nbuf : len;
@@ -83,7 +86,8 @@ void sha256_update(struct sha256_ctx *c, const void *data, size_t len)
 	}
 	for (; len >= 64; p += 64, len -= 64)
 		block(c->h, p);
-	memcpy(c->buf, p, len);
+	if (len)
+		memcpy(c->buf, p, len);
 	c->nbuf = len;
 }
 
@@ -93,7 +97,8 @@ void sha256_final_hex(struct sha256_ctx *c, char out[65])
 	uint64_t bits = c->len * 8;
 	size_t i, tl = c->nbuf < 56 ? 64 : 128;
 	memset(tail, 0, sizeof(tail));
-	memcpy(tail, c->buf, c->nbuf);
+	if (c->nbuf)
+		memcpy(tail, c->buf, c->nbuf);
 	tail[c->nbuf] = 0x80;
 	for (i = 0; i < 8; i++)
 		tail[tl - 1 - i] = (uint8_t)(bits >> (8 * i));

@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -463,7 +464,13 @@ int spd_usb_open(struct spd_usb *u, int fd, unsigned vid, unsigned pid, int time
 	if (adopt(u, h, fd < 0))
 		exit(1);
 	g_live_usb = u;
-	atexit(atexit_release);
+	{
+		static int atexit_added;
+		if (!atexit_added) {
+			atexit(atexit_release);
+			atexit_added = 1;
+		}
+	}
 	return 0;
 }
 
@@ -538,9 +545,9 @@ int spd_usb_bulk_send(struct spd_usb *u, const uint8_t *buf, int len)
 	/* Match the known-good clients: a zero-length packet only for a
 	 * 512-byte high-speed bulk pipe, and only when the transfer fills it.
 	 * On by default since a6cb72d; SPDHOST_NO_SEND_ZLP=1 turns it off. */
-	if (!extra_off("SPDHOST_NO_SEND_ZLP") && u->out_mps == 512 && (len % 512) == 0) {
+	if (!extra_off("SPDHOST_NO_SEND_ZLP") && u->out_mps == 512 && len > 0 && (len % 512) == 0) {
 		int dummy = 0;
-		libusb_bulk_transfer(u->handle, u->ep_out, NULL, 0, &dummy, u->timeout_ms);
+		(void)libusb_bulk_transfer(u->handle, u->ep_out, NULL, 0, &dummy, u->timeout_ms);
 	}
 	return sent;
 }
@@ -580,17 +587,20 @@ static int send_fd(int sock, int fd)
 	struct msghdr msg;
 	struct iovec iov;
 	char buf[1] = { 'F' };
-	char cbuf[CMSG_SPACE(sizeof(int))];
+	union {
+		char buf[CMSG_SPACE(sizeof(int))];
+		struct cmsghdr align;
+	} cbuf;
 	struct cmsghdr *cmsg;
 
 	memset(&msg, 0, sizeof(msg));
-	memset(cbuf, 0, sizeof(cbuf));
+	memset(&cbuf, 0, sizeof(cbuf));
 	iov.iov_base = buf;
 	iov.iov_len = 1;
 	msg.msg_iov = &iov;
 	msg.msg_iovlen = 1;
-	msg.msg_control = cbuf;
-	msg.msg_controllen = sizeof(cbuf);
+	msg.msg_control = cbuf.buf;
+	msg.msg_controllen = sizeof(cbuf.buf);
 	cmsg = CMSG_FIRSTHDR(&msg);
 	cmsg->cmsg_level = SOL_SOCKET;
 	cmsg->cmsg_type = SCM_RIGHTS;
@@ -608,26 +618,47 @@ static int recv_fd(int sock)
 	struct msghdr msg;
 	struct iovec iov;
 	char buf[1];
-	char cbuf[CMSG_SPACE(sizeof(int))];
+	union {
+		char buf[CMSG_SPACE(sizeof(int) * 4)];
+		struct cmsghdr align;
+	} cbuf;
 	struct cmsghdr *cmsg;
+	ssize_t r;
 	int fd = -1;
 
 	memset(&msg, 0, sizeof(msg));
+	memset(&cbuf, 0, sizeof(cbuf));
 	iov.iov_base = buf;
 	iov.iov_len = 1;
 	msg.msg_iov = &iov;
 	msg.msg_iovlen = 1;
-	msg.msg_control = cbuf;
-	msg.msg_controllen = sizeof(cbuf);
-	if (recvmsg(sock, &msg, 0) < 0) {
-		perror("recvmsg");
+	msg.msg_control = cbuf.buf;
+	msg.msg_controllen = sizeof(cbuf.buf);
+	r = recvmsg(sock, &msg, MSG_CMSG_CLOEXEC);
+	if (r <= 0) {
+		if (r < 0)
+			perror("recvmsg");
 		return -1;
 	}
 	for (cmsg = CMSG_FIRSTHDR(&msg); cmsg; cmsg = CMSG_NXTHDR(&msg, cmsg)) {
-		if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS) {
-			memcpy(&fd, CMSG_DATA(cmsg), sizeof(fd));
-			break;
+		if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS
+			&& cmsg->cmsg_len >= CMSG_LEN(sizeof(int))) {
+			size_t nbytes = cmsg->cmsg_len - CMSG_LEN(0);
+			size_t nfds = nbytes / sizeof(int), k;
+			for (k = 0; k < nfds; k++) {
+				int one = -1;
+				memcpy(&one, CMSG_DATA(cmsg) + k * sizeof(int), sizeof(int));
+				if (fd < 0 && !(msg.msg_flags & MSG_CTRUNC))
+					fd = one;
+				else if (one >= 0)
+					close(one);
+			}
 		}
+	}
+	if (msg.msg_flags & MSG_CTRUNC) {
+		if (fd >= 0)
+			close(fd);
+		return -1;
 	}
 	return fd;
 }
@@ -667,14 +698,18 @@ int spd_usb_emit_fd(const char *sock_path, const char *argv_fd)
 		fprintf(stderr, "TERMUX_USB_FD/SPD_USB_FD %ld is not open: %s\n", fd, strerror(errno));
 		return 1;
 	}
-	sock = socket(AF_UNIX, SOCK_STREAM, 0);
+	if (strlen(sock_path) >= sizeof(addr.sun_path)) {
+		fprintf(stderr, "fd socket path too long: %s\n", sock_path);
+		return 1;
+	}
+	sock = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	if (sock < 0) {
 		perror("socket");
 		return 1;
 	}
 	memset(&addr, 0, sizeof(addr));
 	addr.sun_family = AF_UNIX;
-	snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", sock_path);
+	memcpy(addr.sun_path, sock_path, strlen(sock_path) + 1);
 	if (connect(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
 		perror("connect fd socket");
 		close(sock);
@@ -1022,7 +1057,7 @@ static int grab_termux(struct spd_usb *u)
 	/* Once, before the retry loop: this spawns a helper, and the loop runs up
 	 * to 60 times inside a window the BootROM measures in seconds. */
 	has_e = termux_usb_has_e();
-	listen_fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	listen_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	if (listen_fd < 0) {
 		perror("socket");
 		rmdir(dir);
@@ -1030,7 +1065,7 @@ static int grab_termux(struct spd_usb *u)
 	}
 	memset(&addr, 0, sizeof(addr));
 	addr.sun_family = AF_UNIX;
-	snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", sock_path);
+	memcpy(addr.sun_path, sock_path, strlen(sock_path) + 1);
 	if (bind(listen_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0 || listen(listen_fd, 1) < 0) {
 		perror("bind fd socket");
 		close(listen_fd);
@@ -1102,7 +1137,32 @@ static int grab_termux(struct spd_usb *u)
 		if (conn >= 0)
 			close(conn);
 		conn = -1;
-		waitpid(pid, &status, 0);
+		if (got >= 0 && got < 3) {
+			int moved = fcntl(got, F_DUPFD_CLOEXEC, 3);
+			close(got);
+			got = moved;
+		}
+		/* Reap termux-usb without hanging forever if the prompt timed out. */
+		{
+			int waited = 0, killed = 0;
+			for (;;) {
+				pid_t w = waitpid(pid, &status, WNOHANG);
+				if (w == pid || (w < 0 && errno != EINTR))
+					break;
+				if (got < 0 && !killed) {
+					kill(pid, SIGTERM);
+					killed = 1;
+				}
+				if (waited >= 20) {
+					kill(pid, SIGKILL);
+					while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+						;
+					break;
+				}
+				usleep(50000);
+				waited++;
+			}
+		}
 		if (got < 0) {
 			usleep(250000);
 			continue;

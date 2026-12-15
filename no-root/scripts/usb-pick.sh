@@ -1,3 +1,4 @@
+# shellcheck shell=bash disable=SC2034
 # Shared list parsing for spdhost-usb and spd_dump-usb. Sourced, not executed.
 # A termux-usb -l answer is either a JSON array of paths, or (newer builds)
 # objects that also carry vendor_id. Paths are never joined by deleting
@@ -113,14 +114,14 @@ usb_sysfs_fill() {
 		any=1
 		[[ -d $ent ]] || continue
 		[[ -r $ent/idVendor && -r $ent/busnum && -r $ent/devnum ]] || continue
-		bn= dn= vend=
-		IFS= read -r bn < "$ent/busnum" || continue
-		IFS= read -r dn < "$ent/devnum" || continue
-		IFS= read -r vend < "$ent/idVendor" || continue
+		bn='' dn='' vend=''
+		IFS= read -r bn < "$ent/busnum" || [[ -n $bn ]] || continue
+		IFS= read -r dn < "$ent/devnum" || [[ -n $dn ]] || continue
+		IFS= read -r vend < "$ent/idVendor" || [[ -n $vend ]] || continue
 		bn=${bn//$'\r'/}
 		dn=${dn//$'\r'/}
 		vend=${vend//$'\r'/}
-		[[ $bn =~ ^[0-9]+$ && $dn =~ ^[0-9]+$ && $vend =~ ^[0-9A-Fa-f]+$ ]] || continue
+		[[ $bn =~ ^[0-9]+$ && $dn =~ ^[0-9]+$ && $vend =~ ^[0-9A-Fa-f]{1,8}$ ]] || continue
 		saw_file=1
 		map["$((10#$bn))/$((10#$dn))"]=$(printf '%x' "0x$vend")
 	done
@@ -146,14 +147,15 @@ usb_sysfs_fill() {
 
 # Fills USB_PATHS and USB_VIDS ("" when the listing has no vendor_id).
 usb_parse_list() {
-	local text=$1 line rest vid idx
+	local text=$1 tail line rest vid idx
 	local -A seen=()
 	USB_PATHS=()
 	USB_VIDS=()
+	tail=$text
 	while IFS= read -r line; do
 		[[ -n $line ]] || continue
-		rest=${text#*"$line"}
-		rest=$(usb_vendor_window "$rest")
+		tail=${tail#*"$line"}
+		rest=$(usb_vendor_window "$tail")
 		vid=$(usb_vid_in "$rest")
 		if [[ -n ${seen[$line]:-} ]]; then
 			idx=${seen[$line]}
@@ -183,15 +185,19 @@ usb_parse_list() {
 usb_decide() {
 	local -a new=() new_vid=() uni=() unk=() have=()
 	local i d seen v grace start b
-	USB_ACTION=wait
-	USB_CHOSEN=
-	USB_TAKE_WHY=
-	USB_FAIL_KIND=
+	# shellcheck disable=SC2034
+	USB_ACTION="wait"
+	# shellcheck disable=SC2034
+	USB_CHOSEN=''
+	# shellcheck disable=SC2034
+	USB_TAKE_WHY=''
+	USB_FAIL_KIND=''
 	USB_FAIL_LIST=()
 	if (( ${#USB_PATHS[@]} )); then
 		for i in "${!USB_PATHS[@]}"; do
 			v=${USB_VIDS[$i]:-}
 			if [[ -n $v && $v != 1782 ]]; then
+				# shellcheck disable=SC2034
 				USB_SAW_OTHER=1
 			fi
 			d=${USB_PATHS[$i]}
@@ -245,7 +251,7 @@ usb_decide() {
 	fi
 	grace=${USB_GRACE:-0}
 	start=${USB_START:-0}
-	if (( SECONDS - start < grace )); then
+	if (( SECONDS - 10#$start < 10#$grace )); then
 		return 0
 	fi
 	if (( ${#USB_PATHS[@]} )); then

@@ -31,6 +31,7 @@ pkg=$tmp/pkg
 bin=$tmp/bin
 mkdir -p "$share" "$pkg" "$bin" "$tmp/home"
 cp "$root/scripts/menu.sh" "$root/scripts/spdhost-usb" "$bin/"
+cp -r "$root/scripts/lib" "$bin/lib"
 
 # Probe the resolution the menu does at startup, in a fresh shell, and print
 # three lines: INPUT_DIR, DUMP_DIR, storage_describe.
