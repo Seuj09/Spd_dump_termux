@@ -12,8 +12,8 @@
  *   reacq_wrapfail  ... the first reacquire wrap fails, the next one succeeds
  *   reacq_adoptfail ... the first reacquired fd wraps but adopt() (claim) fails
  *   scan            open by vid:pid (libusb owns that fd), reacquire, close
- *   sock            (P0-5) fd from --usb-fd-sock MOCK_SOCK, reacquire (REACQ
- *                   stub answers no), close; tests/usb-fd-sock.sh
+ *   sock            (P0-5/P2A) fd from --usb-fd-sock MOCK_SOCK, reacquire
+ *                   (REACQ refusal or offered fd yes-path), close; tests/usb-fd-sock.sh
  *   sock_get        only spd_usb_sock_get_fd(MOCK_SOCK): prints `ev sock_get
  *                   fd=<ok|-1>`. Built with -DMOCK_WRAP_GETUID and
  *                   -Wl,--wrap=getuid, MOCK_UID=N fakes this process's uid
@@ -363,8 +363,19 @@ int main(int argc, char **argv)
 			return 2;
 		self[n] = 0;
 		spd_usb_enable_reacquire(&u, self);
+		{
+			const char *rv = getenv("MOCK_REACQ_VID");
+			const char *rp = getenv("MOCK_REACQ_PID");
+			if (rv && rv[0])
+				dd.idVendor = (uint16_t)strtoul(rv, NULL, 0);
+			if (rp && rp[0])
+				dd.idProduct = (uint16_t)strtoul(rp, NULL, 0);
+		}
 		rc = spd_usb_reacquire(&u);
 		out("ev reacquire rc=%d", rc);
+		if (!strcmp(mode, "sock") && rc == 0 && u.wrapped_fd >= 0)
+			out("ev reacq_fd ge3=%d cloexec=%d", u.wrapped_fd >= 3 ? 1 : 0,
+				(fcntl(u.wrapped_fd, F_GETFD) & FD_CLOEXEC) ? 1 : 0);
 		/* The new descriptor (if any) is the last wrapped record. */
 		for (k = 0; k < nrec; k++)
 			out("mid rec=%d open=%d current=%d", k, rec_open(k),

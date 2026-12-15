@@ -24,7 +24,7 @@ make -C "$root" spdhost >"$tmp/make.log" 2>&1 || { tail -20 "$tmp/make.log"; ech
 bin=$root/spdhost
 
 # The cap list is pinned: adding or dropping one is a deliberate change here.
-want_caps='confirm-plan confirm-token dry-run events frp-part image-tools images-list loaders-check misc-bytes ops-dump ops-misc pack-slot parts-header status-file unpac usb-fd usb-fd-sock'
+want_caps='confirm-plan confirm-token dry-run events frp-part image-tools images-list loaders-check misc-bytes ops-dump ops-misc pack-slot parts-header status-file unpac usb-fd usb-fd-sock usb-fd-sock-reacq'
 
 echo "== format =="
 "$bin" caps >"$tmp/caps.out" 2>"$tmp/caps.err"; rc=$?
@@ -40,6 +40,7 @@ check "every other line is cap=<name>, names [a-z0-9:-]" \
 got=$(sed -n 's/^cap=//p' "$tmp/caps.out")
 check "cap names are sorted and unique" test "$got" = "$(printf '%s\n' "$got" | LC_ALL=C sort -u)"
 check "the cap list is exactly: $want_caps" test "$(echo $got)" = "$want_caps"
+check "caps advertises usb-fd-sock-reacq" grep -qx 'cap=usb-fd-sock-reacq' "$tmp/caps.out"
 check "every line is key=value except the final end" \
 	bash -c '[ -z "$(sed "\$d" "$1" | grep -vE "^[a-z_]+=[^[:space:]]+$")" ]' _ "$tmp/caps.out"
 if git -C "$root" rev-parse HEAD >/dev/null 2>&1; then

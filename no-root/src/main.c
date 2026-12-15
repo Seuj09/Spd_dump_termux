@@ -483,7 +483,8 @@ static const char *const spd_caps[] = {
 	"status-file",   /* SPDHOST_STATUS_FILE key=value result lines */
 	"unpac",         /* unpac {list|extract|check} FILE.pac */
 	"usb-fd",        /* --usb-fd N / TERMUX_USB_FD: wrap an open usbfs fd */
-	"usb-fd-sock",   /* --usb-fd-sock PATH: fd via SCM_RIGHTS; REACQ stub (README) */
+	"usb-fd-sock",   /* --usb-fd-sock PATH: fd via SCM_RIGHTS (README) */
+	"usb-fd-sock-reacq", /* --usb-fd-sock REACQ yes-path: adopt new fd from app */
 };
 
 static int is_sha1_hex(const char *s)

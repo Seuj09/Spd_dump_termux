@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
-# P0-5: --usb-fd-sock PATH, the app's descriptor hand-off (README "USB fd
+# P0-5 / P2A: --usb-fd-sock PATH, the app's descriptor hand-off (README "USB fd
 # socket"). Termux cannot exercise it, so tests/fd-sock-server.py plays the
 # app: a filesystem-path unix socket that answers HELLO with the fd via
-# SCM_RIGHTS and REACQ with "no" (the P0 stub).
+# SCM_RIGHTS and REACQ with either "no" (ok mode) or a new fd (offer mode).
 #
-#   A. the real spdhost: caps, argument refusals, connect / refused / EOF
-#      failures, the fd arriving, TERMUX_USB_FD ignored under the socket.
+#   A. the real spdhost: caps (including usb-fd-sock-reacq), argument refusals,
+#      connect / refused / EOF failures, the fd arriving, TERMUX_USB_FD ignored
+#      under the socket.
 #   B. spdhost on mock_fdl2 (no phone): a whole session over the socket sends
 #      exactly the same frames as the same session over --usb-fd, and the
 #      event channel says usb=sock.
 #   C. src/usb.c on the fd-lifecycle mock (tests/mock_usb_fdlife.c):
-#      REACQ goes out and "no" means no reopen; an offered fd is closed and
-#      not used; the wrapped fd is still closed once after its handle; the
-#      SO_PEERCRED uid check refuses another uid (getuid faked by --wrap,
-#      so no root is needed) before HELLO is sent.
+#      REACQ goes out and "no" / EOF means no reopen; an offered fd is wrapped
+#      and adopted with FD_CLOEXEC (including PID change on vid=1782), old
+#      handle/fd closed before new wrap, new handle/fd closed cleanly at
+#      spd_usb_close (viol=0), wrap/adopt/vendor failures clean up without
+#      leaking; SO_PEERCRED uid check refuses another uid before HELLO is sent.
 #
 # Usage (from no-root/): tests/usb-fd-sock.sh
 set -uo pipefail
@@ -48,6 +50,7 @@ S=$tmp/s   # short: sun_path is 108 bytes
 echo "== A. caps and argument checks =="
 "$bin" caps >"$tmp/caps" 2>&1
 has "caps advertises usb-fd-sock" "$tmp/caps" 'cap=usb-fd-sock'
+has "caps advertises usb-fd-sock-reacq" "$tmp/caps" 'cap=usb-fd-sock-reacq'
 has "...and still usb-fd" "$tmp/caps" 'cap=usb-fd'
 "${clean_env[@]}" "$bin" --usb-fd-sock "$S" --usb-fd 7 reset 7</dev/null >"$tmp/a1" 2>&1; rc=$?
 check "--usb-fd-sock with --usb-fd: exit 2" test "$rc" = 2
@@ -120,8 +123,13 @@ has "the core closed the socket at the end (peer saw EOF)" "$tmp/sk.srv" 'eof'
 check "event channel: session usb=sock" grep -q '"ev":"session","usb":"sock"' "$tmp/sk.ev"
 
 # ------------------------------------------------------------------- C
-echo "== C. usb.c on the fd-lifecycle mock: REACQ stub, offered fd, SO_PEERCRED =="
+echo "== C. usb.c on the fd-lifecycle mock: REACQ no/yes-path, error cleanup, SO_PEERCRED =="
+extra_cflags=()
+if [[ -n ${SPD_TEST_CFLAGS:-} ]]; then
+	read -ra extra_cflags <<< "$SPD_TEST_CFLAGS"
+fi
 if ! $CC -O1 -Wall -Wextra -std=c11 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -DMOCK_WRAP_GETUID -I"$root/src" \
+	"${extra_cflags[@]}" \
 	-o "$tmp/drive" "$root/src/usb.c" "$root/src/usb_list.c" "$root/tests/mock_usb_fdlife.c" \
 	-Wl,--wrap=close -Wl,--wrap=getuid 2>"$tmp/drive.log"; then
 	cat "$tmp/drive.log"; bad "driver build"
@@ -134,7 +142,7 @@ drv() { # CASE MODE LOG [VAR=VALUE ...]
 }
 L=$tmp/c1; drv sock ok "$L"
 has "fd from the socket is the wrapped fd; sock_mode set; CLOEXEC on it" "$L" 'ev opened wrapped_fd=fd sock_mode=1 cloexec=1'
-has "reacquire over the socket fails (stub answers no)" "$L" 'ev reacquire rc=-1'
+has "reacquire over the socket fails when app answers no" "$L" 'ev reacquire rc=-1'
 has "...REACQ vid=1782 went out" "$L.srv" 'line REACQ vid=1782'
 before "...after HELLO" "$L.srv" 'line HELLO 1' 'line REACQ vid=1782'
 check "...the core says the app answered no" grep -q 'the app answered no to REACQ; not reopening' "$L.err"
@@ -145,10 +153,86 @@ has "the socket is closed at spd_usb_close (peer saw EOF)" "$L.srv" 'eof'
 hasnt "no termux-usb fallback in socket mode" "$L.err" 'termux-usb'
 
 L=$tmp/c2; drv sock offer "$L"
-has "an offered REACQ fd is not used: reacquire still fails" "$L" 'ev reacquire rc=-1'
-check "...and the core says the yes-path is not in this build" grep -q 'only has the REACQ stub' "$L.err"
-has "...nothing new is wrapped" "$L" 'summary recs=1 scan_handles=0 viol=0'
+has "REACQ yes-path: offered fd is adopted (reacquire rc=0)" "$L" 'ev reacquire rc=0'
+has "...REACQ vid=1782 went out" "$L.srv" 'line REACQ vid=1782'
+before "...after HELLO" "$L.srv" 'line HELLO 1' 'line REACQ vid=1782'
+before "...old handle closed before old wrapped_fd" "$L" 'ev libusb_close rec=0' 'ev close rec=0'
+before "...old wrapped_fd closed before new fd is wrapped" "$L" 'ev close rec=0' 'ev wrap rec=1 fd=.*'
+has "...new fd is >= 3 with FD_CLOEXEC" "$L" 'ev reacq_fd ge3=1 cloexec=1'
+check "...core logs reopened via fd socket" grep -q 'reopened via fd socket' "$L.err"
+has "...after reacquire old fd is closed" "$L" 'mid rec=0 open=0 current=0'
+has "...after reacquire new fd is open and current" "$L" 'mid rec=1 open=1 current=1'
+has "...old fd: closed once, after its handle" "$L" 'rec 0 wrapped=1 libusb_closes=1 fd_closes=1 order_ok=1 open=0'
+has "...new fd: closed once at spd_usb_close, after its handle" "$L" 'rec 1 wrapped=1 libusb_closes=1 fd_closes=1 order_ok=1 open=0'
+before "...second handle closed before second wrapped_fd" "$L" 'ev libusb_close rec=1' 'ev close rec=1'
+before "...second wrapped_fd closed before libusb_exit" "$L" 'ev close rec=1' 'ev libusb_exit'
+has "...two wrapped records, zero violations" "$L" 'summary recs=2 scan_handles=0 viol=0'
 hasnt "...no fd violation" "$L" '^viol '
+has "...socket closed at spd_usb_close (peer saw EOF)" "$L.srv" 'eof'
+
+L=$tmp/c2_pid; drv sock offer "$L" MOCK_REACQ_PID=0x4d01
+has "REACQ yes-path accepts PID change on vid=1782 (rc=0)" "$L" 'ev reacquire rc=0'
+check "...logs PID change note" grep -q 'note: product 4d01 (opened as 4d00)' "$L.err"
+has "...both fds closed cleanly, zero violations" "$L" 'summary recs=2 scan_handles=0 viol=0'
+
+L=$tmp/c2_vid; drv sock offer "$L" MOCK_REACQ_VID=0x1234
+has "REACQ yes-path refuses wrong vendor (rc=-1)" "$L" 'ev reacquire rc=-1'
+check "...logs vendor refusal" grep -q 'refusing device: vendor is not 1782' "$L.err"
+has "...refused fd closed after its handle (drop_handle in adopt)" "$L" 'rec 1 wrapped=1 libusb_closes=1 fd_closes=1 order_ok=1 open=0'
+has "...zero violations on wrong vendor" "$L" 'summary recs=2 scan_handles=0 viol=0'
+
+L=$tmp/c2_wrapfail; drv sock offer "$L" MOCK_WRAP_FAIL=2
+has "REACQ wrap failure returns rc=-1" "$L" 'ev reacquire rc=-1'
+has "...failed-wrap fd closed once with no libusb_close" "$L" 'rec 1 wrapped=0 libusb_closes=0 fd_closes=1 order_ok=1 open=0'
+has "...zero violations on wrap failure" "$L" 'summary recs=2 scan_handles=0 viol=0'
+
+L=$tmp/c2_claimfail; drv sock offer "$L" MOCK_CLAIM_FAIL=2
+has "REACQ adopt/claim failure returns rc=-1" "$L" 'ev reacquire rc=-1'
+has "...adopt-failed fd closed once after its handle" "$L" 'rec 1 wrapped=1 libusb_closes=1 fd_closes=1 order_ok=1 open=0'
+has "...zero violations on adopt failure" "$L" 'summary recs=2 scan_handles=0 viol=0'
+
+L=$tmp/c2_eof
+: >"$tmp/dfile"
+"${clean_env[@]}" MOCK_CASE=sock MOCK_SOCK="$S" timeout 60 python3 - "$S" "$tmp/dfile" "$tmp/drive" >"$L" 2>"$L.err" <<'PY'
+import array, os, socket, subprocess, sys, threading
+sock_path, target, drv = sys.argv[1:4]
+if os.path.exists(sock_path):
+    os.unlink(sock_path)
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(sock_path); srv.listen(1); srv.settimeout(15)
+def serve():
+    try:
+        conn, _ = srv.accept()
+    except OSError:
+        return
+    buf = b""
+    while True:
+        d = conn.recv(256)
+        if not d:
+            break
+        buf += d
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            if line.startswith(b"HELLO"):
+                fd = os.open(target, os.O_RDWR | os.O_CREAT, 0o600)
+                try:
+                    conn.sendmsg([b"F"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [fd]))])
+                finally:
+                    os.close(fd)
+            elif line.startswith(b"REACQ"):
+                conn.close()
+                return
+    conn.close()
+t = threading.Thread(target=serve, daemon=True); t.start()
+rc = subprocess.call([drv])
+srv.close(); t.join(5)
+if os.path.exists(sock_path):
+    os.unlink(sock_path)
+sys.exit(rc)
+PY
+has "REACQ EOF from server returns rc=-1 cleanly" "$L" 'ev reacquire rc=-1'
+has "...initial fd still closed once after its handle" "$L" 'rec 0 wrapped=1 libusb_closes=1 fd_closes=1 order_ok=1 open=0'
+has "...zero violations on REACQ EOF" "$L" 'summary recs=1 scan_handles=0 viol=0'
 
 L=$tmp/c3; drv sock_get ok "$L" MOCK_UID=$(( $(id -u) + 4242 ))
 has "SO_PEERCRED: another uid's server is refused" "$L" 'ev sock_get fd=-1 sock=-1'

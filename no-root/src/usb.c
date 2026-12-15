@@ -731,10 +731,11 @@ int spd_usb_emit_fd(const char *sock_path, const char *argv_fd)
  *                    (any reply without an fd, or EOF = refused)
  * and later, when a transfer finds the device gone:
  *   spdhost -> app   "REACQ vid=1782\n"
- *   app -> spdhost   one byte 'N', no fd = no (the P0 stub's only answer)
+ *   app -> spdhost   one byte 'F' carrying the new usbfs fd (SCM_RIGHTS), or
+ *                    one byte 'N' / EOF = refused (no reopen)
  * Before anything is sent the server must be this uid (SO_PEERCRED). */
 #define SOCK_HELLO_MS 10000
-#define SOCK_REACQ_MS 5000
+#define SOCK_REACQ_MS 15000
 
 static int sock_send_line(int sock, const char *line)
 {
@@ -863,14 +864,22 @@ void spd_usb_attach_sock(struct spd_usb *u, int sock)
 	u->sock_fd = sock;
 }
 
-/* REACQ over the socket. P0 stub: the app always answers "no", and a reply
- * that does carry an fd is not used either (the yes-path is P2-R, after P4):
- * the result is the same as today's failed reopen. */
+/* REACQ over the socket: ask the app for a fresh usbfs descriptor after the
+ * phone re-enumerates (e.g. post-FDL EXEC). Wait up to SOCK_REACQ_MS (15 s)
+ * for Android UsbManager re-enumeration + permission prompt. On 'F' +
+ * SCM_RIGHTS: normalize fd >= 3 with FD_CLOEXEC, wrap via libusb, and adopt
+ * with strict_pid=0 (PID may change under vid == 1782). On 'N', EOF, or
+ * timeout: log cleanly and return -1. */
 static int grab_sock(struct spd_usb *u)
 {
 	char req[32];
-	int r, got;
+	libusb_device_handle *h = NULL;
+	int r, got, err;
 
+	if (u->sock_fd < 0) {
+		fprintf(stderr, "fd socket: closed; not reopening\n");
+		return -1;
+	}
 	snprintf(req, sizeof(req), "REACQ vid=%04x\n", u->vid & 0xffff);
 	if (sock_send_line(u->sock_fd, req)) {
 		fprintf(stderr, "fd socket: REACQ send failed (%s); not reopening\n", strerror(errno));
@@ -879,18 +888,44 @@ static int grab_sock(struct spd_usb *u)
 	r = sock_wait(u->sock_fd, SOCK_REACQ_MS);
 	if (r <= 0) {
 		fprintf(stderr, "fd socket: %s; not reopening\n",
-			r == 0 ? "no REACQ answer within 5 s" : "interrupted while waiting for the REACQ answer");
+			r == 0 ? "no REACQ answer within 15 s" : "interrupted while waiting for the REACQ answer");
 		return -1;
 	}
 	got = recv_fd(u->sock_fd);
-	if (got >= 0) {
-		close(got);
-		fprintf(stderr, "fd socket: the app offered a new descriptor, but this build only has the"
-			" REACQ stub; not reopening\n");
+	if (got < 0) {
+		fprintf(stderr, "fd socket: the app answered no to REACQ; not reopening\n");
 		return -1;
 	}
-	fprintf(stderr, "fd socket: the app answered no to REACQ; not reopening\n");
-	return -1;
+	/* Keep fds 0..2 free for stdio, and do not leak the device into children. */
+	if (got < 3) {
+		int hi = fcntl(got, F_DUPFD_CLOEXEC, 3);
+		close(got);
+		if (hi < 0) {
+			perror("fd socket: dup");
+			return -1;
+		}
+		got = hi;
+	} else {
+		int fl = fcntl(got, F_GETFD);
+		if (fl >= 0)
+			fcntl(got, F_SETFD, fl | FD_CLOEXEC);
+	}
+	err = libusb_wrap_sys_device(u->ctx, (intptr_t)got, &h);
+	if (err < 0 || !h) {
+		fprintf(stderr, "fd socket: reopen wrap FD %d: %s\n",
+			got, err < 0 ? libusb_error_name(err) : "null handle");
+		close(got);
+		return -1;
+	}
+	/* libusb does not own got: u->wrapped_fd does from here, and
+	 * drop_handle() closes it after libusb_close(), in adopt() on
+	 * failure or at the next reacquire / spd_usb_close(). */
+	u->wrapped_fd = got;
+	/* After a loader reset the product id can change. Vendor stays 1782. */
+	if (adopt(u, h, 0))
+		return -1;
+	fprintf(stderr, "fd socket: reopened via fd socket\n");
+	return 0;
 }
 
 /* Whole stdout, capped at 64 KiB. A 256-byte fgets splits one JSON line
