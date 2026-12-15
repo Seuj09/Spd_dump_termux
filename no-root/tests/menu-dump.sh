@@ -29,11 +29,8 @@ cat > "$tmp/runner" <<R
 MOCK_LOG=\${MOCK_LOG:-$tmp/mock.seq} exec "$tmp/pkg/spdhost" --usb-fd 7 "\$@" 7</dev/null
 R
 chmod +x "$tmp/runner"
-# P0-7: this file pins the menu's own bash dump path (the fallback for an
-# spdhost without cap=ops-dump): SPDHOST_BIN answers no caps. The core path
-# (`ops dump`) is the "core path" section at the end and tests/ops-dump.sh.
-printf '#!/bin/sh\nexit 1\n' > "$tmp/nocaps"; chmod +x "$tmp/nocaps"
-export SPDHOST_BIN=$tmp/nocaps
+# Uses mock spdhost directly (legacy pre-ops-dump bash fallback has been removed).
+export SPDHOST_BIN=$tmp/pkg/spdhost
 # KiB units, as eMMC FDL2 reports them (spd_dump divisor stays 10).
 # (spd_dump's heuristic: any entry < 1024 units lowers the divisor, i.e. the
 # table is then read as bigger units. menu.sh copies that rule exactly.)
@@ -95,7 +92,7 @@ check "slot record == spd_dump misc.bin[0x800:0x820]" cmp -s "$(meta_of misc-slo
 check "slot read is one 32-byte MIDST at 0x800" \
 	grep -q '^SEQ 11 len=8 2000000000080000 ' "$tmp/mock.seq"
 check "slot a detected" test "$ACTIVE_SLOT" = a
-dump_matched_parts all_lite "$(parts_bytes_path)" </dev/null >"$tmp/c1d.log" 2>&1; rc=$?
+dump_live_session all_lite </dev/null >"$tmp/c1d.log" 2>&1; rc=$?
 check "slot a all_lite rc=0 ($rc)" test "$rc" = 0
 check "slot a all_lite == spd_dump r all_lite (files+bytes, incl. splloader 256K)" same_as_spd "$DUMP_DIR" "$tmp/s1"
 check "SHA256SUMS verifies under meta/" bash -c "[ -f '$DUMP_DIR/meta/SHA256SUMS' ] && [ ! -e '$DUMP_DIR/SHA256SUMS' ] && cd '$DUMP_DIR' && sha256sum -c --quiet meta/SHA256SUMS"
@@ -107,7 +104,7 @@ fetch_parts_table </dev/null >"$tmp/c2.log" 2>&1
 check "slot b detected from misc" test "$ACTIVE_SLOT" = b
 check "slot b: 'boot' resolves to boot_b" test "$(resolve_part_query boot "$(parts_bytes_path)")" = "boot_b 4194304"
 check "splloader by name resolves to 262144" test "$(resolve_part_query splloader.img "$(parts_bytes_path)")" = "splloader 262144"
-dump_matched_parts all_lite "$(parts_bytes_path)" </dev/null >"$tmp/c2d.log" 2>&1; rc=$?
+dump_live_session all_lite </dev/null >"$tmp/c2d.log" 2>&1; rc=$?
 spd_all "$tmp/s2" all_lite MOCK_PTABLE="$tmp/pt" MOCK_SLOT=b
 check "slot b all_lite rc=0, keeps _b, drops _a" \
 	bash -c "[ $rc = 0 ] && [ -f '$DUMP_DIR/boot_b.img' ] && [ ! -e '$DUMP_DIR/boot_a.img' ] && [ ! -e '$DUMP_DIR/uboot_a.img' ]"
@@ -118,7 +115,7 @@ check "C4: planned all_lite (slot b) == bytes the dump wrote ($c4_sum)" \
 	test "$(planned_dump_bytes all_lite)" = "$c4_sum"
 DUMP_DIR=$tmp/b2all; mkdir -p "$DUMP_DIR/meta"; cp "$tmp/b2/meta/partition_list.txt" "$tmp/b2/meta/misc-slotinfo.img" "$DUMP_DIR/meta/"
 load_parts_state
-dump_matched_parts all "$(parts_bytes_path)" </dev/null >"$tmp/c2a.log" 2>&1; rc=$?
+dump_live_session all </dev/null >"$tmp/c2a.log" 2>&1; rc=$?
 spd_all "$tmp/s2all" all MOCK_PTABLE="$tmp/pt" MOCK_SLOT=b
 check "all (rc=$rc) == spd_dump r all (both slots, splloader, no userdata/cache/blackbox)" same_as_spd "$DUMP_DIR" "$tmp/s2all"
 
@@ -126,9 +123,9 @@ check "all (rc=$rc) == spd_dump r all (both slots, splloader, no userdata/cache/
 DUMP_DIR=$tmp/b3; mkdir -p "$DUMP_DIR/meta"; cp "$tmp/b2/meta/partition_list.txt" "$tmp/b2/meta/misc-slotinfo.img" "$DUMP_DIR/meta/"
 load_parts_state
 echo stale > "$DUMP_DIR/boot_b.img"   # an older file must not pass the size check
-MOCK_FAIL_MID=boot_b dump_matched_parts all "$(parts_bytes_path)" </dev/null >"$tmp/c3.log" 2>&1; rc=$?
+MOCK_FAIL_MID=boot_b dump_live_session all </dev/null >"$tmp/c3.log" 2>&1; rc=$?
 check "failure: nonzero rc ($rc)" test "$rc" != 0
-check "failure: failed list names boot_b only" grep -qx 'FAILED (1 of 6): boot_b' "$tmp/c3.log"
+check "failure: failed list names boot_b only" bash -c "grep -q 'ops dump: FAILED (1 of 6)' '$tmp/c3.log' && grep -q 'FAIL boot_b' '$tmp/c3.log'"
 check "failure: boot_b.img.partial kept, short" bash -c "[ -f '$DUMP_DIR/boot_b.img.partial' ] && (( \$(stat -c %s '$DUMP_DIR/boot_b.img.partial') < 4194304 ))"
 check "failure: previous boot_b.img kept, not in SHA256SUMS" \
 	bash -c "[ \"\$(cat '$DUMP_DIR/boot_b.img')\" = stale ] && ! grep -q ' boot_b.img\$' '$(sums_of)'"
@@ -138,9 +135,9 @@ check "failure: spdhost logged the failed partition" grep -q 'dump failed (1): b
 check "failure: older boot_b.img called out" grep -q 'OLDER copy' "$tmp/c3.log"
 DUMP_DIR=$tmp/b3n; mkdir -p "$DUMP_DIR/meta"; cp "$tmp/b2/meta/partition_list.txt" "$tmp/b2/meta/misc-slotinfo.img" "$DUMP_DIR/meta/"
 load_parts_state
-MOCK_FAIL_START=uboot_a dump_matched_parts all "$(parts_bytes_path)" </dev/null >"$tmp/c3n.log" 2>&1; rc=$?
+MOCK_FAIL_START=uboot_a dump_live_session all </dev/null >"$tmp/c3n.log" 2>&1; rc=$?
 check "READ_START NACK: rc=$rc, uboot_a failed (no file), 5 others ok" \
-	bash -c "[ $rc != 0 ] && grep -qx 'FAILED (1 of 6): uboot_a' '$tmp/c3n.log' && [ ! -e '$DUMP_DIR/uboot_a.img' ] && [ \$(wc -l < '$(sums_of)') = 5 ]"
+	bash -c "[ $rc != 0 ] && grep -q 'ops dump: FAILED (1 of 6)' '$tmp/c3n.log' && grep -q 'FAIL uboot_a' '$tmp/c3n.log' && [ ! -e '$DUMP_DIR/uboot_a.img' ] && [ \$(wc -l < '$(sums_of)') = 5 ]"
 
 # ---- case 4: > 4 GiB partition (6 GiB = 6291456 KiB), end to end ----
 DUMP_DIR=$tmp/b4
@@ -169,8 +166,7 @@ if [[ -z ${TEST_BIG:-} && ${big_free:-0} -lt 7340032 ]]; then
 	big_why="only $(( ${big_free:-0} / 1024 )) MiB free; TEST_BIG=1 forces it"
 fi
 if [[ ${TEST_BIG:-1} != 0 ]]; then
-	DQ_NAMES=(bigpart) DQ_SIZES=(6442450944) DQ_OUTS=("$DUMP_DIR/bigpart.img")
-	SPDHOST_STEP=0xf800 MOCK_ZERO=bigpart run_dump_queue </dev/null >"$tmp/c4d.log" 2>&1; rc=$?
+	SPDHOST_STEP=0xf800 MOCK_ZERO=bigpart dump_live_session bigpart </dev/null >"$tmp/c4d.log" 2>&1; rc=$?
 	want=$(head -c 6442450944 /dev/zero | sha256sum | cut -c1-64)
 	check "6 GiB read (step 0xf800 via SPDHOST_STEP): rc=$rc size+sha256 ok" \
 		bash -c "[ $rc = 0 ] && grep -q '^$want  bigpart.img\$' '$(sums_of)'"
@@ -187,7 +183,7 @@ sessions() { grep -c '^+ ' "$1"; }
 DUMP_DIR=$tmp/b5; export MOCK_SLOT=b
 dump_live_session all_lite </dev/null >"$tmp/c5.log" 2>&1; rc=$?
 spd_all "$tmp/s5" all_lite MOCK_PTABLE="$tmp/pt" MOCK_SLOT=b
-check "one-session all_lite (slot b): 1 spdhost run, rc=$rc" bash -c "[ $rc = 0 ] && [ \$(grep -c '^+ ' '$tmp/c5.log') = 1 ] && grep -q ' parts .* dump all_lite ' '$tmp/c5.log'"
+check "one-session all_lite (slot b): 1 spdhost run, rc=$rc" bash -c "[ $rc = 0 ] && [ \$(grep -c '^+ ' '$tmp/c5.log') = 1 ] && grep -q ' ops dump $DUMP_DIR --preset all_lite reset' '$tmp/c5.log'"
 check "one-session all_lite == spd_dump r all_lite (slot b)" same_as_spd "$DUMP_DIR" "$tmp/s5"
 check "one-session: table cache refreshed, slot b, SHA256SUMS ok" \
 	bash -c "grep -qx 'boot_b 4096' '$(meta_of partition_list.txt)' && [ '$ACTIVE_SLOT' = b ] && cd '$DUMP_DIR' && [ \$(wc -l < meta/SHA256SUMS) = 4 ] && sha256sum -c --quiet meta/SHA256SUMS"
@@ -211,34 +207,29 @@ check "one-session splloader: 262144 bytes, rc=$rc" bash -c "[ $rc = 0 ] && [ \$
 DUMP_DIR=$tmp/b9; mkdir -p "$DUMP_DIR"; echo stale > "$DUMP_DIR/boot_b.img"
 MOCK_FAIL_MID=boot_b dump_live_session all </dev/null >"$tmp/c9.log" 2>&1; rc=$?
 check "one-session keep-going: rc=$rc, boot_b failed, others verified" \
-	bash -c "[ $rc != 0 ] && grep -qx 'FAILED (1 of 6): boot_b' '$tmp/c9.log' && [ -f '$DUMP_DIR/boot_b.img.partial' ] && [ \"\$(cat '$DUMP_DIR/boot_b.img')\" = stale ] && grep -q 'OLDER copy' '$tmp/c9.log' && cd '$DUMP_DIR' && [ \$(wc -l < meta/SHA256SUMS) = 5 ] && sha256sum -c --quiet meta/SHA256SUMS"
+	bash -c "[ $rc != 0 ] && grep -q 'ops dump: FAILED (1 of 6)' '$tmp/c9.log' && grep -q 'FAIL boot_b' '$tmp/c9.log' && [ -f '$DUMP_DIR/boot_b.img.partial' ] && [ \"\$(cat '$DUMP_DIR/boot_b.img')\" = stale ] && grep -q 'OLDER copy' '$tmp/c9.log' && cd '$DUMP_DIR' && [ \$(wc -l < meta/SHA256SUMS) = 5 ] && sha256sum -c --quiet meta/SHA256SUMS"
 DUMP_DIR=$tmp/b10
 dump_live_session nosuch </dev/null >"$tmp/c10.log" 2>&1; rc=$?
-check "one-session unknown name: nonzero rc ($rc), reported" bash -c "[ $rc != 0 ] && grep -q 'nosuch(not in live table)' '$tmp/c10.log'"
-# C4 (audit6): all_lite planning mirrors skip_bulk (super/system/vendor/
-# metadata ARE read; only the inactive slot is skipped), it is planned before
-# the slotinfo is removed, and the multi-name line and [9] copy get a
-# preflight too. require_free_space is stubbed to print what it was asked.
+check "one-session unknown name: nonzero rc ($rc), reported" bash -c "[ $rc != 0 ] && grep -q 'FAIL nosuch: not in the live table' '$tmp/c10.log'"
+# C4: planned_dump_bytes mirrors skip_bulk (super/system/vendor/metadata included),
+# while ops dump itself plans on the live table; [9] copy preflights free space.
 DUMP_DIR=$tmp/b13; mkdir -p "$DUMP_DIR/meta"
 cp "$tmp/b2/meta/misc-slotinfo.img" "$DUMP_DIR/meta/"
 { cat "$tmp/b2/meta/partition_list.txt"; printf '%s\n' 'super 8192' 'metadata 1024' 'system_a 5120' 'system_b 3072' 'vendor_b 1024'; } >"$DUMP_DIR/meta/partition_list.txt"
+load_parts_state
 c4_lite=$(( (1024 + 1024 + 4096 + 8192 + 1024 + 3072 + 1024) * 1024 + 262144 ))
-out=$( require_free_space() { echo "NEED=$2 LABEL=$4"; return 1; }
-	dump_live_session all_lite </dev/null 2>&1 )
-check "C4: all_lite plan counts super/metadata/system_b/vendor_b, skips slot a ($c4_lite)" \
-	bash -c '[[ $1 == *"NEED=$2 LABEL=dump all_lite"* ]]' _ "$out" "$c4_lite"
-check "C4: the refused all_lite never started a session" bash -c '[[ $1 != *"+ "* ]]' _ "$out"
+check "C4: planned_dump_bytes all_lite counts super/metadata/system_b/vendor_b, skips slot a ($c4_lite)" \
+	test "$(planned_dump_bytes all_lite)" = "$c4_lite"
 out=$( ACTIVE_SLOT=; load_parts_state() { ACTIVE_SLOT=; parts_bytes_path >/dev/null; return 0; }
 	planned_dump_bytes all_lite )
 c4_noslot=$(( (1024 + 1024 + 4096 + 8192 + 1024 + 5120 + 1024) * 1024 + 262144 ))
 check "C4: with no known slot each _a/_b pair counts once, at the larger size" \
 	test "$out" = "$c4_noslot"
-cp "$tmp/b2/meta/misc-slotinfo.img" "$DUMP_DIR/meta/"
-out=$( require_free_space() { echo "NEED=$2 LABEL=$4"; return 1; }
-	dump_many_session boot super </dev/null 2>&1 )
-check "C4: the multi-name dump is preflighted (boot_b + super)" \
-	bash -c '[[ $1 == *"NEED=$(( (4096 + 8192) * 1024 )) LABEL=dump boot super"* && $1 != *"+ "* ]]' _ "$out"
-INPUT_DIR=$tmp/in13; mkdir -p "$INPUT_DIR"
+out=$( require_free_space() { echo "BASH-PREFLIGHT"; return 1; }
+	dump_live_session all_lite </dev/null 2>&1 ); rc=$?
+check "C4: ops dump plans from the live table (no bash cached-table preflight)" \
+	bash -c '[[ $1 != *BASH-PREFLIGHT* && $1 == *"ops dump: plan "*"slot b"* ]] && [ "$2" = 0 ]' _ "$out" "$rc"
+DUMP_DIR=$tmp/b13p; INPUT_DIR=$tmp/in13; mkdir -p "$DUMP_DIR" "$INPUT_DIR"
 head -c 5000 /dev/zero >"$DUMP_DIR/boot_b.img"; head -c 7000 /dev/zero >"$DUMP_DIR/super.img"
 out=$( require_free_space() { echo "NEED=$2 LABEL=$4"; return 1; }
 	promote_dump_action </dev/null 2>&1 )
@@ -253,7 +244,7 @@ check "menu Refresh=y then all_lite: ONE session, slot b live (rc=$rc)" \
 DUMP_DIR=$tmp/b12; mkdir -p "$DUMP_DIR/meta"; cp "$tmp/b2/meta/partition_list.txt" "$tmp/b2/meta/misc-slotinfo.img" "$DUMP_DIR/meta/"
 printf 'n\nboot\n' | dump_partition >"$tmp/c12.log" 2>&1; rc=$?
 check "menu Refresh=n still re-reads the live table and slot (rc=$rc)" \
-	bash -c "[ $rc = 0 ] && grep -q ' parts .* dump boot ' '$tmp/c12.log' && cmp -s '$DUMP_DIR/boot_b.img' '$tmp/boot_b.exp'"
+	bash -c "[ $rc = 0 ] && grep -q ' ops dump $DUMP_DIR --preset boot ' '$tmp/c12.log' && cmp -s '$DUMP_DIR/boot_b.img' '$tmp/boot_b.exp'"
 check "menu never passes --yes" bash -c "! grep -h '^+ ' '$tmp'/c*.log | grep -q -- '--yes'"
 
 # ---- case 6: guarded misc write via the menu helper ----
@@ -311,49 +302,12 @@ spd_all "$tmp/snv" l_fixnv1 MOCK_PTABLE="$tmp/ptnv" MOCK_SLOT=a
 check "nv1 dump matches spd_dump (nv2 at +512, 1048064 bytes, rc=$rc)" \
 	bash -c "[ $rc = 0 ] && [ -f '$tmp/snv/l_fixnv1.bin' ] && cmp -s '$DUMP_DIR/l_fixnv1.img' '$tmp/snv/l_fixnv1.bin' && [ \$(stat -c %s '$DUMP_DIR/l_fixnv1.img') = 1048064 ]"
 
-# ---- core path: the same menu calls with an spdhost that has cap=ops-dump ----
-export SPDHOST_BIN=$tmp/pkg/spdhost MOCK_PTABLE=$tmp/pt MOCK_SLOT=b
-unset -f cls pause ready
-cls() { :; }; pause() { :; }; ready() { :; }
-DUMP_DIR=$tmp/o5
-dump_live_session all_lite </dev/null >"$tmp/o5.log" 2>&1; rc=$?
-check "core: one-session all_lite (slot b): 1 run of ops dump, rc=$rc" \
-	bash -c "[ $rc = 0 ] && [ \$(grep -c '^+ ' '$tmp/o5.log') = 1 ] && grep -q ' ops dump $DUMP_DIR --preset all_lite reset' '$tmp/o5.log'"
-check "core: all_lite == spd_dump r all_lite (slot b)" same_as_spd "$DUMP_DIR" "$tmp/s5"
-check "core: table cache refreshed, slot b, 4 SHA256SUMS lines that verify" \
-	bash -c "grep -qx 'boot_b 4096' '$(meta_of partition_list.txt)' && [ '$ACTIVE_SLOT' = b ] && cd '$DUMP_DIR' && [ \$(wc -l < meta/SHA256SUMS) = 4 ] && sha256sum -c --quiet meta/SHA256SUMS"
-check "core: the bash and the core dump give the same SHA256SUMS" \
-	cmp -s <(sort "$tmp/b5/meta/SHA256SUMS") <(sort "$tmp/o5/meta/SHA256SUMS")
-DUMP_DIR=$tmp/o9; mkdir -p "$DUMP_DIR"; echo stale > "$DUMP_DIR/boot_b.img"
-MOCK_FAIL_MID=boot_b dump_live_session all </dev/null >"$tmp/o9.log" 2>&1; rc=$?
-check "core keep-going: rc=$rc, boot_b failed, older copy called out, others verified" \
-	bash -c "[ $rc != 0 ] && grep -q 'ops dump: FAILED (1 of 6)' '$tmp/o9.log' && grep -q 'FAIL boot_b' '$tmp/o9.log' && [ -f '$DUMP_DIR/boot_b.img.partial' ] && [ \"\$(cat '$DUMP_DIR/boot_b.img')\" = stale ] && grep -q 'OLDER copy' '$tmp/o9.log' && cd '$DUMP_DIR' && [ \$(wc -l < meta/SHA256SUMS) = 5 ] && sha256sum -c --quiet meta/SHA256SUMS"
-DUMP_DIR=$tmp/o9n; MOCK_FAIL_START=uboot_a dump_live_session all </dev/null >"$tmp/o9n.log" 2>&1; rc=$?
-check "core READ_START NACK: rc=$rc, uboot_a failed (no file), 5 others ok" \
-	bash -c "[ $rc != 0 ] && grep -q 'ops dump: FAILED (1 of 6)' '$tmp/o9n.log' && [ ! -e '$DUMP_DIR/uboot_a.img' ] && [ \$(wc -l < '$DUMP_DIR/meta/SHA256SUMS') = 5 ]"
-DUMP_DIR=$tmp/o10; dump_live_session nosuch </dev/null >"$tmp/o10.log" 2>&1; rc=$?
-check "core unknown name: nonzero rc ($rc), reported" bash -c "[ $rc != 0 ] && grep -q 'FAIL nosuch: not in the live table' '$tmp/o10.log'"
-# C4 in the core: the plan is made from the LIVE table (slot b), so the bash
-# cached-table estimate is not used; a short folder is refused in-session
-# before the first read (tests/ops-dump.sh has the byte-exact cases).
-DUMP_DIR=$tmp/o13; mkdir -p "$DUMP_DIR/meta"
-out=$( require_free_space() { echo "BASH-PREFLIGHT"; return 1; }
-	dump_live_session all_lite </dev/null 2>&1 ); rc=$?
-check "core: no bash cached-table preflight; the core plans from the live table" \
-	bash -c '[[ $1 != *BASH-PREFLIGHT* && $1 == *"ops dump: plan "*"slot b"* ]] && [ "$2" = 0 ]' _ "$out" "$rc"
-DUMP_DIR=$tmp/o11; mkdir -p "$DUMP_DIR/meta"; cp "$tmp/b1/meta/partition_list.txt" "$DUMP_DIR/meta/"
-printf 'y\nall_lite\n' | dump_partition >"$tmp/o11.log" 2>&1; rc=$?
-check "core menu Refresh=y then all_lite: ONE session, slot b live (rc=$rc)" \
-	bash -c "[ $rc = 0 ] && [ \$(grep -c '^+ ' '$tmp/o11.log') = 1 ] && [ -f '$DUMP_DIR/boot_b.img' ] && [ ! -e '$DUMP_DIR/boot_a.img' ]"
-DUMP_DIR=$tmp/o12; mkdir -p "$DUMP_DIR/meta"; cp "$tmp/b2/meta/partition_list.txt" "$tmp/b2/meta/misc-slotinfo.img" "$DUMP_DIR/meta/"
-printf 'n\nboot\n' | dump_partition >"$tmp/o12.log" 2>&1; rc=$?
-check "core menu Refresh=n: ops dump re-reads the live table and slot (rc=$rc)" \
-	bash -c "[ $rc = 0 ] && grep -q ' ops dump $DUMP_DIR --preset boot ' '$tmp/o12.log' && cmp -s '$DUMP_DIR/boot_b.img' '$tmp/boot_b.exp'"
-DUMP_DIR=$tmp/onv; export MOCK_PTABLE=$tmp/ptnv MOCK_SLOT=a
-dump_live_session l_fixnv1 </dev/null >"$tmp/onv.log" 2>&1; rc=$?
-check "core nv1 dump matches spd_dump (nv2 at +512, 1048064 bytes, rc=$rc)" \
-	bash -c "[ $rc = 0 ] && cmp -s '$DUMP_DIR/l_fixnv1.img' '$tmp/snv/l_fixnv1.bin' && grep -q ' l_fixnv1.img$' '$DUMP_DIR/meta/SHA256SUMS'"
-check "menu never passes --yes (core path either)" bash -c "! grep -h '^+ ' '$tmp'/o*.log | grep -q -- '--yes'"
+# ---- older spdhost (no cap=ops-dump) is cleanly refused ----
+printf '#!/bin/sh\nexit 1\n' > "$tmp/nocaps"; chmod +x "$tmp/nocaps"
+DUMP_DIR=$tmp/oldref
+out=$(SPDHOST_BIN=$tmp/nocaps dump_live_session all_lite </dev/null 2>&1); rc=$?
+check "older binary without cap=ops-dump is cleanly refused (rc=$rc)" \
+	bash -c '[ "$1" != 0 ] && [[ $2 == *"missing cap=ops-dump"* && $2 != *"+ "* ]]' _ "$rc" "$out"
 
 echo "menu-dump: $pass passed, $fail failed"
 (( fail == 0 ))

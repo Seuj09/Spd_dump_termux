@@ -308,11 +308,11 @@ pkg_run() {
 	)
 }
 good_conf "$tmp/p.conf"
-out=$(printf '%s\n' y 2 y yes | pkg_run 2>&1)
+out=$(printf '%s\n' 2 yes | pkg_run 2>&1)
 check "shipped model with a tampered loader: refused before the confirm" \
 	bash -c '[[ $1 == *"Refusing: FDL1: "*"does not match fdl/index"*"Nothing changed."* && $1 != *"type yes to use these loaders"* ]]' _ "$out"
 check "...and the chip globals are restored (still ums9230's)" has "$out" "RC=1 S1=0x65000800 ED=0x65015f08 SOC=ums9230"
-out=$(printf '%s\n' y 1 y yes | pkg_run 2>&1)
+out=$(printf '%s\n' 1 yes | pkg_run 2>&1)
 # The confirm needs a TTY, so here it is declined: the pair must still be
 # offered (it passed the check), and declining restores the chip globals.
 check "the untampered ums512 infinix pair in the same package passes and is offered" \
@@ -351,7 +351,7 @@ check "fdl-pack.sh refuses a stale index" \
 check "cross-both.sh builds the pack and lists it in SHA256SUMS" \
 	bash -c 'grep -q "fdl-pack.sh\" \"\$out\" \"\$short\"" "$1/scripts/cross-both.sh" && grep -q "fdl-pack-\"\$short\".zip >SHA256SUMS" "$1/scripts/cross-both.sh"' _ "$root"
 check "build.yml publishes fdl-pack-<sha7>.zip and its .sha256" \
-	bash -c 'grep -q "\"dist/fdl-pack-\$short.zip\"" "$1/../.github/workflows/build.yml" && grep -q "\"dist/fdl-pack-\$short.zip.sha256\"" "$1/../.github/workflows/build.yml"' _ "$root"
+	bash -c 'grep -Eq "\"(dist|stage)/fdl-pack-[$][{]?short[}]?[.]zip\"" "$1/../.github/workflows/build.yml" && grep -Eq "\"(dist|stage)/fdl-pack-[$][{]?short[}]?[.]zip[.]sha256\"" "$1/../.github/workflows/build.yml"' _ "$root"
 
 echo "== hard OUT: transport untouched =="
 check "usb.c/proto.c know nothing of the loaders check" \

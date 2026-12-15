@@ -202,8 +202,8 @@ check "menu: MISC_EXPECT_SHA rides as --expect on the core op (rc $rc)" \
 	bash -c "[ $rc = 0 ] && grep -q 'ops misc-reboot recovery $tmp/md5 --expect $MISC_SHA\$' m5.argv"
 out=$(export M=6; source ./menu_env.sh; DUMP_DIR=$tmp/md6; spdhost_has_cap() { [[ $1 != ops-misc ]]; }
 	MISC_CONFIRM_TOKEN=$REC guarded_misc_session reboot-recovery reboot-recovery 2>&1); rc=$?
-check "menu, older spdhost (no cap=ops-misc): bash path 'misc-backup FILE reboot-recovery' (rc $rc)" \
-	bash -c "[ $rc = 0 ] && grep -q 'parts .* misc-backup $tmp/md6/meta/misc-before-[0-9-]*.img reboot-recovery\$' m6.argv && ! grep -q ' ops ' m6.argv && (cd $tmp/md6 && sha256sum -c --quiet meta/SHA256SUMS)"
+check "menu, older spdhost (no cap=ops-misc): refused cleanly with upgrade error, nothing written (rc $rc)" \
+	bash -c '[ "$1" != 0 ] && [[ $2 == *"missing cap=ops-misc"* ]] && [ ! -e m6.argv ]' _ "$rc" "$out"
 out=$(export M=7; source ./menu_env.sh; DUMP_DIR=$tmp/md7; MISC_CONFIRM_TOKEN=$WIPE guarded_misc_session wipe-userdata write-part misc "$root/misc/misc-wipe.bin" reset 2>&1); rc=$?
 check "menu: other misc writes (wipe/restore/slot image) keep the bash path" \
 	bash -c "grep -q 'misc-backup $tmp/md7/meta/misc-before-[0-9-]*.img write-part misc' m7.argv && ! grep -q ' ops ' m7.argv"

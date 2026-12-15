@@ -104,19 +104,19 @@ source "$root/scripts/menu.sh"
 FDL1=$tmp/fdl1-dl.bin FDL1_ADDR=0x65000800 FDL2=$tmp/fdl2-dl.bin FDL2_ADDR=0x9efffe00 DUMP_DIR=$tmp/mdump MISC_DIR=$root/misc
 cls() { :; }; pause() { :; }; ready() { :; }
 M
-python3 "$drive" m1.pty --raw "Choice:" '2\n' "y = continue" 'y\n' "type yes to continue" 'yes\r\n' -- "export M=1; source $tmp/menu_env.sh; reboot_mode"; rc=$?
+python3 "$drive" m1.pty --raw "Choice:" '2\n' "type yes to continue" 'yes\r\n' -- "export M=1; source $tmp/menu_env.sh; reboot_mode"; rc=$?
 check "menu [2]: prints BCB sha256 $REC, passes --confirm-token=<it>, never --yes (rc $rc)" \
 	bash -c "grep -q 'BCB sha256: $REC' m1.pty && grep '^+ ' m1.pty | grep -q -- '--confirm-token=$REC' && ! grep '^+ ' m1.pty | grep -q -- '--yes'"
 check "menu [2]: spdhost never prompted, BCB written, verified, reset" \
 	bash -c "! grep -q 'type yes to reboot' m1.pty m1.err && grep -q 'confirm-token matches' m1.err && grep -q 'misc-verify: OK' m1.err && cmp -s <(head -c 2048 m1.misc) '$root/misc/misc-recovery.bin' && tail -1 m1.seq | grep -q '^SEQ 05 '"
-python3 "$drive" m2.pty "Choice:" '2\n' "y = continue" 'y\n' "type yes to continue" 'no\n' -- "export M=2; source $tmp/menu_env.sh; reboot_mode"; rc=$?
+python3 "$drive" m2.pty "Choice:" '2\n' "type yes to continue" 'no\n' -- "export M=2; source $tmp/menu_env.sh; reboot_mode"; rc=$?
 check "menu [2] typed 'no': 'menu: not confirmed', spdhost not run" bash -c "grep -q 'menu: not confirmed' m2.pty && [ ! -e m2.seq ]"
-python3 "$drive" m3.pty "Choice:" '3\n' "y = continue" 'y\n' "type yes to continue" 'yes\n' -- "export M=3; source $tmp/menu_env.sh; reboot_mode"; rc=$?
+python3 "$drive" m3.pty "Choice:" '3\n' "type yes to continue" 'yes\n' -- "export M=3; source $tmp/menu_env.sh; reboot_mode"; rc=$?
 check "menu [3] fastbootd: token = fastbootd BCB sha, written" bash -c "grep -q -- '--confirm-token=$FB' m3.pty && cmp -s <(head -c 2048 m3.misc) '$root/misc/misc-fastbootd.bin'"
-python3 "$drive" m5.pty "Choice:" '5\n' "y = continue" 'y\n' "erase userdata" 'yes\n' -- "export M=5; source $tmp/menu_env.sh; reboot_mode"; rc=$?
+python3 "$drive" m5.pty "Choice:" '5\n' "erase userdata" 'yes\n' -- "export M=5; source $tmp/menu_env.sh; reboot_mode"; rc=$?
 check "menu [5] wipe: token = misc-wipe.bin sha, written" bash -c "grep -q -- '--confirm-token=$WIPE' m5.pty && grep -q 'misc-verify: OK' m5.err"
 b=$(ls -1t mdump/meta/misc-before-*.img mdump/misc-before-*.img 2>/dev/null | head -1); BS=$(sha256sum "$b" | awk '{print $1}')
-python3 "$drive" m6.pty "Choice:" '6\n' "y = continue" 'y\n' "Restore which" '\n' "type yes to write misc" 'yes\n' -- "export M=6; source $tmp/menu_env.sh; reboot_mode"; rc=$?
+python3 "$drive" m6.pty "Choice:" '6\n' "Restore which" '\n' "type yes to write misc" 'yes\n' -- "export M=6; source $tmp/menu_env.sh; reboot_mode"; rc=$?
 check "menu [6] restore: token = backup image sha, misc == backup" bash -c "grep -q -- '--confirm-token=$BS' m6.pty && cmp -s m6.misc '$b'"
 
 # 8: menu [3] -> [2] set the active slot. H2: ONE session now -- spdhost
@@ -135,12 +135,12 @@ slot = bytes([0x5f,0x62,0,0,0x42,0x43,0x41,0x42,1,2,0,0,0x1e,0,0x6f,0] + [0] * 1
 open(sys.argv[2] + "/misc.slotB.exp", "wb").write(raw[:0x800] + slot + raw[0x820:])
 PY
 TOKB=$(printf 'spdhost-set-active b none\n' | sha256sum | awk '{print $1}')
-python3 "$drive" m8.pty --raw "Choice:" '2\n' "y = continue" 'y\n' "type yes to set the active slot" 'yes\r\n' -- "export M=8; source $tmp/menu_env.sh; set_slot_menu"; rc=$?
+python3 "$drive" m8.pty --raw "Choice:" '2\n' "type yes to set the active slot" 'yes\r\n' -- "export M=8; source $tmp/menu_env.sh; set_slot_menu"; rc=$?
 check "menu [3]->[2] slot b: ONE session, token = sha256 of the patch line, set-active b reset, no --yes (rc $rc)" \
 	bash -c "grep -q 'confirm token (sha256 of the patch: slot b, BCB for reset): $TOKB' m8.pty && grep '^+ ' m8.pty | grep -q -- '--confirm-token=$TOKB' && grep '^+ ' m8.pty | tr -d '\\r' | grep -q 'parts .* ops set-active b $tmp/mdump --ending reset\$' && [ \$(grep -c '^+ ' m8.pty) = 1 ] && ! grep '^+ ' m8.pty | grep -q -- '--yes'"
 check "menu [3]->[2] slot b: whole misc written byte-for-byte (slot_b at 0x800), read back, reset; results reported apart" \
 	bash -c "grep -q 'confirm-token matches' m8.err && grep -q 'misc-verify: OK' m8.err && tail -1 m8.seq | grep -q '^SEQ 05 ' && cmp -s m8.misc misc.slotB.exp && grep -q 'misc verify: OK' m8.pty && grep -q 'reset: acknowledged' m8.pty"
-python3 "$drive" m9.pty --raw "Choice:" '2\n' "y = continue" 'y\n' "type yes to set the active slot" 'no\r\n' -- "export M=9; source $tmp/menu_env.sh; set_slot_menu"; rc=$?
+python3 "$drive" m9.pty --raw "Choice:" '2\n' "type yes to set the active slot" 'no\r\n' -- "export M=9; source $tmp/menu_env.sh; set_slot_menu"; rc=$?
 check "menu slot b, typed 'no': 'menu: not confirmed', no token, zero write frames" \
 	bash -c "grep -q 'menu: not confirmed' m9.pty && ! grep '^+ ' m9.pty | grep -q -- '--confirm-token' && nowrite m9"
 
@@ -157,7 +157,7 @@ bcb = open(sys.argv[2], "rb").read()
 assert len(bcb) == 2048
 open(sys.argv[3] + "/misc.slotB.fb.exp", "wb").write(bcb + base[2048:])
 PY
-python3 "$drive" m10.pty --raw "Choice:" '2\n' "y = continue" 'y\n' "type yes to set the active slot" 'yes\r\n' -- \
+python3 "$drive" m10.pty --raw "Choice:" '2\n' "type yes to set the active slot" 'yes\r\n' -- \
 	"export M=10 MOCK_MISC_IN=$tmp/misc.slotB.exp; source $tmp/menu_env.sh; BOOT_AFTER=reboot-fastboot; set_slot_menu"; rc=$?
 check "menu slot b + fastbootd ending: set-active b --bcb fastboot, ONE --confirm-token over slot+BCB (rc $rc)" \
 	bash -c "grep -q 'Ending is reboot-fastboot: its 2048-byte BCB is part of this one misc write' m10.pty && grep '^+ ' m10.pty | grep -q -- '--confirm-token=$TOKFB' && grep '^+ ' m10.pty | tr -d '\\r' | grep -q 'ops set-active b $tmp/mdump --bcb fastboot\$' && [ \$(grep -o -- '--confirm-token=[0-9a-f]\{64\}' m10.pty | sort -u | wc -l) = 1 ] && ! grep '^+ ' m10.pty | grep -q -- '--yes'"

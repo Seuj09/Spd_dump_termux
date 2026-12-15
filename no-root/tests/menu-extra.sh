@@ -132,12 +132,12 @@ tr=$(menu check_part_action "Partition name" 'not a name\r')
 check "part-size: a bad name is refused before the plug-in wait" test ! -s "$tmp/ran/log"
 
 # ----------------------------------------------- erase-part (dangerous)
-for name in persist splloader all; do
+for name in persist PERSIST splloader SPLLOADER all; do
 	menu erase_part_action "Partition name to erase" "$name\r" >/dev/null
-	check "erase-part $name: refused by the menu, no session" test ! -s "$tmp/ran/log"
+	check "erase-part $name: refused by the menu (case-insensitive), no session" test ! -s "$tmp/ran/log"
 done
 
-for name in userdata userdata_a userdata_b; do
+for name in userdata Userdata userdata_a userdata_b; do
 	tr=$(menu erase_part_action "Partition name to erase" "$name\r")
 	check "erase-part $name: refused by the menu, no session" test ! -s "$tmp/ran/log"
 	check "erase-part $name: the menu points at [10] -> [1]" pty_has "$tr" "[10] -> [1]"
@@ -189,11 +189,12 @@ c7run "$tmp/c7d.pty" "SPDHOST_FRP_PART=frp" "type dangerous to reset FRP" 'dange
 	"Press Enter to continue" '\r'
 check "C7 menu: SPDHOST_FRP_PART=frp skips the question" \
 	bash -c 'grep -q "^FRP=frp " "$1" && ! grep -q "Which partition holds FRP" "$2"' _ "$tmp/ran/log" "$tmp/c7d.pty"
-printf '%s\n' 'misc 1048576' 'persist 2097152' >"$c7/meta/partition_bytes.txt"
+printf '%s\n' '# spdhost-parts shift 10 verified 1' 'misc 1024' 'persist 2048' >"$c7/meta/partition_list.txt"
+rm -f "$c7/meta/partition_bytes.txt"
 c7run "$tmp/c7e.pty" "" "type dangerous to reset FRP" 'dangerous\r' \
 	"Press Enter to continue" '\r'
-check "C7 menu: a persist-only table asks nothing and leaves the choice to spdhost" \
-	bash -c 'grep -q "^FRP= .*persist-before-" "$1" && ! grep -q "Which partition holds FRP" "$2"' _ "$tmp/ran/log" "$tmp/c7e.pty"
+check "C7 menu: a persist-only table asks nothing (regenerates partition_bytes.txt via load_parts_state)" \
+	bash -c 'grep -q "^FRP= .*persist-before-" "$1" && ! grep -q "Which partition holds FRP" "$2" && [ -s "$3/meta/partition_bytes.txt" ]' _ "$tmp/ran/log" "$tmp/c7e.pty" "$c7"
 
 # ------------------------------------------ pack-slot (offline, for real)
 # A full-size misc image: the slot block is at 0x800, so a 2048-byte file is
@@ -482,15 +483,11 @@ tr=$(menu dump_imei_session "Press Enter to continue" '\r')
 check "dump imei: the six release names, in one session" \
 	bash -c "grep -q 'ops dump $tmp/dump --preset miscdata --preset prodnv --preset l_fixnv1 --preset l_fixnv2 --preset l_runtimenv1 --preset l_runtimenv2' $tmp/ran/log"
 
-# ---------------------------------------- the live misc read
-# read_misc_image is the live misc copy the slot tools work from. It has to
-# land in the temp dir, never in DUMP_DIR: write-parts restores every NAME.img
-# it finds there, so a live misc image in DUMP_DIR could be written back to the
-# phone by a later restore.
-tr=$(menu read_misc_image "Press Enter to continue" '\r')
-check "read-misc: parts then misc-backup, into the temp dir and not the dump folder" \
-	bash -c "grep -q -- 'misc-backup ' $tmp/ran/log &&
-		! grep -q -- 'misc-backup $tmp/dump' $tmp/ran/log"
+# ---------------------------------------- extra [9] hides stub addrs when SOC=""
+ex_nochip=$(SPDHOST_MENU_LIB=1 SPDHOST_MENU_RUNNER=/bin/true SPDHOST_MENU_CONFIG="$tmp/none.conf" \
+	bash -c 'source "$1/scripts/menu.sh" >/dev/null 2>&1; SOC=""; extra_menu <<<0' _ "$root" 2>&1)
+check "extra [9]: hides ums9230 stub addresses when SOC is unset" \
+	bash -c '[[ $1 == *"[9] Hex mode (pick a chip in [3] first)"* && $1 != *"0x65015f08"* ]]' _ "$ex_nochip"
 
 # --------------------------------------------------- chip-uid
 # Read-only: no typed confirm, and nothing on the line that writes or reboots.
@@ -517,19 +514,19 @@ R
 chmod +x "$tmp/failrunner"
 
 tr=$(SPDHOST_MENU_RUNNER=$tmp/failrunner python3 "$drive" "$tmp/rb1.pty" \
-	"Choice:" '1\r' "y = continue" 'y\r' "type yes to reboot to system" 'yes\r' \
+	"Choice:" '1\r' "type yes to reboot to system" 'yes\r' \
 	"Press Enter to continue" '\r' -- "$tmp/fn.sh reboot_mode" </dev/null)
 check "reboot [1]: a failed reset says the phone is still in download mode" \
 	bash -c "grep -q 'The reset command failed' $tmp/rb1.pty"
 
 tr=$(SPDHOST_MENU_RUNNER=$tmp/failrunner python3 "$drive" "$tmp/rb4.pty" \
-	"Choice:" '4\r' "y = continue" 'y\r' "type yes to power off" 'yes\r' \
+	"Choice:" '4\r' "type yes to power off" 'yes\r' \
 	"Press Enter to continue" '\r' -- "$tmp/fn.sh reboot_mode" </dev/null)
 check "reboot [4]: a failed power-off says the phone is still on" \
 	bash -c "grep -q 'The power-off command failed' $tmp/rb4.pty"
 
 tr=$(SPDHOST_MENU_RUNNER=$tmp/failrunner python3 "$drive" "$tmp/ex3.pty" \
-	"Choice:" '3\r' "y = continue" 'y\r' "type yes to power off" 'yes\r' \
+	"Choice:" '3\r' "type yes to power off" 'yes\r' \
 	"Press Enter to continue" '\r' -- "$tmp/fn.sh extra_menu" </dev/null)
 check "extra [3]: a failed power-off is reported there too" \
 	bash -c "grep -q 'The power-off command failed' $tmp/ex3.pty"

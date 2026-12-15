@@ -12,6 +12,10 @@ cd "$tmp"
 mkdir -p fdl/ums9230/t backup/meta input
 printf 1 > fdl/ums9230/t/fdl1.bin; printf 2 > fdl/ums9230/t/fdl2.bin
 printf boot > input/boot.img
+# shellcheck source=/dev/null
+source "$root/tests/lib/build.sh"
+build_spdhost_mock "$tmp/spdhost" || exit 1
+export SPDHOST_BIN="$tmp/spdhost"
 cat > run <<'R'
 #!/bin/bash
 printf '%s\n' "$*" >> "$REC"; exit 0

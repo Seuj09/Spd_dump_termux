@@ -279,8 +279,8 @@ See [TUTORIAL.md](TUTORIAL.md) for the step-by-step first-time setup and plug-in
 
 - The top of the dump folder holds **only** the partition images a flash can
   read (`*.img`). Metadata (`SHA256SUMS`, `dump-manifest.txt`, `partition_list.txt`,
-  `partition_bytes.txt`, `misc-slotinfo.img`, and safety backups) lands under
-  `meta/` (`DIR/meta/dump-manifest.txt`).
+  `partition_bytes.txt`, `misc-slotinfo.img`, safety backups `*-before-*.img`, and
+  unlock backups `unlock-<timestamp>/`) lands under `meta/` (`DIR/meta/dump-manifest.txt`).
 - To verify a dump, run from the dump folder (names in `meta/SHA256SUMS` are relative to it):
 
 ```sh

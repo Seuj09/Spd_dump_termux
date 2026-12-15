@@ -8,11 +8,9 @@ pass=0 fail=0
 ok() { echo "PASS: $*"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
 check() { local d=$1; shift; if "$@"; then ok "$d"; else bad "$d"; fi; }
-make -C "$root/spd_dump" GITVER.h >/dev/null
-gcc -O1 -w -std=c99 -D_GNU_SOURCE -DUSE_LIBUSB=1 -D__ANDROID__ -I"$root/spd_dump" -I"$root/tests" \
-	"$root/spd_dump/spd_dump.c" "$root/spd_dump/common.c" "$root/tests/mock_fdl2.c" -lm -lpthread -o "$tmp/sd" || exit 1
 # shellcheck source=/dev/null
 source "$root/tests/lib/build.sh"
+build_spd_dump_mock "$tmp/sd" || exit 1
 build_spdhost_mock "$tmp/sh" || exit 1
 cp "$root/fdl/ums9230/custom_exec_no_verify_65015f08.bin" "$root/fdl/ums9230/infinix/fdl1-dl.bin" \
 	"$root/fdl/ums9230/infinix/fdl2-dl.bin" "$tmp/"
@@ -592,23 +590,15 @@ menu_find_release_files() {
 	d=$(mktemp -d)
 	mkdir -p "$d/ums9230/infinix" "$d/pkg/ums9230/infinix"
 	printf x > "$d/ums9230/infinix/fdl2-cboot.bin"
-	printf x > "$d/pkg/gen_spl-unlock"
-	chmod +x "$d/pkg/gen_spl-unlock"
+	printf y > "$d/pkg/ums9230/infinix/fdl2-cboot.bin"
 	: > "$d/pkg/ums9230/infinix/fdl1-dl.bin"
-	found=$(cd "$d" && SPDHOST_MENU_LIB=1 SPDHOST_MENU_RUNNER=/bin/true bash -c "source \"$root/scripts/menu.sh\"
-find_user_file fdl2-cboot.bin
-FDL1=\"$d/pkg/ums9230/infinix/fdl1-dl.bin\"
-find_gen_spl_unlock")
-	# U6: the per-phone blob comes only from beside FDL1 (here: none set, so
-	# nothing), never the legacy ums9230/infinix/ fallback; the tool lookup
-	# keeps its fallbacks.
 	found=$(cd "$d" && SPDHOST_MENU_LIB=1 SPDHOST_MENU_RUNNER=/bin/true bash -c "source \"$root/scripts/menu.sh\"
 find_model_file fdl2-cboot.bin || echo none
 FDL1=\"$d/pkg/ums9230/infinix/fdl1-dl.bin\"
-find_gen_spl_unlock")
-	[[ $found == none$'\n'"$d/pkg/gen_spl-unlock" ]]
+find_model_file fdl2-cboot.bin")
+	[[ $found == none$'\n'"$d/pkg/ums9230/infinix/fdl2-cboot.bin" ]]
 }
-check "menu: no FDL1 finds no fdl2-cboot.bin (U6); gen_spl-unlock is still found" menu_find_release_files
+check "menu: find_model_file looks only beside FDL1 (no legacy cwd fallback)" menu_find_release_files
 check "menu verity and FRP refuse without a TTY" menu_danger_notty
 # Release menu endings: recovery and fastbootd after the images.
 sh after parts pt.txt write-parts imgs reboot-recovery; rc=$?
@@ -620,11 +610,9 @@ ba=$(SPDHOST_MENU_LIB=1 SPDHOST_MENU_RUNNER=/bin/true SPDHOST_MENU_CONFIG="$tmp/
 	bash -c "source '$root/scripts/menu.sh'
 boot_after_menu >/dev/null <<'EOF'
 2
-y
 EOF
 boot_after_menu >/dev/null <<'EOF'
 3
-y
 EOF
 printf %s \"\$BOOT_AFTER\"")
 check "menu boot-after offers recovery and fastbootd" test "$ba" = reboot-fastboot
@@ -646,7 +634,6 @@ FDL1=$tmp/fdl1-dl.bin FDL1_ADDR=0x65000800 FDL2=$tmp/fdl2-dl.bin FDL2_ADDR=0x9ef
 cls() { :; }; pause() { :; }; ready() { :; }
 extra_menu <<'IN'
 11
-y
 IN
 EOF
 	SPDHOST_MENU_LIB=1 SPDHOST_MENU_RUNNER=/bin/true SPDHOST_MENU_CONFIG="$tmp/none.conf" \
@@ -684,9 +671,7 @@ menu_shipped_decline_keeps_stub() {
 printf 'before=%s\n' \"\$EXEC_ADDR_DEFAULT\"
 select_shipped_model >/dev/null 2>&1 <<'EOF'
 2
-y
 1
-y
 no
 EOF
 printf 'after=%s\n' \"\$EXEC_ADDR_DEFAULT\"")
@@ -900,7 +885,7 @@ bad = []
 if rc == 0:
     bad.append("rc 0: the menu reported success with the loader still erased")
 import re
-for want in ("RESTORE FAILED", r"backup_spl/unlock-[0-9-]+/splloader\.img", r"backup_spl/unlock-[0-9-]+/uboot_a\.img"):
+for want in ("RESTORE FAILED", r"meta/unlock-[0-9-]+/splloader\.img", r"meta/unlock-[0-9-]+/uboot_a\.img"):
     if not re.search(want, text):
         bad.append("no %r in output:\n%s" % (want, text))
 if bad:
@@ -989,10 +974,9 @@ if "BCB" in text:
 if bad:
     raise SystemExit("; ".join(bad))
 PY
-# Same read, but with a recovery ending: the release menu appends its bootmode
-# to the dump line, so the BCB write really happens and the menu must not say
-# the step sent nothing.
-check "menu 'new' admits the BCB write when the ending is reboot-recovery" python3 - "$root" "$tmp" << 'PY'
+# Same read with BOOT_AFTER=reboot-recovery: 'new' is strictly read-only, so it
+# uses read_only_ending (power-off) instead of writing a recovery BCB to misc.
+check "menu 'new' uses read_only_ending (power-off, no BCB) when BOOT_AFTER=reboot-recovery" python3 - "$root" "$tmp" << 'PY'
 import os, pty, select, subprocess, sys, time, pathlib
 root = pathlib.Path(sys.argv[1])
 work = pathlib.Path(sys.argv[2]) / "rep2"
@@ -1054,10 +1038,10 @@ if rc != 0:
     bad.append("rc %s" % rc)
 if "repartition" in ran:
     bad.append("sent a repartition: %r" % ran)
-if "reboot-recovery" not in ran:
-    bad.append("the ending was not passed to partition-list: %r" % ran)
-if "BCB" not in text or "the partition map is unchanged" not in text:
-    bad.append("did not own up to the BCB write: %r" % text)
+if "power-off" not in ran or "reboot-recovery" in ran:
+    bad.append("expected read_only_ending power-off (no reboot-recovery): %r" % ran)
+if "BCB" in text or "the partition map is unchanged" not in text:
+    bad.append("unexpected text for read-only 'new': %r" % text)
 if bad:
     raise SystemExit("; ".join(bad))
 PY

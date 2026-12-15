@@ -69,11 +69,12 @@ unlock_run() { # LABEL [VAR=value ...]: one unlock_bootloader_menu run in a fres
 	local L=$1; shift
 	: > "rec_$L"
 	env "$@" REC="$tmp/rec_$L" SPDHOST_MENU_LIB=1 SPDHOST_MENU_RUNNER="$tmp/run" SPDHOST_MENU_CONFIG="$tmp/none.conf" \
+		SPDHOST_DUMP_DIR="$tmp/udump" \
 		bash -c 'source "$1/scripts/menu.sh" >/dev/null 2>&1
 		MD=${MODEL:-testphone}
 		FDL1=$2/fdl/ums9230/$MD/fdl1.bin FDL1_ADDR=0x65000800 FDL2=$2/fdl/ums9230/$MD/fdl2.bin FDL2_ADDR=0x9efffe00 SOC=ums9230 DEVICE=$MD
 		ACTIVE_SLOT=${ACTIVE_SLOT:-a}
-		confirm_dangerous() { return 0; }; pause() { return 0; }; ready() { return 0; }; cls() { :; }
+		confirm_dangerous() { return 0; }; pause() { return 0; }; pause_abortable() { return 0; }; ready() { return 0; }; cls() { :; }
 		need_loaders() { return 0; }; exec_addr_value() { return 1; }
 		unlock_bootloader_menu; echo "rc=$?"' _ "$root" "$tmp" > "out_$L" 2>&1
 }
@@ -85,10 +86,10 @@ printf 'STALE-SPL' > backup_spl/splloader.img; head -c $((262144 - 9)) /dev/zero
 printf 'STALE-UB' > backup_spl/uboot_a.img
 printf 'ok uboot_a x\n' > backup_spl/dump-manifest.txt
 unlock_run u1
-check "U1: the backup session runs even though backup_spl/ looks complete" \
-	grep -q 'read-part splloader 0 262144 .*/backup_spl/unlock-[0-9-]*/splloader.img' rec_u1
+check "U1: the backup session runs even though backup_spl/ looks complete (lands in meta/unlock-*)" \
+	grep -q 'read-part splloader 0 262144 .*/meta/unlock-[0-9-]*/splloader.img' rec_u1
 check "U1: the restore writes this run's files, never the stale ones" \
-	bash -c "grep 'write-part splloader' rec_u1 | grep -q '/backup_spl/unlock-[0-9-]*/splloader.img' && ! grep -q 'backup_spl/splloader.img\|backup_spl/uboot_a.img' rec_u1"
+	bash -c "grep 'write-part splloader' rec_u1 | grep -q '/meta/unlock-[0-9-]*/splloader.img' && ! grep -q 'backup_spl/splloader.img\|backup_spl/uboot_a.img' rec_u1"
 check "U1: the backup is dumped before the erase" \
 	bash -c "awk '/read-part splloader 0 262144/{b=NR} /danger-erase/{e=NR} END{exit !(b && e && b < e)}' rec_u1"
 check "U1: the stale backup is left alone" bash -c "head -c 9 backup_spl/splloader.img | grep -q STALE-SPL"
@@ -112,8 +113,9 @@ check "U1: a short splloader backup stops the run before any erase" \
 	bash -c "grep -q 'missing or short' out_u1short && ! grep -q danger-erase rec_u1short && grep -q 'rc=1' out_u1short"
 # Two runs never share a folder.
 unlock_run u1b
-d1=$(grep -o '/backup_spl/unlock-[0-9-]*' rec_u1 | head -1); d2=$(grep -o '/backup_spl/unlock-[0-9-]*' rec_u1b | head -1)
+d1=$(grep -o '/meta/unlock-[0-9-]*' rec_u1 | head -1); d2=$(grep -o '/meta/unlock-[0-9-]*' rec_u1b | head -1)
 check "U1: each run gets its own backup folder ($d1 vs $d2)" bash -c "[ -n '$d1' ] && [ -n '$d2' ] && [ '$d1' != '$d2' ]"
+check "no internal audit-ID leak (G5) in shipped spl-unlock.bin warning" bash -c "! grep -q 'G5' out_u1"
 
 # ---- U2 ---------------------------------------------------------------------------------
 check "U2: the erase session names splloader_bak first, then splloader" \

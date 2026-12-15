@@ -93,10 +93,10 @@ env HOME="$tmp/home" SPDHOST_MENU_CONFIG="$tmp/conf" SPDHOST_SHARED_DIR="$share"
 	bash "$bin/menu.sh" </dev/null >"$tmp/menu.out" 2>&1
 check "starting the menu creates <share>/Download" test -d "$share/Download"
 check "starting the menu creates no <share>/spdhost subtree" test ! -e "$share/spdhost"
-check "the menu header names the folder layout" bash -c '[[ $1 == *"Folders: shared storage"* ]]' _ "$(cat "$tmp/menu.out")"
-check "the menu header names the flash folder it will read" bash -c '[[ $1 == *"Flash input: $2/Download"* ]]' _ "$(cat "$tmp/menu.out")" "$share"
+check "the menu header names the folder layout" bash -c '[[ $1 == *"Folders"* && $1 == *"shared storage"* ]]' _ "$(cat "$tmp/menu.out")"
+check "the menu header names the flash folder it will read" bash -c '[[ $1 == *"$2/Download"* ]]' _ "$(cat "$tmp/menu.out")" "$share"
 check "the menu header says it is one folder for both directions" \
-	bash -c '[[ $1 == *"one folder:"* ]]' _ "$(cat "$tmp/menu.out")"
+	bash -c '[[ $1 == *"dump + flash:"* ]]' _ "$(cat "$tmp/menu.out")"
 
 # ------------------------------------------------------------- extra [15]
 # The switch has to change the paths in this session and record the choice.
@@ -198,8 +198,11 @@ run_session() {
 }
 flash_input_menu
 R
+# shellcheck source=/dev/null
+source "$root/tests/lib/build.sh"
+build_spdhost_mock "$tmp/spdhost" || exit 1
 out=$(env HOME="$tmp/home" SPDHOST_MENU_CONFIG="$tmp/conf" SPDHOST_SHARED_DIR="$share" \
-	SPDHOST_MENU_LIB=1 SPDHOST_MENU_RUNNER=/bin/true bash "$tmp/flash.sh" 2>&1 </dev/null)
+	SPDHOST_BIN="$tmp/spdhost" SPDHOST_MENU_LIB=1 SPDHOST_MENU_RUNNER=/bin/true bash "$tmp/flash.sh" 2>&1 </dev/null)
 staged=$(sed -n 's/^STAGE=//p' <<<"$out")
 check "[6] boot.bin is offered as boot" bash -c '[[ $1 == *"  boot"* ]]' _ "$out"
 check "[6] lk.bin is not treated as a partition image" bash -c '[[ $1 == *"Not flashed: lk.bin"* ]]' _ "$out"

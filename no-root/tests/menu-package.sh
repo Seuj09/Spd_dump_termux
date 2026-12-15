@@ -131,7 +131,7 @@ ck "[5] misc-wipe.bin matches the hash confirm_wipe_userdata enforces" $?
 echo
 echo "unlock (extra [8])"
 FDL1=$(pkg_fdl_root)/ums9230/infinix/fdl1-dl.bin
-c=$(find_user_file fdl2-cboot.bin || true)
+c=$(find_model_file fdl2-cboot.bin || true)
 [[ -n $c && -f $c ]]
 ck "[8] fdl2-cboot.bin is reachable from the default ums9230/infinix loaders" $?
 
@@ -144,18 +144,18 @@ mapfile -t altpair < <(shipped_fdl_pair "$(pkg_fdl_root)" ums9230 realme "${alts
 altsub=$(dirname "${altpair[0]}")
 [[ -n $altsub && -d $altsub ]]
 ck "[8] an alternatif sub-model resolves a loader directory" $?
-# find_user_file reads these three globals; the harness has already sourced the
+# find_model_file reads these three globals; the harness has already sourced the
 # menu, so set them the way select_shipped_model would and call it directly.
 _soc=$SOC _dev=$DEVICE _f1=$FDL1 _f2=$FDL2
 SOC=ums9230 DEVICE="realme/${alts[0]}" FDL1="${altpair[0]}" FDL2="${altpair[1]}"
-got=$(find_user_file fdl2-cboot.bin || true)
+got=$(find_model_file fdl2-cboot.bin || true)
 [[ $got == "$altsub/fdl2-cboot.bin" ]]
 ck "[8] an alternatif sub-model finds its OWN fdl2-cboot.bin, never the brand-level one" $?
 # M3: with a model chosen, a stray fdl2-cboot.bin in the working directory is
 # never picked up, even when the model's own folder has none.
 _pwd=$PWD; strayd=$(mktemp -d); cd "$strayd"; printf x > fdl2-cboot.bin
 SOC=ums9230 DEVICE=universal FDL1="$(pkg_fdl_root)/ums9230/universal/fdl1-dl.bin" FDL2="$(pkg_fdl_root)/ums9230/universal/fdl2-dl.bin"
-got=$(find_user_file fdl2-cboot.bin || true)
+got=$(find_model_file fdl2-cboot.bin || true)
 [[ -z $got ]]
 ck "[8] DEVICE set: \$PWD/fdl2-cboot.bin is not a fallback (got '${got}')" $?
 unl=$(unlock_bootloader_menu 2>&1 </dev/null)
@@ -166,7 +166,7 @@ cd "$_pwd"; rm -rf "$strayd"
 # rule above cannot have been met by refusing the lookup outright.
 mapfile -t bpair < <(shipped_fdl_pair "$(pkg_fdl_root)" ums9230 realme || true)
 SOC=ums9230 DEVICE=realme FDL1="${bpair[0]}" FDL2="${bpair[1]}"
-got=$(find_user_file fdl2-cboot.bin || true)
+got=$(find_model_file fdl2-cboot.bin || true)
 [[ $got == "$(dirname "${bpair[0]}")/fdl2-cboot.bin" ]]
 ck "[8] the brand-level loaders still find their own fdl2-cboot.bin" $?
 SOC=$_soc DEVICE=$_dev FDL1=$_f1 FDL2=$_f2

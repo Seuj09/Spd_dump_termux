@@ -66,8 +66,8 @@ write (`NAME.img`). Everything else goes into `meta/` inside it:
 `SHA256SUMS`, `dump-manifest.txt`, `partition_list.txt`,
 `partition_bytes.txt`, `partition_*.xml` / `partitions-*.xml`,
 `sprdpart.bin`, `pgpt.bin`, `misc-slotinfo.img`, `[14]`'s
-`*-slota.img` / `*-slotb.img`, and every `*-before-*.img` backup (misc,
-persist, frp, vbmeta, splloader). The flash pickers `[6]`/`[7]`/`[9]` list
+`*-slota.img` / `*-slotb.img`, every `*-before-*.img` backup (misc,
+persist, frp, vbmeta), and unlock backups (`meta/unlock-<timestamp>/`). The flash pickers `[6]`/`[7]`/`[9]` list
 only the top-level images. A dump made by an older build, with those files
 at the top, still loads: readers look in `meta/` first, then fall back to the
 top of the folder. To check a dump, from the dump folder:
@@ -161,12 +161,11 @@ extract leaves nothing behind. `unpac check` exits 0 even on a CRC mismatch, the
 vendor tool, so `[16]` reports the mismatch itself instead of trusting the
 status.
 
-Unlock `[8]` sends nothing until it can see `fdl2-cboot.bin` and some way to
-build `spl-unlock.bin`: the built-in `gen-spl-unlock`, or the release's
-x86-64 binary as a fallback. `fdl2-cboot.bin` is searched for next to the
+Unlock `[8]` sends nothing until it can see `fdl2-cboot.bin` and a way to
+obtain `spl-unlock.bin` (either beside `FDL1` or built on-device via `spdhost`'s
+built-in `gen-spl-unlock`, requiring `cap=image-tools`). `fdl2-cboot.bin` is searched for next to the
 loaders of the model you selected. Once a model is selected (`DEVICE` set),
-that folder is the only place searched; the current directory and the
-package root are only tried before any model is chosen. Another model's
+that folder is the only place searched; no parent or working-directory fallback is used. Another model's
 `fdl2-cboot.bin` must never be picked up: this file is written to `uboot` right
 after `splloader` is erased, so the wrong phone's image is a brick. That is
 why the lookup doesn't climb out of an `alternatif/<model>/` folder to the
@@ -181,7 +180,8 @@ byte-identical to its `fdl2-dl.bin`, so it isn't an unlock image, and unlock
 refuses `universal`. Before unlocking, the menu prefers `uboot_<active
 slot>.img` from the dump.
 `spl-unlock.bin` is generated from
-your own splloader dump. The unlock is several sessions: it reads splloader
+your own splloader dump. Each run stores a fresh backup in
+`$DUMP_DIR/meta/unlock-<timestamp>/` (never reusing an earlier run). The unlock is several sessions: it reads splloader
 as 256 KiB, erases only after that backup exists, and the last session loads
 `parts` before writing splloader and the active uboot name back. A failed
 erase skips the unlock loader and still writes that backup back.
@@ -199,7 +199,7 @@ the erase. Experts only: `SPDHOST_UNLOCK_FORCE_UNPATCHED=1` continues with an
 unpatched `spl-unlock.bin` (the stock SPL) — that is almost never useful.
 
 Smoke test `[5]` is a safe, read-only check: `--self-test`, an environment
-check, a summary of the current BootROM-hello settings, and — only if
+check (`termux-usb`, `termux-toast`/`termux-vibrate`), and — only if
 `termux-usb -l` already lists a device — a short bounded `ping` probe plus a
 second probe to confirm the interface was not left claimed. It never runs
 `fdl`, a partition write, an erase or a reboot.

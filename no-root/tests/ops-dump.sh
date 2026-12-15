@@ -185,20 +185,19 @@ check "menu several names: one ops dump with a --preset each" \
 m=$tmp/m3; MOCK_FREE_BYTES=1 menu_dump "$m" "$tmp/pkg/spdhost" dump_live_session all > "$tmp/m3.log" 2>&1; rc=$?
 check "menu: a core space refusal is reported as REFUSED, exit nonzero" \
 	bash -c '[ "$1" != 0 ] && grep -q "REFUSED: not enough free space" "$2"' _ "$rc" "$tmp/m3.log"
-# An older spdhost (no cap=ops-dump / images-list): caps prints nothing usable.
+# An older spdhost (no cap=ops-dump / images-list) is cleanly refused with an upgrade error.
 printf '#!/bin/sh\nexit 1\n' > "$tmp/old"; chmod +x "$tmp/old"
 m=$tmp/m4; menu_dump "$m" "$tmp/old" dump_live_session all_lite > "$tmp/m4.log" 2>&1; rc=$?
-check "older binary: the bash path (parts RAW dump all_lite DIR + verify_dump_manifest)" \
-	bash -c '[ "$1" = 0 ] && grep -q " parts .*partition_list.txt dump all_lite $3 reset$" "$2" && ! grep -q " ops " "$2"' _ "$rc" "$tmp/menu.argv" "$m"
-check "older binary: the bash path still writes the same SHA256SUMS" \
-	cmp -s <(sort "$tmp/m4/meta/SHA256SUMS") <(sort "$tmp/lite/meta/SHA256SUMS")
+check "older binary (no cap=ops-dump): refused cleanly with upgrade message, no session" \
+	bash -c '[ "$1" != 0 ] && grep -q "missing cap=ops-dump" "$2" && [ ! -s "$3" ]' _ "$rc" "$tmp/m4.log" "$tmp/menu.argv"
 i=$tmp/il; mkdir -p "$i/meta"
 for f in boot_a.img vbmeta_b.img super.bin misc-slotinfo.img misc-before-1.img boot_bak.img x.img.partial table.xml; do printf j > "$i/$f"; done
 "$tmp/sh" images list "$i" > "$tmp/il.txt"
 rn=$(menu_dump "$i" "$tmp/pkg/spdhost" restore_image_names "$i" 2>/dev/null | tr '\n' ' ')
 check "restore picker: from images list" test "$rn" = "$(cut -f1 "$tmp/il.txt" | tr '\n' ' ')"
-rn_old=$(menu_dump "$i" "$tmp/old" restore_image_names "$i" 2>/dev/null | sort | tr '\n' ' ')
-check "restore picker, older binary: the bash filter gives the same names" test "$rn_old" = "$rn"
+rn_old=$(menu_dump "$i" "$tmp/old" restore_image_names "$i" 2>&1); rc=$?
+check "restore picker, older binary (no cap=images-list): refused cleanly" \
+	bash -c '[ "$1" != 0 ] && [[ $2 == *"missing cap=images-list"* ]]' _ "$rc" "$rn_old"
 
 echo "ops-dump: $pass passed, $fail failed"
 [ "$fail" = 0 ]

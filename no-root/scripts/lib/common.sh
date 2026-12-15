@@ -1,14 +1,7 @@
 # shellcheck shell=bash
 # Part of spdhost menu.sh — sourced by scripts/menu.sh, not executed directly.
 
-# Run a command under a wall-clock limit.
-#
-# `timeout` is used when present. The fallback is a bash watchdog rather than a
-# bare exec, because termux-usb -l can block forever when the Termux:API app is
-# missing or was killed by battery optimisation, and a bare fallback would turn
-# a diagnostic probe into an unbounded hang. Never write this as
-# `command -v timeout && timeout 5 cmd || cmd`: when the bounded call is present
-# but merely *fails*, that form runs the unbounded one anyway.
+# Run a command under a wall-clock limit (uses timeout when available, else a bash watchdog).
 bounded() {
 	local t=$1 pid wd rc
 	shift
@@ -27,23 +20,38 @@ bounded() {
 	return $rc
 }
 
+# UI delay; always returns 0 so non-interactive stdin does not abort callers.
 pause() {
-	# Explicit return 0: this is a UI delay, not a readiness signal. Without
-	# it, pause's own exit status (read's status) becomes this function's
-	# implicit return value, and read fails (EOF) whenever stdin is not an
-	# interactive terminal. ready() ends with a call to pause(), and every
-	# session-starting function now gates on `ready || return 1` — so a
-	# non-interactive stdin would make every one of those silently report
-	# "not ready" and abort, even though nothing about the device or the
-	# exec stub was actually checked at that point. Verified: this is what
-	# took tests/menu-dump.sh from 46/47 to 12/47 passing before this line
-	# was added back.
 	read -r -p "Press Enter to continue..." _
 	return 0
 }
 
+# Interactive pause that propagates EOF as non-zero (for multi-step recovery flows).
+pause_abortable() {
+	read -r -p "Press Enter to continue..." _
+}
+
 cls() {
 	printf '\033[2J\033[H'
+}
+
+# Strip leading and trailing whitespace (including CR/LF).
+trim_ws() {
+	local s=$1
+	s=${s#"${s%%[![:space:]]*}"}
+	s=${s%"${s##*[![:space:]]}"}
+	printf '%s' "$s"
+}
+
+# Prompt for yes/no (default No). Returns 0 on y/yes, 1 otherwise.
+ask_yn() {
+	local prompt=$1 reply
+	read -r -p "$prompt" reply || reply=
+	reply=$(trim_ws "$reply")
+	case ${reply,,} in
+		y|yes) return 0 ;;
+	esac
+	return 1
 }
 
 fmt_size() {
@@ -55,7 +63,7 @@ fmt_size() {
 	fi
 	while (( i < 4 && n >= d * 1024 )); do
 		d=$((d * 1024))
-		((i++))
+		i=$((i + 1))
 	done
 	if (( i == 0 )); then
 		printf '%dB' "$n"
@@ -67,12 +75,7 @@ fmt_size() {
 	fi
 }
 
-# P0-2: what the resolved spdhost can do, from `spdhost caps` (README,
-# "spdhost caps"), not from its usage text. Prints the caps lines, or fails
-# when the build has no caps (an spdhost older than caps) or answers anything
-# but caps_format=1 ... end. --dry-run in front is belt and braces: a build
-# without caps then treats `caps` as an unknown dry-run command, so even an
-# old binary never opens USB for this.
+# Query `spdhost --dry-run caps` (never opens USB).
 spdhost_caps() {
 	local bin out
 	bin=$(resolve_spdhost_bin 2>/dev/null) || return 1
@@ -82,43 +85,37 @@ spdhost_caps() {
 	printf '%s\n' "$out"
 }
 
-# spdhost_has_cap NAME: true when `spdhost caps` lists cap=NAME. A build
-# without caps has none, so the caller takes its older-build path (release
-# tool fallback for the image tools, a clear refusal for unpac).
 spdhost_has_cap() {
 	local out
 	out=$(spdhost_caps) || return 1
 	[[ $'\n'$out$'\n' == *$'\n'"cap=$1"$'\n'* ]]
 }
 
-# True when the resolved spdhost has the offline image tools, so an older
-# spdhost build falls back to the release binary instead of failing mid-unlock.
+require_spdhost_cap() {
+	local cap=$1 label=${2:-$1}
+	spdhost_has_cap "$cap" && return 0
+	echo "This spdhost binary does not support '$label' (missing cap=$cap)." >&2
+	echo "Upgrade or rebuild spdhost (make -C no-root) and try again." >&2
+	return 1
+}
+
 spdhost_has_image_tools() {
 	spdhost_has_cap image-tools
 }
 
-# True when the resolved spdhost has the built-in PAC reader (caps lists
-# unpac), so an older spdhost degrades to a clear message instead of failing
-# in the middle of an extract.
 spdhost_has_unpac() {
 	spdhost_has_cap unpac
 }
 
-# Absolute path to the spdhost binary, mirroring scripts/spdhost-usb's own
-# resolver, so --self-test runs the same build the wrapper would actually
-# launch (not a stale PATH copy from an older install).
 resolve_spdhost_bin() {
-	local script_dir cand
-	# Explicit override first: tests point this at the binary they built, and a
-	# user can run a spdhost kept outside this tree (e.g. an older release).
+	local cand
 	if [[ -n ${SPDHOST_BIN:-} ]]; then
 		[[ -f $SPDHOST_BIN && -x $SPDHOST_BIN ]] || return 1
 		(cd "$(dirname "$SPDHOST_BIN")" && printf '%s/%s\n' "$(pwd)" "$(basename "$SPDHOST_BIN")")
 		return 0
 	fi
-	script_dir=$(cd "$(dirname "$0")" && pwd)
 	for cand in \
-		"$script_dir/../spdhost" \
+		"$MENU_SCRIPT_DIR/../spdhost" \
 		"$PWD/spdhost" \
 		"$PWD/../spdhost" \
 		"$(type -P spdhost 2>/dev/null || true)"
@@ -130,8 +127,6 @@ resolve_spdhost_bin() {
 	return 1
 }
 
-# Writable temp directory, resolved the same way scripts/spdhost-usb does:
-# TMPDIR, else Termux's $PREFIX/tmp, else /tmp. A stock Termux has no /tmp.
 spd_tmpdir() {
 	local d
 	for d in "${TMPDIR:-}" "${PREFIX:+$PREFIX/tmp}" /tmp; do

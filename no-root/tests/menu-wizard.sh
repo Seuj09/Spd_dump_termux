@@ -123,9 +123,9 @@ check "[wizard] sc9863a is not offered the ums9230 universal set, and [1] loads 
 	bash -c '[[ ${1#*Chip sc9863a} != *"universal"* && $1 == *"Not a choice for sc9863a"* ]]' _ "$out"
 got "[wizard] ... SOC unset after sc9863a [1]" "$tmp/res" SOC ""
 rm -f "$tmp/conf" "$tmp/res"
-out=$(wiz_pty "$tmp/w7.pty" "$tmp/res" "Chip (no default): " '3\r' "Choice (no default): " '2\r' "back to the menu [n]: " '\r')
+out=$(wiz_pty "$tmp/w7.pty" "$tmp/res" "Chip (no default): " '3\r' "Choice (no default): " '2\r' "Choice: " '0\r')
 check "[wizard] ums512 -> brand pick goes straight to ums512's loaders (no second chip question)" \
-	bash -c '[[ $1 == *"Picked: ums512 loaders"* && $1 != *"Pick the chip."* ]]' _ "$out"
+	bash -c '[[ $1 == *"Pick the brand (ums512):"* && $1 != *"Pick the chip:"* ]]' _ "$out"
 check "[wizard] ... declining there writes no config" test ! -e "$tmp/conf"
 
 echo

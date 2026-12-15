@@ -164,6 +164,27 @@ soc_profile() {
 	EXEC_ADDR_ALT=${_FDL_SOC_STUB_ALT[$soc]}
 }
 
+soc_list() {
+	local s
+	local -A emitted=()
+	fdl_index_load
+	# Pin shipped SoCs in menu-stable order, then append any additional SoCs from fdl/index.
+	for s in ums9230 sc9863a ums512; do
+		if [[ -n ${_FDL_SOC_FDL1[$s]:-} ]]; then
+			printf '%s\n' "$s"
+			emitted[$s]=1
+		fi
+	done
+	for s in "${_FDL_SOC_LIST[@]}"; do
+		[[ -n ${emitted[$s]:-} ]] || printf '%s\n' "$s"
+	done
+}
+
+soc_known() {
+	fdl_index_load
+	[[ -n ${_FDL_SOC_FDL1[$1]:-} ]]
+}
+
 # FDL1 load address of a chip (the soc_profile table), without touching the
 # soc_profile globals.
 soc_fdl1_for() {
