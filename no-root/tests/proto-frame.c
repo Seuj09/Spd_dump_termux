@@ -99,7 +99,8 @@ static void prefixed(const char *name, const uint8_t *prefix, int plen)
 
 	case_name = name;
 	uint8_t *fr = ack_frame(&flen);
-	memcpy(stream, prefix, (size_t)plen);
+	if (plen > 0)
+		memcpy(stream, prefix, (size_t)plen);
 	memcpy(stream + plen, fr, (size_t)flen);
 	feed = stream;
 	feed_len = plen + flen;

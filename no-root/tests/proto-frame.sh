@@ -14,7 +14,13 @@ pass=0 fail=0
 ok() { echo "PASS: $*"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
 
-gcc -O2 -Wall -Wextra -std=c11 -D_FILE_OFFSET_BITS=64 -I"$root/src" -I"$root/tests" \
+cc=${CC:-gcc}
+extra=()
+if [[ -n ${SPD_TEST_CFLAGS:-} ]]; then
+	read -ra extra <<< "$SPD_TEST_CFLAGS"
+fi
+"$cc" -O2 -Wall -Wextra -std=c11 -D_FILE_OFFSET_BITS=64 -I"$root/src" -I"$root/tests" \
+	"${extra[@]}" \
 	"$root/tests/proto-frame.c" "$root/src/proto.c" "$root/src/events.c" -o "$tmp/pf" || exit 1
 
 # clean and two-frames are the control: the frame itself must still be read,

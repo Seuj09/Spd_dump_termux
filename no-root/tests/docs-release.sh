@@ -67,15 +67,20 @@ check "C6: step 4 says the dialog appears on every plug-in, not 'later runs skip
 # ---- C5/C6: what the cross build ships
 check "C5: the cross build copies FAQ.md into the package" grep -qE '^cp .*"\$root/FAQ.md"' "$X"
 check "C5: the cross build writes TUTORIAL.md into the package" grep -qE '"\$root/TUTORIAL.md" >"\$pkg/TUTORIAL.md"' "$X"
-# Run the cross script's own stamping line against a fake build sha.
-stamp=$(grep -E '^sed -E .*TUTORIAL.md' "$X")
+# Run the cross script's own stamping helper against a fake build sha.
+stamp_fn=$(awk '/^stamp_tutorial\(\)/,/^}/' "$X")
 mkdir -p "$tmp/pkg"
-check "C6: the stamping line exists" test -n "$stamp"
-( root=$root pkg=$tmp/pkg short=abc1234; eval "$stamp" )
+check "C6: the stamping helper exists" test -n "$stamp_fn"
+( unset RELEASE_TAG; export short=abc1234; eval "$stamp_fn"; stamp_tutorial "$root/TUTORIAL.md" >"$tmp/pkg/TUTORIAL.md" )
 check "C6: the shipped TUTORIAL names the build's own tag and zips" \
 	bash -c 'grep -qx "TAG=spdhost-exp-audit6-abc1234" "$1" && grep -qx "ZIP=spdhost-arm64-static-abc1234.zip" "$1" && grep -qx "ZIP=spdhost-arm32-static-abc1234.zip" "$1"' _ "$tmp/pkg/TUTORIAL.md"
 check "C6: ...and changes nothing else" \
 	bash -c 'diff <(grep -vE "^(TAG|ZIP)=" "$1") <(grep -vE "^(TAG|ZIP)=" "$2") >/dev/null' _ "$T" "$tmp/pkg/TUTORIAL.md"
+( export RELEASE_TAG=v0.2.0 short=abc1234; eval "$stamp_fn"; stamp_tutorial "$root/TUTORIAL.md" >"$tmp/pkg/TUTORIAL-rel.md" )
+check "C6: RELEASE_TAG stamps TAG= verbatim while keeping ZIP= at short sha" \
+	bash -c 'grep -qx "TAG=v0.2.0" "$1" && grep -qx "ZIP=spdhost-arm64-static-abc1234.zip" "$1" && grep -qx "ZIP=spdhost-arm32-static-abc1234.zip" "$1"' _ "$tmp/pkg/TUTORIAL-rel.md"
+check "C6: RELEASE_TAG changes nothing else" \
+	bash -c 'diff <(grep -vE "^(TAG|ZIP)=" "$1") <(grep -vE "^(TAG|ZIP)=" "$2") >/dev/null' _ "$T" "$tmp/pkg/TUTORIAL-rel.md"
 
 echo
 echo "docs-release: $pass passed, $fail failed"

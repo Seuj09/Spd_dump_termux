@@ -161,7 +161,7 @@ while IFS= read -r _line; do
 	done
 done < "$root/src/sources.mk"
 (( ${#spdhost_srcs[@]} > 0 )) || die "no SPDHOST_SRCS found in $root/src/sources.mk"
-cc -static -s -O2 -Wall -Wextra -Wno-sign-compare -Werror=implicit-function-declaration \
+cc -static -s -O2 -Wall -Wextra -Wshadow -Wformat=2 -Wundef -Werror=implicit-function-declaration \
 	-std=c11 -D_FILE_OFFSET_BITS=64 -DSPDHOST_BUILD_SHA="\"$sha\"" \
 	-DSPDHOST_BUILD_DIRTY="\"$dirty\"" "${INC[@]}" \
 	-o "$OUT/spdhost" \
@@ -236,9 +236,21 @@ chmod +x "$pkg/spdhost" "$pkg/spd_dump/spd_dump" \
 	"$pkg/spd_dump/scripts/spd_dump-usb"
 short=$(printf '%s' "$sha" | cut -c1-7)
 # C5/C6 (audit6): README links FAQ.md and TUTORIAL.md, so both ship. The
-# shipped TUTORIAL's TAG=/ZIP= lines name THIS build's release (its short
-# sha), which a committed file cannot do for its own commit.
-sed -E "/^(TAG|ZIP)=/ s/-[0-9a-f]{7}(\.zip)?\$/-$short\1/" "$root/TUTORIAL.md" >"$pkg/TUTORIAL.md"
+# shipped TUTORIAL's TAG=/ZIP= lines name THIS build's release (RELEASE_TAG
+# when set by CI, otherwise the short sha), which a committed file cannot do
+# for its own commit.
+stamp_tutorial() {
+	if [[ -n ${RELEASE_TAG:-} ]]; then
+		local esc_tag=${RELEASE_TAG//\\/\\\\}
+		esc_tag=${esc_tag//&/\\&}
+		esc_tag=${esc_tag//|/\\|}
+		sed -E -e "s|^TAG=.*$|TAG=${esc_tag}|" \
+			-e "/^ZIP=/ s/-[0-9a-f]{7}(\.zip)?\$/-$short\1/" "$1"
+	else
+		sed -E "/^(TAG|ZIP)=/ s/-[0-9a-f]{7}(\.zip)?\$/-$short\1/" "$1"
+	fi
+}
+stamp_tutorial "$root/TUTORIAL.md" >"$pkg/TUTORIAL.md"
 zipname=$zip_prefix-$short.zip
 ( cd "$pkg" && python3 - "$OUT/$zipname" "$pkg_root" <<'PY'
 import os, sys, zipfile

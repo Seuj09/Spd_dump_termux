@@ -29,20 +29,27 @@ set -euo pipefail
 API=https://api.telegram.org
 UPLOAD_CAP=50000000   # bytes; the Bot API's 50 MB cap, read conservatively
 
+need_val() {
+	if [ "$2" -lt 2 ]; then
+		echo "tg-notify: $1 requires a value" >&2
+		exit 2
+	fi
+}
+
 kind=${1:-}; shift || true
 tag='' sha='' subject='' url='' file='' pre=0 dry=0 result='' branch='' run_url='' failed=''
 while [ $# -gt 0 ]; do
 	case $1 in
-	--tag) tag=$2; shift 2 ;;
-	--sha) sha=$2; shift 2 ;;
-	--subject) subject=$2; shift 2 ;;
-	--url) url=$2; shift 2 ;;
-	--file) file=$2; shift 2 ;;
+	--tag) need_val "$1" "$#"; tag=$2; shift 2 ;;
+	--sha) need_val "$1" "$#"; sha=$2; shift 2 ;;
+	--subject) need_val "$1" "$#"; subject=$2; shift 2 ;;
+	--url) need_val "$1" "$#"; url=$2; shift 2 ;;
+	--file) need_val "$1" "$#"; file=$2; shift 2 ;;
 	--prerelease) pre=1; shift ;;
-	--result) result=$2; shift 2 ;;
-	--branch) branch=$2; shift 2 ;;
-	--run-url) run_url=$2; shift 2 ;;
-	--failed) failed=$2; shift 2 ;;
+	--result) need_val "$1" "$#"; result=$2; shift 2 ;;
+	--branch) need_val "$1" "$#"; branch=$2; shift 2 ;;
+	--run-url) need_val "$1" "$#"; run_url=$2; shift 2 ;;
+	--failed) need_val "$1" "$#"; failed=$2; shift 2 ;;
 	--dry-run) dry=1; shift ;;
 	*) echo "tg-notify: unknown argument: $1" >&2; exit 2 ;;
 	esac
@@ -130,16 +137,39 @@ if [ "$dry" = 1 ]; then
 	exit 0
 fi
 
+# Escape backslashes and double quotes for curl -K quoted config values,
+# strictly in-process via bash builtins (no argv exposure).
+curl_cfg_esc() {
+	local _v=$2
+	_v=${_v//\\/\\\\}
+	_v=${_v//\"/\\\"}
+	printf -v "$1" '%s' "$_v"
+}
+
+case $TELEGRAM_BOT_TOKEN in *$'\n'*|*$'\r'*)
+	echo "::error title=Telegram::invalid newline in Telegram credentials" >&2
+	exit 1 ;;
+esac
+case $TELEGRAM_CHAT_ID in *$'\n'*|*$'\r'*)
+	echo "::error title=Telegram::invalid newline in Telegram credentials" >&2
+	exit 1 ;;
+esac
+
+esc_api='' esc_tok='' esc_chat=''
+curl_cfg_esc esc_api "$API"
+curl_cfg_esc esc_tok "$TELEGRAM_BOT_TOKEN"
+curl_cfg_esc esc_chat "$TELEGRAM_CHAT_ID"
+
 # Send. The URL (with the token) and the chat id reach curl on stdin only.
 code=0
 if [ "$method" = sendDocument ]; then
 	printf 'url = "%s/bot%s/%s"\nform-string = "chat_id=%s"\nform-string = "parse_mode=HTML"\n' \
-		"$API" "$TELEGRAM_BOT_TOKEN" "$method" "$TELEGRAM_CHAT_ID" |
+		"$esc_api" "$esc_tok" "$method" "$esc_chat" |
 		curl -sS -K - --max-time 300 -o "$work/resp" -w '%{http_code}' \
 			-F "caption=<$work/text" -F "document=@$file" >"$work/http" || code=$?
 else
 	printf 'url = "%s/bot%s/%s"\ndata-urlencode = "chat_id=%s"\ndata = "parse_mode=HTML"\ndata = "disable_web_page_preview=true"\n' \
-		"$API" "$TELEGRAM_BOT_TOKEN" "$method" "$TELEGRAM_CHAT_ID" |
+		"$esc_api" "$esc_tok" "$method" "$esc_chat" |
 		curl -sS -K - --max-time 60 -o "$work/resp" -w '%{http_code}' \
 			--data-urlencode "text@$work/text" >"$work/http" || code=$?
 fi

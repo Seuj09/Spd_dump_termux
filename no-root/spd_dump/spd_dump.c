@@ -1176,7 +1176,7 @@ rloop:
 			argc -= 3; argv += 3;
 
 		}
-		else if (!memcmp(str2[1], "write_parts", 11)) {
+		else if (!strncmp(str2[1], "write_parts", 11)) {
 			if (argcount <= 2) { DBG_LOG("write_parts|write_parts_a|write_parts_b save_location\n"); argc = 1; continue; }
 			int force_ab = 0;
 			if (!strcmp(str2[1], "write_parts_a")) force_ab = 1;

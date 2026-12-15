@@ -833,7 +833,7 @@ uint64_t dump_partition(spdio_t *io,
 	char name_tmp[36];
 
 	if (!strcmp(name, "super")) dump_partition(io, "metadata", 0, check_partition(io, "metadata", 1), "metadata.bin", step);
-	else if (!memcmp(name, "userdata", 8)) { if (!check_confirm("read userdata")) return 0; }
+	else if (!strncmp(name, "userdata", 8)) { if (!check_confirm("read userdata")) return 0; }
 	else if (strstr(name, "nv1")) {
 		strcpy(name_tmp, name);
 		char *dot = strrchr(name_tmp, '1');
@@ -1638,7 +1638,7 @@ void get_partition_info(spdio_t *io, const char *name, int need_size) {
 		return;
 	}
 
-	if (!memcmp(name, "splloader", 9)) {
+	if (!strncmp(name, "splloader", 9)) {
 		strcpy(gPartInfo.name, name);
 		gPartInfo.size = 256 * 1024;
 		io->verbose = verbose;
@@ -2138,7 +2138,7 @@ int load_partition_unify(spdio_t *io, const char *name, const char *fn, unsigned
 	else if (selected_ab > 0 ||
 		Da_Info.dwStorageType == 0x101 ||
 		io->part_count == 0 ||
-		memcmp(name, "splloader", 9) == 0) {
+		strncmp(name, "splloader", 9) == 0) {
 		load_partition(io, name, fn, step);
 		return 1;
 	}

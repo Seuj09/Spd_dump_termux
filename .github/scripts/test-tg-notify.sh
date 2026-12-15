@@ -12,7 +12,8 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 tg=$here/tg-notify.sh
-tmp=$(mktemp -d); trap 'kill $srv 2>/dev/null; rm -rf "$tmp"' EXIT
+srv=''
+tmp=$(mktemp -d); trap '[ -n "$srv" ] && kill "$srv" 2>/dev/null || true; rm -rf "$tmp"' EXIT
 pass=0 fail=0
 ok() { echo "PASS: $*"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
@@ -66,7 +67,7 @@ check "status fail: ❌ FAIL and the failed jobs" bash -c 'grep -q "^❌ FAIL" <
 # --- skip paths ------------------------------------------------------------
 out=$(env -u TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID=$CHAT "$tg" status --result pass --branch b --sha $SHA --subject s --run-url u 2>&1); rc=$?
 check "no token: ::notice:: and exit 0" bash -c '[ $1 = 0 ] && grep -q "^::notice" <<<"$2"' _ $rc "$out"
-out=$(TELEGRAM_BOT_TOKEN=$TOKEN TELEGRAM_CHAT_ID= "$tg" status --result pass --branch b --sha $SHA --subject s --run-url u 2>&1); rc=$?
+out=$(TELEGRAM_BOT_TOKEN=$TOKEN TELEGRAM_CHAT_ID='' "$tg" status --result pass --branch b --sha $SHA --subject s --run-url u 2>&1); rc=$?
 check "empty chat id: ::notice:: and exit 0" bash -c '[ $1 = 0 ] && grep -q "^::notice" <<<"$2"' _ $rc "$out"
 out=$(TELEGRAM_BOT_TOKEN=$TOKEN TELEGRAM_CHAT_ID=$CHAT "$tg" release --tag t --sha $SHA --subject s --url u --file "$tmp/none.apk" 2>&1); rc=$?
 check "no APK: ::notice:: and exit 0" bash -c '[ $1 = 0 ] && grep -q "^::notice.*no APK" <<<"$2"' _ $rc "$out"
@@ -141,6 +142,10 @@ check "HTTP 502 non-JSON fails the step (rc $rc), token not shown" bash -c '[ $1
 kill $srv 2>/dev/null; wait $srv 2>/dev/null
 out=$(send status --result pass --branch b --sha $SHA --subject s --run-url u 2>&1); rc=$?
 check "server down: curl error fails the step (rc $rc), token not shown" bash -c '[ $1 = 1 ] && grep -q "::error.*curl failed" <<<"$2" && ! grep -qF "$3" <<<"$2"' _ $rc "$out" "$TOKEN"
+out=$("$tg" status --branch 2>&1); rc=$?
+check "missing flag value exits 2 cleanly (rc $rc)" bash -c '[ "$1" = 2 ] && grep -q "requires a value" <<<"$2"' _ "$rc" "$out"
+out=$(TELEGRAM_BOT_TOKEN=$'123:bad\ntoken' TELEGRAM_CHAT_ID=$CHAT "$tg" status --result pass --branch b --sha $SHA --subject s --run-url u 2>&1); rc=$?
+check "newline in secret rejected without leaking token (rc $rc)" bash -c '[ "$1" = 1 ] && grep -q "::error.*invalid newline" <<<"$2" && ! grep -qF "123:bad" <<<"$2"' _ "$rc" "$out"
 check "the script has no set -x and never echoes the URL" bash -c '! grep -nE "^[^#]*set -[a-z]*x|echo[^\n]*bot\\\$|echo.*TELEGRAM_BOT_TOKEN" "$1"' _ "$tg"
 
 echo "test-tg-notify: $pass passed, $fail failed"
