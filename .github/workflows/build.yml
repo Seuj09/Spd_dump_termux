@@ -378,7 +378,7 @@ jobs:
           fi
 
           ks_tmp=''
-          cleanup() { [ -n "$ks_tmp" ] && rm -f "$ks_tmp"; }
+          cleanup() { if [ -n "$ks_tmp" ]; then rm -f "$ks_tmp"; fi; }
           trap cleanup EXIT
 
           if [ -n "${ANDROID_KEYSTORE_B64:-}" ]; then
