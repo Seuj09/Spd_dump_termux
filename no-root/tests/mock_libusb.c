@@ -101,6 +101,9 @@ static struct libusb_config_descriptor cfg;
 static int dummy_dev, dummy_handle;
 
 int libusb_init(libusb_context **c) { if (c) *c = NULL; return 0; }
+struct libusb_init_option;
+int libusb_init_context(libusb_context **c, const struct libusb_init_option *o, int n)
+{ (void)o; (void)n; if (c) *c = NULL; return 0; }
 void libusb_exit(libusb_context *c) { (void)c; }
 int libusb_set_option(libusb_context *c, enum libusb_option o, ...) { (void)c; (void)o; return 0; }
 int libusb_has_capability(uint32_t c) { (void)c; return 1; }
