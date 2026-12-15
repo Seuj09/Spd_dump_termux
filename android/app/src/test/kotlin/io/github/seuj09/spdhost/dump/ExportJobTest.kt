@@ -132,4 +132,17 @@ class ExportJobTest {
         assertTrue(s.files.isEmpty())
         assertTrue(ExportRepo.LOST_GRANT.contains("tap Export again"))
     }
+
+    @Test fun reportsPerFileAndCumulativeProgress() {
+        val (d, imgs) = dump("boot_a", "vbmeta_a")
+        val s = FakeSink()
+        val seen = ArrayList<ExportProgress>()
+        ExportJob(s, {}) { false }.run(d, imgs) { seen += it }
+        assertTrue(seen.isNotEmpty())
+        assertEquals(2, seen.last().fileIndex)
+        assertEquals(2, seen.last().fileCount)
+        assertEquals(10_000L, seen.last().totalBytes)
+        assertEquals(10_000L, seen.last().totalDoneBytes)
+        assertEquals(1.0f, seen.last().fraction, 0.001f)
+    }
 }

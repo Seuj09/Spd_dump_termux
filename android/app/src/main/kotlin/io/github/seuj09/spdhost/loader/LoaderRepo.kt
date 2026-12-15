@@ -7,7 +7,9 @@ import io.github.seuj09.spdhost.engine.CoreRunner
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.io.File
+import java.util.concurrent.Executors
 
 data class LoaderState(
     val busy: Boolean = false,
@@ -22,34 +24,76 @@ data class LoaderState(
 /**
  * App-side loader pack (P1-4): lives in filesDir/loaders (app-private), is
  * imported from a SAF zip, and a model is only "selected" after a clean
- * `loaders check`. Nothing here talks to USB or writes to a phone.
+ * `loaders check`. Runs on a single-thread executor with atomic `_state.update`
+ * and persists the last verified `pair.id` in SharedPreferences to auto-verify
+ * on startup. Nothing here talks to USB or writes to a phone.
  */
 class LoaderRepo(private val ctx: Context) {
     val root: File get() = File(ctx.filesDir, "loaders")
+    private val prefs by lazy { ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
+    private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "loaders").apply { isDaemon = true } }
     private val _state = MutableStateFlow(LoaderState())
     val state: StateFlow<LoaderState> = _state.asStateFlow()
 
-    fun load() = bg {
+    fun load() = worker.execute {
         val ix = runCatching { LoaderPack.installed(root) }.getOrNull()
-        _state.value = LoaderState(index = ix, message = if (ix == null) "No loader pack imported" else "Pinned pack installed")
-    }
-
-    fun import(uri: Uri) = bg {
-        _state.value = _state.value.copy(busy = true, message = "Importing…", error = false)
-        _state.value = try {
-            val ix = ctx.contentResolver.openInputStream(uri)?.use { LoaderPack.import(it, root) }
-                ?: throw LoaderPack.Refused("cannot open the picked file")
-            LoaderState(index = ix, message = "Imported: ${ix.pairs.size} models, pinned sha verified")
-        } catch (e: Exception) {
-            // A refused pack never replaces the installed one.
-            LoaderState(index = runCatching { LoaderPack.installed(root) }.getOrNull(),
-                message = "Refused: ${e.message}", error = true)
+        _state.update {
+            LoaderState(
+                index = ix,
+                message = if (ix == null) "No loader pack imported" else "Pinned pack installed",
+            )
+        }
+        val savedId = prefs.getString(KEY_SELECTED_PAIR, null)
+        val savedPair = if (ix != null && savedId != null) ix.pairs.firstOrNull { it.id == savedId } else null
+        if (ix != null && savedPair != null) {
+            verifyPairNow(ix, savedPair)
         }
     }
 
-    fun pick(pair: LoaderPair) = bg {
-        val ix = _state.value.index ?: return@bg
-        _state.value = _state.value.copy(busy = true, selected = null, lastCheck = null, message = "Checking ${pair.id}…", error = false)
+    fun import(uri: Uri) = worker.execute {
+        _state.update { it.copy(busy = true, message = "Importing…", error = false) }
+        val imported = try {
+            val ix = ctx.contentResolver.openInputStream(uri)?.use { LoaderPack.import(it, root) }
+                ?: throw LoaderPack.Refused("cannot open the picked file")
+            _state.update {
+                LoaderState(index = ix, message = "Imported: ${ix.pairs.size} models, pinned sha verified")
+            }
+            ix
+        } catch (e: Exception) {
+            // A refused pack never replaces the installed one.
+            val existing = runCatching { LoaderPack.installed(root) }.getOrNull()
+            _state.update {
+                it.copy(
+                    busy = false,
+                    index = existing,
+                    message = "Refused: ${e.message}",
+                    error = true,
+                )
+            }
+            null
+        }
+        if (imported != null) {
+            val savedId = prefs.getString(KEY_SELECTED_PAIR, null)
+            val savedPair = savedId?.let { id -> imported.pairs.firstOrNull { it.id == id } }
+            if (savedPair != null) verifyPairNow(imported, savedPair)
+        }
+    }
+
+    fun pick(pair: LoaderPair) = worker.execute {
+        val ix = _state.value.index ?: return@execute
+        verifyPairNow(ix, pair)
+    }
+
+    private fun verifyPairNow(ix: LoaderIndex, pair: LoaderPair) {
+        _state.update {
+            it.copy(
+                busy = true,
+                selected = null,
+                lastCheck = null,
+                message = "Checking ${pair.id}…",
+                error = false,
+            )
+        }
         val v = try {
             val argv = LoadersCheck.argvFor(CoreRunner.corePath(ctx).path, root.absolutePath, ix, pair)
             val (rc, out, err) = run(argv)
@@ -59,8 +103,18 @@ class LoaderRepo(private val ctx: Context) {
         } catch (e: Exception) {
             LoadersCheck.Verdict(false, listOf("${e.javaClass.simpleName}: ${e.message}"), emptyMap())
         }
-        _state.value = _state.value.copy(busy = false, lastCheck = v, selected = if (v.ok) pair else null,
-            message = if (v.ok) "Selected ${pair.id}" else "Refused ${pair.id}", error = !v.ok)
+        if (v.ok) {
+            prefs.edit().putString(KEY_SELECTED_PAIR, pair.id).apply()
+        }
+        _state.update {
+            it.copy(
+                busy = false,
+                lastCheck = v,
+                selected = if (v.ok) pair else null,
+                message = if (v.ok) "Selected ${pair.id}" else "Refused ${pair.id}",
+                error = !v.ok,
+            )
+        }
     }
 
     private fun run(argv: List<String>): Triple<Int?, String, String> {
@@ -80,5 +134,8 @@ class LoaderRepo(private val ctx: Context) {
         return Triple(rc, out.toString(), err.toString())
     }
 
-    private fun bg(f: () -> Unit) { Thread { f() }.apply { name = "loaders"; isDaemon = true; start() } }
+    companion object {
+        private const val PREFS_NAME = "spdhost_prefs"
+        private const val KEY_SELECTED_PAIR = "selected_loader_pair"
+    }
 }

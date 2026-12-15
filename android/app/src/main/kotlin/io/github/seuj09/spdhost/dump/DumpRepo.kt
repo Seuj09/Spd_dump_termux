@@ -8,11 +8,22 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import java.util.concurrent.Executors
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
+
+/** Summary of one saved dump folder under `getExternalFilesDir(null)/dumps/`. */
+data class DumpFolderSummary(
+    val dir: File,
+    val name: String,
+    val imageCount: Int,
+    val totalBytes: Long,
+    val hasSums: Boolean,
+    val hasTable: Boolean,
+    val partialCount: Int,
+)
 
 data class DumpState(
     val dir: File? = null,
@@ -21,37 +32,107 @@ data class DumpState(
     val message: String? = null,
     /** NAME.img.partial / NAME.img.unverified left by a cancelled or failed dump. */
     val partials: List<String> = emptyList(),
+    /** All saved dump folders under `dumps/`, newest first. */
+    val folders: List<DumpFolderSummary> = emptyList(),
 )
 
 /**
- * The dump folder (P1-5): getExternalFilesDir(null)/dumps/<time>, app-owned,
- * no storage permission and no MediaStore. Reads the saved table
- * (meta/partition_list.txt) and runs the offline `images list DIR --json`.
+ * The dump folders (P1-5 + P2 browser): `getExternalFilesDir(null)/dumps/<time>`,
+ * app-owned, no storage permission and no MediaStore. Scans saved folders on
+ * startup, avoids same-second folder collisions, reads the saved table
+ * (`meta/partition_list.txt`), and runs offline `images list DIR --json`.
  */
 class DumpRepo(private val ctx: Context) {
     private val _state = MutableStateFlow(DumpState())
-    // All state writes go through update{} (P1-5 review note 4); refresh work
-    // runs on one worker so two refreshes never interleave.
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "dumps").apply { isDaemon = true } }
     val state: StateFlow<DumpState> = _state.asStateFlow()
 
     val base: File? get() = ctx.getExternalFilesDir(null)?.let { File(it, "dumps") }
 
+    /** Scans `dumps/` on startup and auto-selects the newest saved folder if none is active. */
+    fun load() {
+        worker.execute {
+            val list = scanFoldersNow()
+            val cur = _state.value.dir?.takeIf { it.isDirectory }
+            val pick = cur ?: list.firstOrNull()?.dir
+            _state.update { it.copy(dir = pick, folders = list) }
+            if (pick != null) refreshNow()
+        }
+    }
+
     /** The current folder, created on first use. */
     fun dir(): File? {
-        _state.value.dir?.let { return it }
+        _state.value.dir?.takeIf { it.isDirectory }?.let { return it }
         return newFolder()
     }
 
     fun newFolder(): File? {
-        val b = base ?: run { _state.update { DumpState(message = "app external storage is not available") }; return null }
-        val d = File(b, SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()))
-        if (!d.isDirectory && !d.mkdirs()) { _state.update { DumpState(message = "cannot create $d") }; return null }
-        _state.update { DumpState(dir = d, message = "Folder ${d.name}") }
+        val b = base ?: run {
+            _state.update { it.copy(message = "app external storage is not available") }
+            return null
+        }
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        val d = allocateFolder(b, stamp) ?: run {
+            _state.update { it.copy(message = "cannot create dump folder under ${b.path}") }
+            return null
+        }
+        _state.update { it.copy(dir = d, table = null, images = null, partials = emptyList(), message = "Folder ${d.name}") }
+        worker.execute {
+            val list = scanFoldersNow()
+            _state.update { it.copy(folders = list) }
+        }
         return d
     }
 
-    fun refresh() { worker.execute { refreshNow() } }
+    fun selectFolder(folder: File) {
+        worker.execute {
+            if (!folder.isDirectory) {
+                _state.update { it.copy(message = "Folder ${folder.name} no longer exists", folders = scanFoldersNow()) }
+                return@execute
+            }
+            _state.update {
+                it.copy(
+                    dir = folder,
+                    table = null,
+                    images = null,
+                    partials = emptyList(),
+                    message = "Selected ${folder.name}",
+                )
+            }
+            refreshNow()
+        }
+    }
+
+    fun deleteFolder(folder: File) {
+        worker.execute {
+            val b = base ?: return@execute
+            val ok = runCatching {
+                val baseCanon = b.canonicalPath + File.separator
+                folder.canonicalPath.startsWith(baseCanon) && folder.deleteRecursively()
+            }.getOrDefault(false)
+            val list = scanFoldersNow()
+            val nextDir = if (_state.value.dir == folder) list.firstOrNull()?.dir else _state.value.dir
+            _state.update {
+                it.copy(
+                    dir = nextDir,
+                    table = if (nextDir == it.dir) it.table else null,
+                    images = if (nextDir == it.dir) it.images else null,
+                    partials = if (nextDir == it.dir) it.partials else emptyList(),
+                    folders = list,
+                    message = if (ok) "Deleted ${folder.name}" else "Could not delete ${folder.name}",
+                )
+            }
+            if (nextDir != null) refreshNow()
+        }
+    }
+
+    fun refresh() {
+        worker.execute {
+            val list = scanFoldersNow()
+            _state.update { it.copy(folders = list) }
+            refreshNow()
+        }
+    }
 
     private fun refreshNow() {
         val d = _state.value.dir ?: return
@@ -60,10 +141,16 @@ class DumpRepo(private val ctx: Context) {
         val (rc, out) = run(listOf(CoreRunner.corePath(ctx).path, "images", "list", d.absolutePath, "--json"))
         val imgs = if (rc == 0) runCatching { ImagesList.parse(out) }.getOrNull() else null
         val partials = leftovers(d)
+        val folders = scanFoldersNow()
         _state.update { s ->
-            if (s.dir != d) s // the folder changed meanwhile: drop this result
-            else s.copy(table = table, images = imgs, partials = partials,
-                message = if (rc == 0 && imgs == null) "images list: unreadable JSON" else s.message)
+            if (s.dir != d) s.copy(folders = folders)
+            else s.copy(
+                table = table,
+                images = imgs,
+                partials = partials,
+                folders = folders,
+                message = if (rc == 0 && imgs == null) "images list: unreadable JSON" else s.message,
+            )
         }
     }
 
@@ -77,7 +164,40 @@ class DumpRepo(private val ctx: Context) {
         }
     }
 
+    private fun scanFoldersNow(): List<DumpFolderSummary> {
+        val b = base ?: return emptyList()
+        return scanFolders(b)
+    }
+
     companion object {
+        /**
+         * Creates a unique folder `stamp` (or `stamp-1`, `stamp-2`, …) under [base],
+         * preventing same-second collisions. Pure JVM testable.
+         */
+        fun allocateFolder(base: File, stamp: String): File? {
+            if (!base.isDirectory && !base.mkdirs()) return null
+            for (n in 0..99) {
+                val name = if (n == 0) stamp else "$stamp-$n"
+                val candidate = File(base, name)
+                if (!candidate.exists() && candidate.mkdir()) return candidate
+            }
+            return null
+        }
+
+        /** Summarizes all saved dump directories under [base], newest first. */
+        fun scanFolders(base: File): List<DumpFolderSummary> {
+            val dirs = base.listFiles()?.filter { it.isDirectory } ?: return emptyList()
+            return dirs.sortedByDescending { it.name }.map { d ->
+                val files = d.listFiles().orEmpty()
+                val imgs = files.filter { it.isFile && (it.name.endsWith(".img") || it.name.endsWith(".bin")) }
+                val totalBytes = imgs.sumOf { it.length() }
+                val hasSums = File(d, "meta/SHA256SUMS").isFile || File(d, "SHA256SUMS").isFile
+                val hasTable = File(d, "meta/partition_list.txt").isFile
+                val partialCount = leftovers(d).size
+                DumpFolderSummary(d, d.name, imgs.size, totalBytes, hasSums, hasTable, partialCount)
+            }
+        }
+
         /** Unfinished dump files: NAME.img.partial (failed/cancelled) and NAME.img.unverified. */
         fun leftovers(d: File): List<String> =
             d.listFiles()?.filter { it.isFile && (it.name.endsWith(".partial") || it.name.endsWith(".unverified")) }

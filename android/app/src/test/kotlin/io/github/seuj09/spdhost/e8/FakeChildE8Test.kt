@@ -124,4 +124,21 @@ class FakeChildE8Test {
         assertFalse(app.broker.engineHeld)
         until("service stopped") { shadowOf(svc).isStoppedBySelf }
     }
+
+    @Test fun secondStartWhileRunningDoesNotKillActiveSessionAndRefusalClearsLastRc() {
+        open(15)
+        val svc = Robolectric.buildService(EngineService::class.java, startIntent()).create().startCommand(0, 1).get()
+        until("child started") { fake.child?.started == true }
+        val first = fake.child!!
+        // A duplicate START while running must be ignored without stopping the active session.
+        svc.onStartCommand(startIntent(), 0, 2)
+        assertEquals(first, fake.child)
+        assertFalse(shadowOf(svc).isStoppedBySelf)
+        Thread { first.onExit(0) }.apply { isDaemon = true; start() }
+        until("first exited") { !app.broker.engineHeld && app.engine.state.value.lastRc == 0 }
+        // A later refusal clears lastRc=0 so the refusal is visible.
+        app.engine.refused("gate refused")
+        assertNull(app.engine.state.value.lastRc)
+        assertEquals("gate refused", app.engine.state.value.refusal)
+    }
 }

@@ -1,10 +1,30 @@
 package io.github.seuj09.spdhost.dump
 
+import io.github.seuj09.spdhost.engine.formatBytes
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
+
+/** Per-file and cumulative byte progress during SAF export. */
+data class ExportProgress(
+    val currentFile: String,
+    val fileIndex: Int,
+    val fileCount: Int,
+    val fileDoneBytes: Long,
+    val fileTotalBytes: Long,
+    val totalDoneBytes: Long,
+    val totalBytes: Long,
+) {
+    val fraction: Float
+        get() = if (totalBytes > 0L) (totalDoneBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+
+    fun summary(): String {
+        val pct = (fraction * 100f).toInt()
+        return "$currentFile ($fileIndex/$fileCount) · ${formatBytes(totalDoneBytes)} / ${formatBytes(totalBytes)} ($pct%)"
+    }
+}
 
 /**
  * Where an export writes: the SAF tree in the app ([SafSink]), a fake in tests.
@@ -46,7 +66,15 @@ class ExportJob<D>(
     }
 
     /** One file; true only when copied and verified. Throws SecurityException / Abort to stop the export. */
-    fun put(parent: D, name: String, mime: String, size: Long, want: String, src: () -> InputStream): Boolean {
+    fun put(
+        parent: D,
+        name: String,
+        mime: String,
+        size: Long,
+        want: String,
+        onBytesCopied: (Long) -> Unit = {},
+        src: () -> InputStream,
+    ): Boolean {
         val doc = try {
             sink.createFile(parent, mime, name)
         } catch (e: SecurityException) {
@@ -57,11 +85,13 @@ class ExportJob<D>(
         try {
             val real = sink.displayName(doc)
             if (real != null && real != name) { drop(doc, name, "provider named it '$real', which would not match SHA256SUMS"); return false }
-            val r = sink.openRwt(doc)?.use { os -> src().use { Exporter.copyVerified(name, it, os, want, size, cancelled) } }
+            val r = sink.openRwt(doc)?.use { os ->
+                src().use { Exporter.copyVerifiedWithProgress(name, it, os, want, size, cancelled, onBytesCopied) }
+            }
             when (r) {
-                is Exporter.Result.Ok -> { log("ok   $name ${r.bytes shr 20} MiB sha256 ${r.sha256.take(12)}"); return true }
+                is Exporter.Result.Ok -> { log("ok   $name ${formatBytes(r.bytes)} sha256 ${r.sha256.take(12)}"); return true }
                 null -> drop(doc, name, "cannot open the target with 'rwt'")
-                is Exporter.Result.Cancelled -> { drop(doc, name, "cancelled after ${r.bytes shr 20} MiB"); throw Abort("cancelled") }
+                is Exporter.Result.Cancelled -> { drop(doc, name, "cancelled after ${formatBytes(r.bytes)}"); throw Abort("cancelled") }
                 else -> drop(doc, name, r.toString())
             }
         } catch (e: SecurityException) {
@@ -75,7 +105,7 @@ class ExportJob<D>(
         return false
     }
 
-    fun run(dir: File, images: List<ImageFile>) {
+    fun run(dir: File, images: List<ImageFile>, onProgress: (ExportProgress) -> Unit = {}) {
         val sumsFile = File(dir, "meta/SHA256SUMS").takeIf { it.isFile } ?: File(dir, "SHA256SUMS")
         val sums = if (sumsFile.isFile) Sums.parse(sumsFile.readText()) else emptyMap()
         if (sums.isEmpty()) { log("no SHA256SUMS: nothing can be verified, export refused"); return }
@@ -84,17 +114,52 @@ class ExportJob<D>(
             ?: run { log("cannot create folder ${dir.name} in the picked location"); return }
         val outName = sink.displayName(out) ?: dir.name
         log("exporting into '$outName'" + if (outName != dir.name) " (the provider renamed ${dir.name})" else "")
+
+        val totalBytes = images.sumOf { img ->
+            if (!Exporter.flatNameOk(img.file)) 0L
+            else File(dir, img.file).takeIf { it.isFile }?.length() ?: 0L
+        }
+        var completedBytes = 0L
         val done = ArrayList<Pair<String, String>>()
         var bad = 0
         try {
-            for (img in images) {
+            images.forEachIndexed { idx, img ->
                 if (cancelled()) throw Abort("cancelled")
-                if (!Exporter.flatNameOk(img.file)) { log("skip ${img.file}: nested or bad name"); bad++; continue }
+                if (!Exporter.flatNameOk(img.file)) { log("skip ${img.file}: nested or bad name"); bad++; return@forEachIndexed }
                 val src = File(dir, img.file)
-                if (!src.isFile || !src.canonicalPath.startsWith(dir.canonicalPath + File.separator)) { log("skip ${img.file}: not in the folder"); bad++; continue }
-                if (Exporter.needsFat32Warning(src.length())) log("WARNING ${img.file}: ${src.length() shr 20} MiB is over the FAT32 4 GiB limit; a FAT32 target will fail")
-                val want = sums[img.file] ?: run { log("skip ${img.file}: no SHA256SUMS line (unverified)"); bad++; null } ?: continue
-                if (put(out, img.file, "application/octet-stream", src.length(), want) { src.inputStream() }) done += img.file to want else bad++
+                if (!src.isFile || !src.canonicalPath.startsWith(dir.canonicalPath + File.separator)) {
+                    log("skip ${img.file}: not in the folder"); bad++; return@forEachIndexed
+                }
+                val fileSize = src.length()
+                if (Exporter.needsFat32Warning(fileSize)) {
+                    log("WARNING ${img.file}: ${formatBytes(fileSize)} is over the FAT32 4 GiB limit; a FAT32 target will fail")
+                }
+                val want = sums[img.file] ?: run {
+                    log("skip ${img.file}: no SHA256SUMS line (unverified)"); bad++; null
+                } ?: return@forEachIndexed
+                onProgress(ExportProgress(img.file, idx + 1, images.size, 0L, fileSize, completedBytes, totalBytes))
+                val ok = put(
+                    parent = out,
+                    name = img.file,
+                    mime = "application/octet-stream",
+                    size = fileSize,
+                    want = want,
+                    onBytesCopied = { copied ->
+                        onProgress(
+                            ExportProgress(
+                                currentFile = img.file,
+                                fileIndex = idx + 1,
+                                fileCount = images.size,
+                                fileDoneBytes = copied,
+                                fileTotalBytes = fileSize,
+                                totalDoneBytes = (completedBytes + copied).coerceAtMost(totalBytes),
+                                totalBytes = totalBytes,
+                            )
+                        )
+                    },
+                ) { src.inputStream() }
+                completedBytes += fileSize
+                if (ok) done += img.file to want else bad++
             }
         } catch (e: Abort) {
             log("export cancelled: remaining files skipped")

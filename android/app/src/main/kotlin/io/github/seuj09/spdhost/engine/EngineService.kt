@@ -1,10 +1,12 @@
 package io.github.seuj09.spdhost.engine
 
+import android.Manifest
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
@@ -17,22 +19,49 @@ import androidx.core.content.ContextCompat
 import io.github.seuj09.spdhost.ApiGates
 import io.github.seuj09.spdhost.MainActivity
 import io.github.seuj09.spdhost.SpdhostApp
+import io.github.seuj09.spdhost.usb.UsbBroker
+import java.io.File
 
 /**
- * Foreground service that owns one core session (plan P1-3, §7):
+ * Foreground service that owns one core session (plan P1-3, §7) and optional
+ * SAF export foreground protection (shortService):
  *  - FGS type connectedDevice on 29+ (ServiceCompat passes 0 below);
  *    startForegroundService on 26+, startService + startForeground below;
  *    notification channel on 26+ only.
- *  - Partial wake lock for the whole session.
+ *  - Partial wake lock guarded by [wakeLockSync] for the whole session/export.
+ *  - Serialized session ownership via synchronized [activeSeq] + [starting] so
+ *    concurrent START/finish calls cannot tear down an active FGS (#36 S2).
  *  - Caps gate before anything touches USB; the UsbDeviceConnection is held
- *    by the broker from start until the child exits (no close in between).
- *  - Stop = SIGINT to the child.
+ *    by the broker from start until the child exits (with post-FDL REACQ).
+ *  - Live notification progress + Stop action (SIGINT to the child).
  */
 class EngineService : Service() {
     private val app get() = application as SpdhostApp
+
+    private val wakeLockSync = Any()
     private var wake: PowerManager.WakeLock? = null
+    private var exportWake: PowerManager.WakeLock? = null
+
+    // #36 S2: serialize ACTION_START and finish() with a monotonic sequence
+    // number so a finishing session never tears down a newly started session.
+    private val sessionLock = Any()
+    private var activeSeq = 0L
+    private var starting = false
+    private var exportActive = false
+
+    @Volatile private var lastNotifUpdateMs = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        val isIdle = synchronized(sessionLock) { !starting && app.engine.session == null }
+        if (isIdle) {
+            val runDir = File(noBackupFilesDir, "run")
+            Thread { runCatching { EngineSession.pruneOrphanedRunFiles(runDir) } }
+                .apply { name = "run-prune"; isDaemon = true; start() }
+        }
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
@@ -47,93 +76,221 @@ class EngineService : Service() {
                 app.engine.refused("foreground service refused: ${e.message}")
                 refuseForeground(); return START_NOT_STICKY
             }
-            startSession(intent!!.getStringArrayListExtra(EXTRA_COMMANDS).orEmpty())
+            val frpPart = intent!!.getStringExtra(EXTRA_FRP_PART)
+            startSession(intent.getStringArrayListExtra(EXTRA_COMMANDS).orEmpty(), frpPart)
             return START_NOT_STICKY
         }
-        // STOP / null / unknown: no startForeground.
+        // STOP / null / unknown: no connectedDevice startForeground.
         when (action) {
-            ACTION_STOP -> app.engine.session?.let { app.engine.stopping(); it.stop() } ?: stopSelf()
-            else -> if (app.engine.session == null) stopSelf()
+            ACTION_STOP -> app.engine.session?.let { app.engine.stopping(); it.stop() } ?: stopIfIdle()
+            ACTION_EXPORT -> startExportFgs(intent?.getStringExtra(EXTRA_EXPORT_TEXT) ?: "Exporting dump…")
+            ACTION_EXPORT_DONE -> finishExportFgs()
+            else -> stopIfIdle()
         }
         return START_NOT_STICKY
     }
 
-    private fun startSession(commands: List<String>) {
+    private fun startSession(commands: List<String>, frpPart: String?) {
         val ctl = app.engine
-        if (ctl.session != null) { ctl.log("a session is already running"); return }
+        val seq = synchronized(sessionLock) {
+            if (starting || ctl.session != null) {
+                ctl.log("a session is already running")
+                return
+            }
+            starting = true
+            ++activeSeq
+        }
         Thread {
             // Caps gate (blocking, offline: no USB).
             val why = launcher.gateRefusal(this)
-            if (why != null) { ctl.refused(why); finish(); return@Thread }
-            // P1-5: only the read-only grammar, and the --part-xml folder
-            // (DIR/meta) must exist before the session: the core does not
-            // create it.
+            if (why != null) {
+                ctl.refused(why)
+                clearStartingAndFinish(seq)
+                return@Thread
+            }
+            // Validate read-only or planned-write grammar and create required
+            // directories (--part-xml / backup dirs) before holding USB.
             val bad = runCatching { EngineArgv.validate(commands) }.exceptionOrNull()
-            if (bad != null) { ctl.refused(bad.message ?: "refused"); finish(); return@Thread }
+            if (bad != null) {
+                ctl.refused(bad.message ?: "refused")
+                clearStartingAndFinish(seq)
+                return@Thread
+            }
             for (d in SessionArgs.dirsToCreate(commands)) {
-                val f = java.io.File(d)
-                if (!f.isDirectory && !f.mkdirs()) { ctl.refused("cannot create $d"); finish(); return@Thread }
+                val f = File(d)
+                if (!f.isDirectory && !f.mkdirs()) {
+                    ctl.refused("cannot create $d")
+                    clearStartingAndFinish(seq)
+                    return@Thread
+                }
             }
             val fd = app.broker.holdForEngine()
-            if (fd == null) { ctl.refused("the USB device is not open"); finish(); return@Thread }
+            if (fd == null) {
+                ctl.refused("the USB device is not open")
+                clearStartingAndFinish(seq)
+                return@Thread
+            }
             acquireWake()
             ctl.started(commands)
+            lastNotifUpdateMs = 0L
             val s = try {
-                launcher.create(
+                launcher.createSession(
                     ctx = this,
                     usbFd = fd,
                     commands = commands,
                     onLog = ctl::log,
-                    onEvent = ctl::event,
+                    onEvent = { ev ->
+                        ctl.event(ev)
+                        maybeUpdateProgressNotification(ev, ctl.state.value.view)
+                    },
                     onExit = { rc ->
-                        // Release first, each guarded, so a throw in the UI
-                        // callbacks can never skip them.
+                        // Release first, each guarded, so a throw in UI callbacks never skips them.
                         try {
                             runCatching { app.broker.releaseFromEngine() }
                             runCatching { releaseWake() }
+                            runCatching { NotificationManagerCompat.from(this).cancel(REACQ_NOTIFICATION_ID) }
                         } finally {
-                            // #36 S2: finish() here is not coordinated with a
-                            // START that races in after the child exits. That
-                            // is fine while P1 is single-session (startSession
-                            // refuses a second session and the UI disables
-                            // Start while one runs); revisit before any
-                            // multi-session or reacquire (P2-R) work.
-                            ctl.session = null
+                            synchronized(sessionLock) {
+                                ctl.session = null
+                                starting = false
+                            }
                             ctl.exited(rc)
-                            finish()
+                            finish(seq)
                         }
                     },
+                    onReacquire = { vid ->
+                        app.broker.reacquireForEngine(vid, UsbBroker.REACQ_DEFAULT_TIMEOUT_MS) {
+                            postUsbPermissionPrompt()
+                        }
+                    },
+                    frpPart = frpPart,
                 )
             } catch (e: Exception) {
-                app.broker.releaseFromEngine(); releaseWake()
-                ctl.refused("${e.javaClass.simpleName}: ${e.message}"); finish(); return@Thread
+                app.broker.releaseFromEngine()
+                releaseWake()
+                ctl.refused("${e.javaClass.simpleName}: ${e.message}")
+                clearStartingAndFinish(seq)
+                return@Thread
             }
-            ctl.session = s
+            synchronized(sessionLock) {
+                ctl.session = s
+                starting = false
+            }
             try {
                 s.start()
             } catch (e: Exception) {
-                ctl.session = null
-                app.broker.releaseFromEngine(); releaseWake()
-                ctl.refused("${e.javaClass.simpleName}: ${e.message}"); finish()
+                synchronized(sessionLock) {
+                    ctl.session = null
+                    starting = false
+                }
+                app.broker.releaseFromEngine()
+                releaseWake()
+                ctl.refused("${e.javaClass.simpleName}: ${e.message}")
+                finish(seq)
             }
         }.apply { name = "engine-start"; isDaemon = true; start() }
     }
 
+    private fun clearStartingAndFinish(seq: Long) {
+        synchronized(sessionLock) { starting = false }
+        finish(seq)
+    }
+
     private fun goForeground() {
         if (ApiGates.needsChannel(Build.VERSION.SDK_INT)) createChannel()
-        val open = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_IMMUTABLE, // minSdk 24 > 23; the content intent needs no extras
-        )
-        val n: Notification = NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("spdhost session")
-            .setContentText("Talking to the phone over USB")
-            .setOngoing(true)
-            .setContentIntent(open)
-            .build()
+        val n = buildSessionNotification("Talking to the phone over USB", null)
         val type = if (ApiGates.typeHonoured(Build.VERSION.SDK_INT)) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
         ServiceCompat.startForeground(this, NOTIFICATION_ID, n, type)
+    }
+
+    private fun buildSessionNotification(text: String, fraction: Float?): Notification {
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        val stopIntent = Intent(ACTION_STOP, null, this, EngineService::class.java)
+        val stopPending = PendingIntent.getService(
+            this, REQ_STOP, stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val b = NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle("spdhost session")
+            .setContentText(text)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(open)
+            .addAction(0, "Stop", stopPending)
+        if (fraction != null) {
+            b.setProgress(1000, (fraction * 1000f).toInt().coerceIn(0, 1000), false)
+        }
+        return b.build()
+    }
+
+    private fun maybeUpdateProgressNotification(ev: EngineEvent, view: SessionView) {
+        if (ev.ev != "progress" && ev.ev != "stage" && ev.ev != "dump-file") return
+        val now = System.currentTimeMillis()
+        if (ev.ev == "progress" && now - lastNotifUpdateMs < 350L) return
+        lastNotifUpdateMs = now
+        val n = buildSessionNotification(view.notificationText(), view.progressState?.fraction)
+        notifySafely(NOTIFICATION_ID, n)
+    }
+
+    private fun postUsbPermissionPrompt() {
+        if (ApiGates.needsChannel(Build.VERSION.SDK_INT)) createAlertChannel()
+        val open = PendingIntent.getActivity(
+            this, REQ_REACQ, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val n = NotificationCompat.Builder(this, CHANNEL_ALERT)
+            .setSmallIcon(android.R.drawable.stat_sys_warning)
+            .setContentTitle("USB permission needed")
+            .setContentText("Tap Allow on USB permission dialog to continue")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(open)
+            .build()
+        notifySafely(REACQ_NOTIFICATION_ID, n)
+    }
+
+    private fun startExportFgs(text: String) {
+        synchronized(sessionLock) { exportActive = true }
+        acquireExportWake()
+        if (ApiGates.needsChannel(Build.VERSION.SDK_INT)) createChannel()
+        val open = PendingIntent.getActivity(
+            this, REQ_EXPORT, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val n = NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_upload)
+            .setContentTitle("spdhost export")
+            .setContentText(text)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(open)
+            .build()
+        val type = EngineLaunchPolicy.refusalForegroundType(Build.VERSION.SDK_INT) ?: 0
+        val alreadyRunningSession = synchronized(sessionLock) { starting || app.engine.session != null }
+        if (alreadyRunningSession) {
+            exportNotifId = EXPORT_NOTIFICATION_ID
+            notifySafely(EXPORT_NOTIFICATION_ID, n)
+        } else {
+            exportNotifId = NOTIFICATION_ID
+            runCatching { ServiceCompat.startForeground(this, NOTIFICATION_ID, n, type) }
+        }
+    }
+
+    private fun finishExportFgs() {
+        synchronized(sessionLock) { exportActive = false }
+        exportNotifId = NOTIFICATION_ID
+        releaseExportWake()
+        runCatching { NotificationManagerCompat.from(this).cancel(EXPORT_NOTIFICATION_ID) }
+        stopIfIdle()
+    }
+
+    /** Android 14+ shortService 3-minute timeout callback: cleanly end export FGS without ANR/crash. */
+    override fun onTimeout(startId: Int) {
+        finishExportFgs()
     }
 
     /**
@@ -167,45 +324,112 @@ class EngineService : Service() {
         )
     }
 
+    private fun createAlertChannel() {
+        NotificationManagerCompat.from(this).createNotificationChannel(
+            NotificationChannelCompat.Builder(CHANNEL_ALERT, NotificationManagerCompat.IMPORTANCE_HIGH)
+                .setName("USB permission prompts").build()
+        )
+    }
+
+    private fun notifySafely(id: Int, n: Notification) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        ) {
+            runCatching { NotificationManagerCompat.from(this).notify(id, n) }
+        }
+    }
+
     private fun acquireWake() {
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "spdhost:session").apply {
-            setReferenceCounted(false)
-            acquire(WAKE_MAX_MS) // safety cap; released on exit
+        synchronized(wakeLockSync) {
+            if (wake?.isHeld == true) return
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "spdhost:session").apply {
+                setReferenceCounted(false)
+                acquire(WAKE_MAX_MS) // safety cap; released on exit
+            }
         }
     }
 
     private fun releaseWake() {
-        wake?.let { if (it.isHeld) it.release() }
-        wake = null
+        synchronized(wakeLockSync) {
+            wake?.let { if (it.isHeld) it.release() }
+            wake = null
+        }
+    }
+
+    private fun acquireExportWake() {
+        synchronized(wakeLockSync) {
+            if (exportWake?.isHeld == true) return
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            exportWake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "spdhost:export").apply {
+                setReferenceCounted(false)
+                acquire(WAKE_MAX_MS)
+            }
+        }
+    }
+
+    private fun releaseExportWake() {
+        synchronized(wakeLockSync) {
+            exportWake?.let { if (it.isHeld) it.release() }
+            exportWake = null
+        }
     }
 
     private fun finish() {
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        val canStop = synchronized(sessionLock) { !starting && app.engine.session == null && !exportActive }
+        if (canStop) {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
     }
+
+    private fun finish(seq: Long) {
+        val canStop = synchronized(sessionLock) {
+            seq == activeSeq && !starting && app.engine.session == null && !exportActive
+        }
+        if (canStop) {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+    }
+
+    private fun stopIfIdle() = finish()
 
     override fun onDestroy() {
         // Process stays; if the service is torn down mid-session, stop the child.
         app.engine.session?.stop()
+        releaseWake()
+        releaseExportWake()
         super.onDestroy()
     }
 
     companion object {
         const val ACTION_START = "io.github.seuj09.spdhost.engine.START"
         const val ACTION_STOP = "io.github.seuj09.spdhost.engine.STOP"
+        const val ACTION_EXPORT = "io.github.seuj09.spdhost.engine.EXPORT"
+        const val ACTION_EXPORT_DONE = "io.github.seuj09.spdhost.engine.EXPORT_DONE"
         const val EXTRA_COMMANDS = "commands"
+        const val EXTRA_FRP_PART = "frp_part"
+        const val EXTRA_EXPORT_TEXT = "export_text"
         private const val CHANNEL = "engine"
+        private const val CHANNEL_ALERT = "usb_alert"
         private const val NOTIFICATION_ID = 1
+        private const val REACQ_NOTIFICATION_ID = 2
+        private const val EXPORT_NOTIFICATION_ID = 3
+        private const val REQ_STOP = 10
+        private const val REQ_REACQ = 11
+        private const val REQ_EXPORT = 12
         private const val WAKE_MAX_MS = 3L * 60 * 60 * 1000
+        @Volatile private var exportNotifId = NOTIFICATION_ID
 
         /** Gate + child factory; E8 tests swap in a fake child (EngineLauncher). */
         @androidx.annotation.VisibleForTesting
         @Volatile var launcher: EngineLauncher = EngineLauncher.Default
 
-        fun start(ctx: Context, commands: List<String>) {
+        fun start(ctx: Context, commands: List<String>, frpPart: String? = null) {
             val i = Intent(ctx, EngineService::class.java).setAction(ACTION_START)
                 .putStringArrayListExtra(EXTRA_COMMANDS, ArrayList(commands))
+            if (frpPart != null) i.putExtra(EXTRA_FRP_PART, frpPart)
             launch(ctx, i)
         }
 
@@ -216,6 +440,38 @@ class EngineService : Service() {
         fun stop(ctx: Context) {
             val ctl = (ctx.applicationContext as SpdhostApp).engine
             ctl.session?.let { ctl.stopping(); it.stop() }
+        }
+
+        /** Keeps SAF exports alive through screen sleep via shortService + wake lock. */
+        fun startExportForeground(ctx: Context, label: String) {
+            val i = Intent(ctx, EngineService::class.java).setAction(ACTION_EXPORT)
+                .putExtra(EXTRA_EXPORT_TEXT, label)
+            runCatching { launch(ctx, i) }
+        }
+
+        fun updateExportNotification(ctx: Context, label: String, fraction: Float) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) return
+            val open = PendingIntent.getActivity(
+                ctx, REQ_EXPORT, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val n = NotificationCompat.Builder(ctx, CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_sys_upload)
+                .setContentTitle("spdhost export")
+                .setContentText(label)
+                .setProgress(1000, (fraction * 1000f).toInt().coerceIn(0, 1000), false)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setContentIntent(open)
+                .build()
+            runCatching { NotificationManagerCompat.from(ctx).notify(exportNotifId, n) }
+        }
+
+        fun stopExportForeground(ctx: Context) {
+            val i = Intent(ctx, EngineService::class.java).setAction(ACTION_EXPORT_DONE)
+            runCatching { ctx.startService(i) }
         }
 
         private fun launch(ctx: Context, i: Intent) {

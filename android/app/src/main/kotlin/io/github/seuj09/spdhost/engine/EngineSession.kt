@@ -2,15 +2,15 @@ package io.github.seuj09.spdhost.engine
 
 import android.system.Os
 import android.system.OsConstants
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.RandomAccessFile
 
 /**
- * One run of the core with the USB fd (plan P1-3): ProcessBuilder exec of
- * nativeLibraryDir/libspdhost.so (never filesDir), sanitized env, the fd over
- * [FdSocketServer], events tailed from an app-private file. [stop] sends
- * SIGINT (the core stops at its next checkpoint, like Ctrl-C in Termux); only
- * if it is still running [KILL_AFTER_MS] later is the process destroyed.
+ * One run of the core with the USB fd (plan P1-3 + P2): ProcessBuilder exec of
+ * nativeLibraryDir/libspdhost.so (never filesDir), sanitized env (+ validated
+ * plan state dir), the fd over [FdSocketServer] (including post-FDL REACQ),
+ * events tailed via UTF-8-safe byte buffering from an app-private file.
  *
  * Callbacks run on worker threads.
  */
@@ -23,6 +23,9 @@ class EngineSession(
     private val onLog: (String) -> Unit,
     private val onEvent: (EngineEvent) -> Unit,
     private val onExit: (Int?) -> Unit,
+    private val stateDir: File? = null,
+    private val frpPart: String? = null,
+    private val onReacquire: ((Int) -> Int)? = null,
 ) : EngineChild {
     @Volatile private var process: Process? = null
     @Volatile private var pid: Int? = null
@@ -37,10 +40,11 @@ class EngineSession(
         val events = File(runDir, "e$n.jsonl")
         events.delete()
         val argv = EngineArgv.session(core.path, sock.path, events.path, commands)
-        val server = FdSocketServer(sock, myUid, { pid }, onLog)
+        val server = FdSocketServer(sock, myUid, { pid }, onLog, onReacquire)
         val p = try {
             val pb = ProcessBuilder(argv).directory(runDir)
             CoreEnv.sanitize(pb.environment())
+            stateDir?.let { CoreEnv.applyPlanEnv(pb.environment(), it, frpPart) }
             pb.start()
         } catch (e: Exception) {
             server.close()
@@ -95,28 +99,42 @@ class EngineSession(
         }
     }
 
+    /**
+     * UTF-8-safe byte-buffered newline tailer: raw bytes are accumulated in
+     * [ByteArrayOutputStream] and only decoded as UTF-8 once a complete `\n`
+     * byte arrives, preventing split multi-byte UTF-8 sequences across reads.
+     */
     private fun tailEvents(f: File) {
         var pos = 0L
-        val buf = StringBuilder()
+        val lineBuf = ByteArrayOutputStream(512)
+        val chunk = ByteArray(8192)
         var lastRound = false
         while (true) {
             if (finished) lastRound = true
             if (f.isFile) runCatching {
                 RandomAccessFile(f, "r").use { raf ->
-                    if (raf.length() > pos) {
+                    val len = raf.length()
+                    if (len > pos) {
                         raf.seek(pos)
-                        val bytes = ByteArray((raf.length() - pos).toInt())
-                        raf.readFully(bytes)
-                        pos += bytes.size
-                        buf.append(String(bytes, Charsets.UTF_8))
-                        while (true) {
-                            val nl = buf.indexOf("\n")
-                            if (nl < 0) break
-                            val line = buf.substring(0, nl)
-                            buf.delete(0, nl + 1)
-                            EngineEvent.parse(line)?.let { ev ->
-                                if (ev.ev == "start" && pid == null) pid = ev["pid"]?.toIntOrNull()
-                                onEvent(ev)
+                        var left = len - pos
+                        while (left > 0L) {
+                            val want = minOf(chunk.size.toLong(), left).toInt()
+                            val r = raf.read(chunk, 0, want)
+                            if (r <= 0) break
+                            pos += r
+                            left -= r
+                            for (idx in 0 until r) {
+                                val b = chunk[idx]
+                                if (b == '\n'.code.toByte()) {
+                                    val line = String(lineBuf.toByteArray(), Charsets.UTF_8)
+                                    lineBuf.reset()
+                                    EngineEvent.parse(line)?.let { ev ->
+                                        if (ev.ev == "start" && pid == null) pid = ev["pid"]?.toIntOrNull()
+                                        onEvent(ev)
+                                    }
+                                } else if (lineBuf.size() < MAX_EVENT_LINE_BYTES) {
+                                    lineBuf.write(b.toInt() and 0xff)
+                                }
                             }
                         }
                     }
@@ -129,6 +147,18 @@ class EngineSession(
 
     companion object {
         const val KILL_AFTER_MS = 15_000L
+        private const val MAX_EVENT_LINE_BYTES = 64 * 1024
+        private val ORPHAN_RUN_FILE = Regex("""^(s[0-9a-fA-F]+|e[0-9a-fA-F]+\.jsonl)$""")
+
+        /** Deletes orphaned `s*` sockets and `e*.jsonl` files left by killed sessions. */
+        fun pruneOrphanedRunFiles(runDir: File): Int {
+            if (!runDir.isDirectory) return 0
+            var removed = 0
+            runDir.listFiles()?.forEach { f ->
+                if (ORPHAN_RUN_FILE.matches(f.name) && f.delete()) removed++
+            }
+            return removed
+        }
 
         /** Process.pid() is Java 9+; Android's Process prints "Process[pid=N, ...]". */
         fun pidOf(p: Process): Int? = Regex("pid=(\\d+)").find(p.toString())?.groupValues?.get(1)?.toIntOrNull()

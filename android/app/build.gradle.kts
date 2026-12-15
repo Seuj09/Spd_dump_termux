@@ -14,6 +14,11 @@ val gitSha: String = runCatching {
     }.standardOutput.asText.get().trim()
 }.getOrDefault("").let { if (Regex("[0-9a-f]{40}").matches(it)) it else "unknown" }
 
+val spdhostVersionName: String =
+    (findProperty("spdhostVersionName") as? String)?.takeIf { it.isNotBlank() } ?: "0.2.0"
+val spdhostVersionCode: Int =
+    (findProperty("spdhostVersionCode") as? String)?.toIntOrNull() ?: 2
+
 android {
     namespace = "io.github.seuj09.spdhost"
     compileSdk = 35
@@ -23,8 +28,8 @@ android {
         applicationId = "io.github.seuj09.spdhost"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-p1"
+        versionCode = spdhostVersionCode
+        versionName = spdhostVersionName
         buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
         ndk {
             // The two ABIs `make cross` builds (plan §3, §7). No x86: the
@@ -33,15 +38,32 @@ android {
         }
     }
 
+    val keystoreFile = System.getenv("ANDROID_KEYSTORE_PATH")
+        ?.takeIf { it.isNotBlank() }
+        ?.let { file(it) }
+        ?.takeIf { it.isFile }
+
+    if (keystoreFile != null) {
+        signingConfigs {
+            create("release") {
+                storeFile = keystoreFile
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: ""
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: ""
+            }
+        }
+    }
+
     buildTypes {
         debug {
-            // Debug signing only (the default debug keystore). No release
-            // signing config lives in this repo.
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
         }
         release {
             isMinifyEnabled = false
+            if (keystoreFile != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

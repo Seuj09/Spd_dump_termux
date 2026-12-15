@@ -45,6 +45,17 @@ object Exporter {
     fun copyVerified(
         name: String, input: InputStream, output: OutputStream, want: String?, wantBytes: Long,
         cancelled: () -> Boolean = { false },
+    ): Result = copyVerifiedWithProgress(name, input, output, want, wantBytes, cancelled) {}
+
+    /** Same as [copyVerified], reporting cumulative bytes written after each chunk. */
+    fun copyVerifiedWithProgress(
+        name: String,
+        input: InputStream,
+        output: OutputStream,
+        want: String?,
+        wantBytes: Long,
+        cancelled: () -> Boolean,
+        onBytesCopied: (Long) -> Unit,
     ): Result {
         if (want == null) return Result.NoSum(name)
         val md = MessageDigest.getInstance("SHA-256")
@@ -57,6 +68,7 @@ object Exporter {
             md.update(buf, 0, r)
             output.write(buf, 0, r)
             n += r
+            onBytesCopied(n)
         }
         output.flush()
         val got = hex(md.digest())

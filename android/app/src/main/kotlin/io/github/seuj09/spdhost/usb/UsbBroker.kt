@@ -12,31 +12,35 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.ContextCompat
-import io.github.seuj09.spdhost.ApiGates
 import androidx.core.content.IntentCompat
+import io.github.seuj09.spdhost.ApiGates
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
- * Owns the app's view of USB (plan P1-2). Lives as long as the process (held
- * by [io.github.seuj09.spdhost.SpdhostApp]), so rotation or Activity
- * recreation never drops an open connection.
+ * Owns the app's view of USB (plan P1-2 + P2-R post-FDL REACQ). Lives as long
+ * as the process (held by [io.github.seuj09.spdhost.SpdhostApp]), so rotation
+ * or Activity recreation never drops an open connection.
  *
  *  - Finds the phone from the attach intent and by enumerating
  *    UsbManager.deviceList (at start, on attach/detach, on resume).
  *  - Asks for permission with an explicit-package PendingIntent;
- *    FLAG_MUTABLE only on API 31+ (UsbManager fills in the extras; below 31
- *    mutable is the default and the constant does not exist).
- *  - Receivers go through ContextCompat.registerReceiver(…,
+ *    FLAG_MUTABLE only on API 31+ (UsbManager fills in the extras).
+ *  - Receivers go through ContextCompat.registerReceiver(...,
  *    RECEIVER_NOT_EXPORTED); system USB broadcasts still reach them.
  *  - Opens the device with openDevice() to get the usbfs fd and keeps the
  *    UsbDeviceConnection open until the device leaves or the user closes it
  *    (and, while a core session runs, until the child exits: see
- *    [holdForEngine]). It never calls claimInterface():
- *    the core claims the interface itself through libusb.
- *
- * All state changes run on the main thread through [UsbStateMachine].
+ *    [holdForEngine]). It never claims USB interfaces from Java: the core
+ *    claims the interface itself through libusb.
+ *  - Supports post-FDL [reacquireForEngine] for `--usb-fd-sock` `REACQ`.
  */
 class UsbBroker(context: Context) {
     private val app = context.applicationContext
@@ -51,6 +55,9 @@ class UsbBroker(context: Context) {
     val log: StateFlow<List<String>> = _log.asStateFlow()
 
     private var connection: UsbDeviceConnection? = null
+    private var activeDeviceId: Int? = null
+    private val ignoredDetachIds = HashSet<Int>()
+
     /** E8 tests only (Robolectric has no USB host): an "open" fd with no connection. */
     private var testFd: Int? = null
     private var started = false
@@ -64,23 +71,55 @@ class UsbBroker(context: Context) {
         private set
     private var closePending = false
 
+    /** Synchronization for post-FDL [reacquireForEngine]. */
+    private val reacquireLock = ReentrantLock()
+    private val reacquireCond = reacquireLock.newCondition()
+    @Volatile private var reacquiring = false
+    @Volatile private var reacquirePermDeviceId: Int? = null
+    @Volatile private var reacquirePermGranted: Boolean? = null
+
+    private fun signalReacquire() = reacquireLock.withLock { reacquireCond.signalAll() }
+
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val dev = IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
             when (intent.action) {
                 ACTION_USB_PERMISSION -> {
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                    if (reacquiring) {
+                        if (dev != null) {
+                            reacquirePermDeviceId = dev.deviceId
+                            reacquirePermGranted = granted
+                            note("reacquire permission ${if (granted) "granted" else "denied"} for ${describe(dev)}")
+                        }
+                        signalReacquire()
+                        return
+                    }
                     val name = dev?.deviceName ?: state.value.device?.name ?: return
                     note("permission ${if (granted) "granted" else "denied"} for $name")
                     dispatch(UsbEvent.PermissionResult(name, granted))
                 }
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                    if (dev != null && ignoredDetachIds.remove(dev.deviceId)) {
+                        note("ignored late detach for stale deviceId ${dev.deviceId}")
+                        signalReacquire()
+                        return
+                    }
+                    if (reacquiring) {
+                        note("reacquire saw detach ${dev?.let { describe(it) } ?: "unknown"}")
+                        signalReacquire()
+                        return
+                    }
                     val name = dev?.deviceName ?: return dispatch(UsbEvent.Scanned(scan(), permitted()))
                     note("detached $name")
                     dispatch(UsbEvent.Detached(name))
                 }
                 UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
                     note("attached ${dev?.let { describe(it) } ?: "a device"}")
+                    if (reacquiring) {
+                        signalReacquire()
+                        return
+                    }
                     rescan()
                 }
             }
@@ -105,6 +144,10 @@ class UsbBroker(context: Context) {
         if (intent?.action != UsbManager.ACTION_USB_DEVICE_ATTACHED) return
         val dev = IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
         note("launched by attach intent: ${dev?.let { describe(it) } ?: "no device extra"}")
+        if (reacquiring) {
+            signalReacquire()
+            return
+        }
         rescan()
     }
 
@@ -157,6 +200,101 @@ class UsbBroker(context: Context) {
         }
     }
 
+    /**
+     * Post-FDL USB REACQ for `--usb-fd-sock` (called from `core-sock` thread,
+     * never on main). Closes the stale connection, guards against late detach
+     * broadcasts for the old deviceId, waits up to [timeoutMs] for a single
+     * device with vendorId == [vid] (refusing >1, preferring 0x4d00), auto-asks
+     * permission (+ invokes [onNeedPermission]) if needed, opens without
+     * claiming any interface, pins the new connection, and returns its fd or -1.
+     */
+    fun reacquireForEngine(
+        vid: Int,
+        timeoutMs: Long = REACQ_DEFAULT_TIMEOUT_MS,
+        onNeedPermission: () -> Unit = {},
+    ): Int {
+        val oldDeviceId: Int? = onMain {
+            val prevId = activeDeviceId
+            if (prevId != null) ignoredDetachIds += prevId
+            closePending = false
+            testFd = null
+            activeDeviceId = null
+            connection?.let { c ->
+                connection = null
+                runCatching { c.close() }
+            }
+            reacquiring = true
+            reacquirePermDeviceId = null
+            reacquirePermGranted = null
+            note("reacquire: closed old connection (id=${prevId ?: "?"}), waiting for vid=%04x".format(Locale.US, vid))
+            prevId
+        }
+        val deadline = System.currentTimeMillis() + timeoutMs.coerceAtLeast(500L)
+        var requestedDeviceId: Int? = null
+        var succeeded = false
+        try {
+            while (true) {
+                val now = System.currentTimeMillis()
+                val remaining = deadline - now
+                if (remaining <= 0L) {
+                    note("reacquire: timed out after ${timeoutMs} ms")
+                    return -1
+                }
+                val matching = usb.deviceList.values
+                    .filter { it.vendorId == vid && (oldDeviceId == null || it.deviceId != oldDeviceId) }
+                    .sortedBy { it.deviceName }
+                if (matching.size > 1) {
+                    note("reacquire refused: ${matching.size} devices with vid=%04x".format(Locale.US, vid))
+                    return -1
+                }
+                if (matching.size == 1) {
+                    val dev = matching[0]
+                    val hasPerm = runCatching { usb.hasPermission(dev) }.getOrDefault(false)
+                    if (!hasPerm) {
+                        if (reacquirePermDeviceId == dev.deviceId && reacquirePermGranted == false) {
+                            note("reacquire refused: user denied USB permission for ${describe(dev)}")
+                            return -1
+                        }
+                        if (requestedDeviceId != dev.deviceId) {
+                            requestedDeviceId = dev.deviceId
+                            note("reacquire: requesting USB permission for ${describe(dev)}")
+                            runCatching { onNeedPermission() }
+                            onMain { usb.requestPermission(dev, permissionIntent()) }
+                        }
+                    } else {
+                        val openedFd = onMain {
+                            val conn = runCatching { usb.openDevice(dev) }.getOrNull() ?: return@onMain -1
+                            connection = conn
+                            activeDeviceId = dev.deviceId
+                            val fd = conn.fileDescriptor
+                            val info = toInfo(dev).let { it.copy(serial = conn.serial ?: it.serial) }
+                            _state.value = UsbState.Opened(info, fd)
+                            note("reacquire: opened ${info.vidPid} (id=${dev.deviceId}): fd $fd")
+                            fd
+                        }
+                        if (openedFd >= 0) {
+                            succeeded = true
+                            return openedFd
+                        }
+                        note("reacquire: openDevice returned null for ${describe(dev)}")
+                        return -1
+                    }
+                }
+                reacquireLock.withLock {
+                    val waitMs = (deadline - System.currentTimeMillis()).coerceIn(1L, 200L)
+                    try {
+                        reacquireCond.await(waitMs, TimeUnit.MILLISECONDS)
+                    } catch (_: InterruptedException) {
+                        return -1
+                    }
+                }
+            }
+        } finally {
+            reacquiring = false
+            if (!succeeded) main.post { rescan() }
+        }
+    }
+
     /** E8 tests: stand in for openNow with no UsbDeviceConnection behind [fd]. */
     @androidx.annotation.VisibleForTesting
     fun openForTest(info: DeviceInfo, fd: Int) = onMain {
@@ -204,6 +342,7 @@ class UsbBroker(context: Context) {
             return
         }
         connection = conn
+        activeDeviceId = dev.deviceId
         val fd = conn.fileDescriptor
         // Serial is readable now (permission held); prefer the connection's.
         val withSerial = toInfo(dev).let { it.copy(serial = conn.serial ?: it.serial) }
@@ -218,6 +357,7 @@ class UsbBroker(context: Context) {
             return
         }
         testFd = null
+        activeDeviceId = null
         val c = connection ?: return
         connection = null
         c.close()
@@ -233,14 +373,15 @@ class UsbBroker(context: Context) {
             .map { it.deviceName }.toSet()
 
     private fun note(msg: String) {
-        val stamp = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+        val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
         _log.value = (_log.value + "$stamp $msg").takeLast(40)
     }
 
     companion object {
         const val ACTION_USB_PERMISSION = "io.github.seuj09.spdhost.USB_PERMISSION"
+        const val REACQ_DEFAULT_TIMEOUT_MS = 14_000L
 
-        fun describe(d: UsbDevice) = "%04x:%04x %s".format(d.vendorId, d.productId, d.deviceName)
+        fun describe(d: UsbDevice) = "%04x:%04x %s".format(Locale.US, d.vendorId, d.productId, d.deviceName)
 
         fun toInfo(d: UsbDevice): DeviceInfo {
             // API 29+: getSerialNumber() throws without the permission.

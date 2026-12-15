@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
+import io.github.seuj09.spdhost.engine.EngineService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -13,14 +14,18 @@ import java.io.OutputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-data class ExportState(val running: Boolean = false, val cancelling: Boolean = false, val lines: List<String> = emptyList())
+data class ExportState(
+    val running: Boolean = false,
+    val cancelling: Boolean = false,
+    val progress: ExportProgress? = null,
+    val lines: List<String> = emptyList(),
+)
 
 /**
- * P1-6: export a dump folder through the Storage Access Framework (rules in
- * [ExportJob]). The user picks a tree (ACTION_OPEN_DOCUMENT_TREE); we create
- * <tree>/<folder name>/ and one document per table-filtered image. The grant
- * is one-shot: it is not persisted, and every export asks for the folder
- * again. No MediaStore, no storage permission, nothing goes to the device.
+ * P1-6 + P2: export a dump folder through the Storage Access Framework (rules in
+ * [ExportJob]). Runs with live [ExportProgress] updates and a foreground
+ * notification + partial wake lock via [EngineService.ACTION_EXPORT] so
+ * multi-GiB exports survive screen sleep. No MediaStore, no storage permission.
  */
 class ExportRepo(private val ctx: Context) {
     private val _state = MutableStateFlow(ExportState())
@@ -36,11 +41,26 @@ class ExportRepo(private val ctx: Context) {
         if (_state.value.running) return
         cancel.set(false)
         _state.value = ExportState(running = true)
+        EngineService.startExportForeground(ctx, "Exporting ${dir.name}…")
         worker.execute {
-            try { ExportJob(SafSink(ctx.contentResolver, tree), ::log) { cancel.get() }.run(dir, images) }
-            catch (e: SecurityException) { log(LOST_GRANT + " (${e.message})") }
-            catch (t: Throwable) { log("export failed: ${t.message}") }
-            finally { _state.update { it.copy(running = false, cancelling = false) } }
+            var lastNotifMs = 0L
+            try {
+                ExportJob(SafSink(ctx.contentResolver, tree), ::log) { cancel.get() }.run(dir, images) { p ->
+                    _state.update { it.copy(progress = p) }
+                    val now = System.currentTimeMillis()
+                    if (now - lastNotifMs >= 500L) {
+                        lastNotifMs = now
+                        EngineService.updateExportNotification(ctx, p.summary(), p.fraction)
+                    }
+                }
+            } catch (e: SecurityException) {
+                log(LOST_GRANT + " (${e.message})")
+            } catch (t: Throwable) {
+                log("export failed: ${t.message}")
+            } finally {
+                EngineService.stopExportForeground(ctx)
+                _state.update { it.copy(running = false, cancelling = false, progress = null) }
+            }
         }
     }
 

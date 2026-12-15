@@ -1,0 +1,148 @@
+package io.github.seuj09.spdhost.engine
+
+import io.github.seuj09.spdhost.dump.PartRow
+import io.github.seuj09.spdhost.dump.PartsTable
+import io.github.seuj09.spdhost.loader.LoaderPack
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+class WriteArgvTest {
+    @get:Rule val tmp = TemporaryFolder()
+
+    private val root = "/data/user/0/x/files/loaders"
+    private val dir = "/storage/emulated/0/Android/data/x/files/dumps/20261215-100000"
+    private val sha = "a1b2c3d4".repeat(8)
+    private val ix = LoaderPack.parseIndex(File("../../no-root/fdl/index").readText())
+    private val pair = ix.pairs.first { it.id == "ums9230/infinix" }
+    private val l = SessionArgs.loaders(root, ix, pair)
+
+    private val abTable = PartsTable(
+        shift = 10,
+        verified = true,
+        rows = listOf(
+            PartRow(1, "boot_a", 65536, 64L shl 20),
+            PartRow(2, "boot_b", 65536, 64L shl 20),
+            PartRow(3, "vbmeta_a", 64, 64L shl 10),
+            PartRow(4, "vbmeta_b", 64, 64L shl 10),
+            PartRow(5, "misc", 1024, 1L shl 20),
+            PartRow(6, "frp", 512, 512L shl 10),
+            PartRow(7, "persist", 2048, 2L shl 20),
+        ),
+    )
+
+    @Test fun allSevenPlannedWriteVerbsPassPlanAndConfirmPlan() {
+        val templates = listOf(
+            SessionArgs.writePart(l, dir, "boot_a", "/data/x/write-stage/boot_a.img", SessionArgs.Ending.RESET, abTable),
+            SessionArgs.writeParts(l, dir, dir, SessionArgs.WriteSlotMode.AUTO, SessionArgs.Ending.RESET),
+            SessionArgs.writeParts(l, dir, dir, SessionArgs.WriteSlotMode.FORCE_A, SessionArgs.Ending.POWER_OFF),
+            SessionArgs.writeParts(l, dir, dir, SessionArgs.WriteSlotMode.FORCE_B, SessionArgs.Ending.RESET),
+            SessionArgs.miscReboot(l, dir, SessionArgs.RebootTarget.RECOVERY),
+            SessionArgs.miscReboot(l, dir, SessionArgs.RebootTarget.FASTBOOT),
+            SessionArgs.setActive(l, dir, SessionArgs.Slot.A, SessionArgs.Ending.POWER_OFF, bcb = null),
+            SessionArgs.setActive(l, dir, SessionArgs.Slot.B, ending = null, bcb = SessionArgs.RebootTarget.FASTBOOT),
+            SessionArgs.verity(l, dir, "$dir/meta", enable = false, ending = SessionArgs.Ending.RESET),
+            SessionArgs.verity(l, dir, "$dir/meta", enable = true, ending = SessionArgs.Ending.POWER_OFF),
+            SessionArgs.frpReset(l, dir, "$dir/meta/frp-before-1.img", SessionArgs.Ending.RESET),
+            SessionArgs.repartition(l, dir, "/data/x/write-stage/part.xml", SessionArgs.Ending.POWER_OFF),
+        )
+        for (tpl in templates) {
+            val planArgv = EngineArgv.plan("/lib/libspdhost.so", tpl)
+            assertEquals("/lib/libspdhost.so", planArgv[0])
+            assertTrue("plan token present", "plan" in planArgv)
+            assertFalse("no --confirm-plan in plan argv", "--confirm-plan" in planArgv)
+            val execCmds = EngineArgv.withConfirmPlan(tpl, sha)
+            val full = EngineArgv.session("/lib/libspdhost.so", "/data/run/s1", "/data/run/e1.jsonl", execCmds)
+            assertTrue("--confirm-plan present", "--confirm-plan" in full)
+            assertTrue(sha in full)
+            assertFalse("never --yes", "--yes" in full)
+            assertFalse("never --dangerous", "--dangerous" in full)
+        }
+    }
+
+    @Test fun writePartBlocksCriticalPartitionsAndUnsuffixedAbPairs() {
+        for (blocked in listOf("misc", "splloader", "persist", "frp", "userdata", "userdata_1", "MISC", "misc_a", "frp_b")) {
+            assertFalse(blocked, EngineArgv.writePartNameOk(blocked))
+            assertThrows(blocked, EngineArgv.Refused::class.java) {
+                SessionArgs.writePart(l, dir, blocked, "/data/x/a.img", SessionArgs.Ending.RESET, abTable)
+            }
+        }
+        assertTrue(SessionArgs.isUnsuffixedAbPair("boot", abTable))
+        assertFalse(SessionArgs.isUnsuffixedAbPair("boot_a", abTable))
+        assertThrows(EngineArgv.Refused::class.java) {
+            SessionArgs.writePart(l, dir, "boot", "/data/x/boot.img", SessionArgs.Ending.RESET, abTable)
+        }
+    }
+
+    @Test fun plannedWriteModeStillRefusesUnsafeVerbsAndMalformedShapes() {
+        val prefix = listOf("--timeout", "3000", "--part-xml", "$dir/meta", "--confirm-plan", sha) + l
+        val withParts = prefix + listOf("parts", "$dir/meta/partition_list.txt")
+
+        fun bad(cmds: List<String>) = assertThrows(cmds.joinToString(" "), EngineArgv.Refused::class.java) {
+            EngineArgv.validate(cmds)
+        }
+
+        // Missing parts before write
+        bad(prefix + listOf("write-part", "boot_a", "/data/boot.img", "reset"))
+        // Only parts, no write
+        bad(withParts + listOf("reset"))
+        // Forbidden verbs even with --confirm-plan
+        bad(withParts + listOf("erase-part", "boot_a", "reset"))
+        bad(withParts + listOf("danger-erase", "splloader", "reset"))
+        bad(withParts + listOf("w-force", "boot_a", "/data/boot.img", "reset"))
+        bad(withParts + listOf("wof", "boot_a", "0", "/data/boot.img", "reset"))
+        bad(withParts + listOf("wov", "boot_a", "0", "0x1", "reset"))
+        bad(withParts + listOf("reboot-recovery"))
+        // Blanket auth flags
+        bad(listOf("--yes") + withParts + listOf("write-part", "boot_a", "/data/boot.img"))
+        bad(listOf("--dangerous") + withParts + listOf("verity", "0", "$dir/meta"))
+        bad(listOf("--confirm-token", sha) + withParts + listOf("ops", "misc-reboot", "recovery", dir))
+        // Bad confirm-plan sha
+        bad(listOf("--confirm-plan", "ABCD".repeat(16)) + l + listOf("parts", "$dir/meta/p.txt", "write-part", "boot_a", "/data/a.img"))
+        // Trailing command after misc-reboot
+        bad(withParts + listOf("ops", "misc-reboot", "recovery", dir, "reset"))
+        // Conflicting --bcb and --ending power-off
+        bad(withParts + listOf("ops", "set-active", "a", dir, "--bcb", "recovery", "--ending", "power-off"))
+        // Relative / traversal path
+        bad(withParts + listOf("write-part", "boot_a", "/data/../boot.img", "reset"))
+    }
+
+    @Test fun extendedDumpPresetsAndMultiPartitionWork() {
+        assertEquals(listOf("--preset", "imei", "reset"),
+            SessionArgs.dump(l, dir, SessionArgs.Preset.Imei, SessionArgs.Ending.RESET).takeLast(3))
+        assertEquals(listOf("--preset", "preset_modem", "reset"),
+            SessionArgs.dump(l, dir, SessionArgs.Preset.Modem, SessionArgs.Ending.RESET).takeLast(3))
+        assertEquals(listOf("--preset", "preset_resign", "power-off"),
+            SessionArgs.dump(l, dir, SessionArgs.Preset.Resign, SessionArgs.Ending.POWER_OFF).takeLast(3))
+        assertEquals(listOf("--preset", "boot_a", "--preset", "vbmeta_a", "reset"),
+            SessionArgs.dump(l, dir, SessionArgs.Preset.Many(listOf("boot_a", "vbmeta_a")), SessionArgs.Ending.RESET).takeLast(5))
+        assertThrows(EngineArgv.Refused::class.java) {
+            SessionArgs.dump(l, dir, SessionArgs.Preset.Many(listOf("imei", "boot_a")), SessionArgs.Ending.RESET)
+        }
+    }
+
+    @Test fun coreEnvApplyPlanEnvValidatesFrpAndSetsStateDir() {
+        val st = File(tmp.newFolder("state"), "spdhost-state")
+        val env = mutableMapOf("PATH" to "/bin", "SPDHOST_BROM_REACQ" to "1")
+        CoreEnv.sanitizeForPlan(env, st, "frp")
+        assertTrue(st.isDirectory)
+        assertEquals(st.absolutePath, env["SPDHOST_STATE_DIR"])
+        assertEquals("frp", env["SPDHOST_FRP_PART"])
+        assertFalse("SPDHOST_BROM_REACQ" in env)
+
+        CoreEnv.applyPlanEnv(env, st, "persist")
+        assertEquals("persist", env["SPDHOST_FRP_PART"])
+
+        CoreEnv.applyPlanEnv(env, st, null)
+        assertFalse("SPDHOST_FRP_PART" in env)
+
+        assertThrows(IllegalArgumentException::class.java) {
+            CoreEnv.applyPlanEnv(env, st, "boot_a")
+        }
+    }
+}

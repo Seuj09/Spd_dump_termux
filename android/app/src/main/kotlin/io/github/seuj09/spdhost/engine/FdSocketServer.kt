@@ -8,21 +8,22 @@ import java.io.Closeable
 import java.io.File
 import java.io.FileDescriptor
 import java.io.IOException
+import java.util.Locale
 
 /**
  * The app side of `--usb-fd-sock PATH` (README "USB fd socket", plan §7).
  *
  * Bound on a FILESYSTEM path in an app-private dir, never the abstract
- * namespace: `LocalServerSocket(String)` would create an abstract name that
- * `--usb-fd-sock` cannot connect to, and any app can reach an abstract name.
- * So: a LocalSocket bound with Namespace.FILESYSTEM, wrapped in
- * LocalServerSocket(FileDescriptor) (which listens on it). The path is
- * unlinked in [close], after the session.
+ * namespace: a LocalSocket bound with Namespace.FILESYSTEM, wrapped in
+ * LocalServerSocket(FileDescriptor). The path is unlinked in [close].
  *
- * Protocol: core connects, sends "HELLO 1\n"; we answer one byte 'F' with the
- * usbfs fd attached (SCM_RIGHTS via setFileDescriptorsForSend). A later
- * "REACQ ..." line gets 'N' with no fd (P1: REACQ=0). The peer must be our
- * uid; the core checks ours the same way (SO_PEERCRED).
+ * Protocol:
+ *  - Core connects, sends "HELLO 1\n"; we answer 'F' with a dup of the usbfs
+ *    fd attached (SCM_RIGHTS via setFileDescriptorsForSend).
+ *  - On post-FDL re-enumeration, core sends "REACQ vid=XXXX\n"; if
+ *    [onReacquire] returns a valid fd >= 0, we dup it, send 'F' + SCM_RIGHTS,
+ *    and close our dup. Otherwise (null handler, < 0, malformed, exception) we
+ *    answer 'N' with no fd.
  */
 class FdSocketServer(
     val path: File,
@@ -30,6 +31,8 @@ class FdSocketServer(
     /** The child's pid when known; then the peer pid must match it too. */
     private val expectedPid: () -> Int? = { null },
     private val log: (String) -> Unit,
+    /** Optional REACQ callback: given vendorId (e.g. 0x1782), returns new usbfs fd or < 0. */
+    private val onReacquire: ((Int) -> Int)? = null,
 ) : Closeable {
     private val bound = LocalSocket(LocalSocket.SOCKET_STREAM)
     private val server: LocalServerSocket
@@ -44,10 +47,8 @@ class FdSocketServer(
     }
 
     /**
-     * Blocks: accept one connection, hand over a dup of [usbFd], then answer
-     * REACQ with 'N' until the core closes. Returns when the peer is gone or
-     * [close] was called. The caller's UsbDeviceConnection stays open for the
-     * whole call (and longer: until the child exits).
+     * Blocks: accept one connection, hand over a dup of [usbFd], then service
+     * any `REACQ vid=XXXX` requests until the core closes or [close] is called.
      */
     fun serve(usbFd: Int) {
         val s = try { server.accept() } catch (e: IOException) { if (!closed) log("socket accept: ${e.message}"); return }
@@ -63,32 +64,45 @@ class FdSocketServer(
             val input = s.inputStream
             val hello = readLine(input) ?: run { log("socket: core closed before HELLO"); return }
             if (hello != "HELLO 1") { log("socket: unexpected '$hello'; refused"); return }
-            // Send a dup so our own fd (owned by the UsbDeviceConnection) is
-            // never touched by the socket layer.
-            val dup = ParcelFileDescriptor.fromFd(usbFd)
-            try {
-                s.setFileDescriptorsForSend(arrayOf<FileDescriptor>(dup.fileDescriptor))
-                s.outputStream.write('F'.code)
-                s.outputStream.flush()
-            } finally {
-                s.setFileDescriptorsForSend(null)
-                dup.close()
-            }
+            sendDupFd(s, usbFd)
             log("socket: usb fd handed to the core")
             s.soTimeout = 0
             while (!closed) {
                 val line = readLine(input) ?: break
                 if (line.startsWith("REACQ")) {
-                    log("socket: core asked '$line'; answered N (reacquire is off in P1)")
-                    s.outputStream.write('N'.code)
-                    s.outputStream.flush()
-                } else log("socket: ignored '$line'")
+                    dispatchReacq(
+                        line = line,
+                        onReacquire = if (closed) null else onReacquire,
+                        sendFd = { fd -> sendDupFd(s, fd) },
+                        sendNo = {
+                            s.outputStream.write('N'.code)
+                            s.outputStream.flush()
+                        },
+                        log = log,
+                    )
+                } else {
+                    log("socket: ignored '$line'")
+                }
             }
         } catch (e: IOException) {
             if (!closed) log("socket: ${e.message}")
         } finally {
             runCatching { s.close() }
             peer = null
+        }
+    }
+
+    private fun sendDupFd(s: LocalSocket, rawFd: Int) {
+        // Send a dup so our own fd (owned by the UsbDeviceConnection) is
+        // never closed by the socket layer.
+        val dup = ParcelFileDescriptor.fromFd(rawFd)
+        try {
+            s.setFileDescriptorsForSend(arrayOf<FileDescriptor>(dup.fileDescriptor))
+            s.outputStream.write('F'.code)
+            s.outputStream.flush()
+        } finally {
+            s.setFileDescriptorsForSend(null)
+            dup.close()
         }
     }
 
@@ -117,7 +131,54 @@ class FdSocketServer(
     }
 
     companion object {
+        private val REACQ_RE = Regex("""^REACQ\s+vid=([0-9a-fA-F]{1,4})$""")
+
         /** Unknown child pid: uid check only. Known: the peer must be it. */
         fun peerPidOk(expected: Int?, peer: Int?): Boolean = expected == null || expected == peer
+
+        /** Parses `REACQ vid=1782` (case-insensitive hex). Null if malformed. */
+        fun parseReacqVid(line: String): Int? {
+            val m = REACQ_RE.matchEntire(line.trim()) ?: return null
+            return m.groupValues[1].toIntOrNull(16)
+        }
+
+        /** Pure protocol handler for `REACQ vid=XXXX` (unit-tested on JVM). */
+        fun dispatchReacq(
+            line: String,
+            onReacquire: ((Int) -> Int)?,
+            sendFd: (Int) -> Unit,
+            sendNo: () -> Unit,
+            log: (String) -> Unit,
+        ) {
+            val vid = parseReacqVid(line)
+            if (vid == null) {
+                log("socket: malformed REACQ '$line'; answered N")
+                sendNo()
+                return
+            }
+            if (onReacquire == null) {
+                log("socket: REACQ vid=%04x; answered N (no handler)".format(Locale.US, vid))
+                sendNo()
+                return
+            }
+            val newFd = try {
+                onReacquire(vid)
+            } catch (e: Exception) {
+                log("socket: REACQ vid=%04x callback failed (${e.message}); answered N".format(Locale.US, vid))
+                -1
+            }
+            if (newFd < 0) {
+                log("socket: REACQ vid=%04x refused/timed out; answered N".format(Locale.US, vid))
+                sendNo()
+                return
+            }
+            try {
+                sendFd(newFd)
+                log("socket: REACQ vid=%04x handed new fd to core".format(Locale.US, vid))
+            } catch (e: Exception) {
+                log("socket: REACQ send failed (${e.message}); answering N")
+                runCatching { sendNo() }
+            }
+        }
     }
 }

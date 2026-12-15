@@ -31,6 +31,18 @@ interface EngineLauncher {
         onExit: (Int?) -> Unit,
     ): EngineChild
 
+    /** Extended factory supporting post-FDL REACQ and validated P2 FRP partition choice. */
+    fun createSession(
+        ctx: Context,
+        usbFd: Int,
+        commands: List<String>,
+        onLog: (String) -> Unit,
+        onEvent: (EngineEvent) -> Unit,
+        onExit: (Int?) -> Unit,
+        onReacquire: ((Int) -> Int)? = null,
+        frpPart: String? = null,
+    ): EngineChild = create(ctx, usbFd, commands, onLog, onEvent, onExit)
+
     object Default : EngineLauncher {
         override fun gateRefusal(ctx: Context): String? =
             EngineGate.refusal(CoreRunner.probeCaps(ctx).caps, BuildConfig.GIT_SHA)
@@ -38,6 +50,17 @@ interface EngineLauncher {
         override fun create(
             ctx: Context, usbFd: Int, commands: List<String>,
             onLog: (String) -> Unit, onEvent: (EngineEvent) -> Unit, onExit: (Int?) -> Unit,
+        ): EngineChild = createSession(ctx, usbFd, commands, onLog, onEvent, onExit, null, null)
+
+        override fun createSession(
+            ctx: Context,
+            usbFd: Int,
+            commands: List<String>,
+            onLog: (String) -> Unit,
+            onEvent: (EngineEvent) -> Unit,
+            onExit: (Int?) -> Unit,
+            onReacquire: ((Int) -> Int)?,
+            frpPart: String?,
         ): EngineChild = EngineSession(
             core = CoreRunner.corePath(ctx),
             runDir = File(ctx.noBackupFilesDir, "run"),
@@ -47,6 +70,9 @@ interface EngineLauncher {
             onLog = onLog,
             onEvent = onEvent,
             onExit = onExit,
+            stateDir = PlanRunner.stateDir(ctx),
+            frpPart = frpPart,
+            onReacquire = onReacquire,
         )
     }
 }

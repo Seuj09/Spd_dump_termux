@@ -1,10 +1,23 @@
 package io.github.seuj09.spdhost.engine
 
+import java.util.Locale
+
+/** Human-readable byte formatting (B / KiB / MiB / GiB). */
+fun formatBytes(bytes: Long?): String {
+    if (bytes == null || bytes < 0L) return "unknown"
+    return when {
+        bytes < 1024L -> "$bytes B"
+        bytes < 1L shl 20 -> String.format(Locale.US, "%.1f KiB", bytes / 1024.0)
+        bytes < 1L shl 30 -> String.format(Locale.US, "%.1f MiB", bytes / (1024.0 * 1024.0))
+        else -> String.format(Locale.US, "%.2f GiB", bytes / (1024.0 * 1024.0 * 1024.0))
+    }
+}
+
 /**
  * What the Dump screen shows, folded from `--events` (README "Event channel").
  * `op` events branch on the op field: `dump` carries files/failed/why, a misc
- * op (`misc-reboot`/`set-active`, never started by P1) carries target/ending/
- * backup fields, which are shown as-is and never treated as a dump result.
+ * op (`misc-reboot`/`set-active`) carries target/ending/backup fields, which
+ * are shown as-is and never treated as a dump result.
  */
 data class Preflight(
     val files: Int?, val needBytes: Long?, val headroomBytes: Long?, val availBytes: Long?,
@@ -12,8 +25,7 @@ data class Preflight(
 ) {
     /** Free space is an estimate only when the table was not verified (Debugger #30 leftover 2). */
     fun text(): String {
-        fun mib(b: Long?) = if (b == null || b < 0) "unknown" else "${b shr 20} MiB"
-        val base = "need ${mib(needBytes)} + ${mib(headroomBytes)} headroom, free ${mib(availBytes)}"
+        val base = "need ${formatBytes(needBytes)} + ${formatBytes(headroomBytes)} headroom, free ${formatBytes(availBytes)}"
         val est = if (tableVerified) "" else " (ESTIMATE: partition table sizes not verified by the device)"
         return (if (ok) "Preflight OK: " else "Preflight REFUSED: ") + base + est + (slot?.let { ", slot $it" } ?: "")
     }
@@ -21,20 +33,43 @@ data class Preflight(
 
 data class DumpFile(val name: String, val file: String?, val bytes: Long?, val state: String, val sha256: String?)
 
+data class ProgressState(
+    val op: String,
+    val name: String,
+    val done: Long,
+    val total: Long,
+    val fraction: Float?,
+    val speedMbps: Double?,
+    val sampleTimeMs: Long,
+    val sampleBytes: Long,
+) {
+    fun summary(): String {
+        val pct = fraction?.let { " ${(it * 100f).toInt()}%" } ?: ""
+        val spd = speedMbps?.let { String.format(Locale.US, " · %.1f MB/s", it) } ?: ""
+        return "$op $name ${formatBytes(done)} / ${formatBytes(total)}$pct$spd"
+    }
+}
+
 data class SessionView(
     val hello: String? = null,
     val stage: String? = null,
     val progress: String? = null,
+    val progressState: ProgressState? = null,
     val preflight: Preflight? = null,
     val files: List<DumpFile> = emptyList(),
     val dumpResult: String? = null,
     val otherOp: String? = null,
     val rc: Int? = null,
 ) {
-    fun reduce(e: EngineEvent): SessionView = when (e.ev) {
+    fun reduce(e: EngineEvent): SessionView = reduce(e, System.currentTimeMillis())
+
+    fun reduce(e: EngineEvent, nowMs: Long): SessionView = when (e.ev) {
         "hello" -> copy(hello = e.summary())
         "stage" -> copy(stage = e["stage"])
-        "progress" -> copy(progress = progressText(e))
+        "progress" -> {
+            val ps = nextProgress(e, nowMs)
+            copy(progress = ps.summary(), progressState = ps)
+        }
         "preflight" -> if (e["op"] == "dump") copy(preflight = Preflight(
             e["files"]?.toIntOrNull(), e["need"]?.toLongOrNull(), e["headroom"]?.toLongOrNull(), e["avail"]?.toLongOrNull(),
             e["slot"], e["table_verified"] == "true" || e["table_verified"] == "1", e["ok"] == "true" || e["ok"] == "1",
@@ -49,9 +84,34 @@ data class SessionView(
         else -> this
     }
 
-    private fun progressText(e: EngineEvent): String {
-        val d = e["done"]?.toLongOrNull(); val t = e["total"]?.toLongOrNull()
-        val pct = if (d != null && t != null && t > 0) " ${d * 100 / t}%" else ""
-        return "${e["op"]} ${e["name"]} ${d?.shr(20) ?: "?"}/${t?.shr(20) ?: "?"} MiB$pct"
+    /** Short one-line status for the EngineService foreground notification. */
+    fun notificationText(): String {
+        val pf = preflight?.files
+        val fileTag = if (pf != null && pf > 0) " (${files.size}/$pf)" else ""
+        return when {
+            progressState != null -> "${progressState.summary()}$fileTag"
+            stage != null -> "Stage: $stage$fileTag"
+            hello != null -> hello
+            else -> "Talking to the phone over USB"
+        }
+    }
+
+    private fun nextProgress(e: EngineEvent, nowMs: Long): ProgressState {
+        val op = e["op"] ?: ""
+        val name = e["name"] ?: ""
+        val done = (e["done"]?.toLongOrNull() ?: 0L).coerceAtLeast(0L)
+        val total = (e["total"]?.toLongOrNull() ?: 0L).coerceAtLeast(0L)
+        val fraction = if (total > 0L) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
+        val prev = progressState
+        if (prev != null && prev.op == op && prev.name == name && done >= prev.sampleBytes) {
+            val dt = nowMs - prev.sampleTimeMs
+            if (dt >= 250L) {
+                val inst = (done - prev.sampleBytes).toDouble() / (dt.toDouble() * 1000.0)
+                val smooth = prev.speedMbps?.let { it * 0.6 + inst * 0.4 } ?: inst
+                return ProgressState(op, name, done, total, fraction, smooth, nowMs, done)
+            }
+            return ProgressState(op, name, done, total, fraction, prev.speedMbps, prev.sampleTimeMs, prev.sampleBytes)
+        }
+        return ProgressState(op, name, done, total, fraction, null, nowMs, done)
     }
 }
