@@ -275,7 +275,7 @@ jobs:
             | tr 'A-Z' 'a-z' \
             | tr -cs 'a-z0-9' '\n' \
             | awk 'BEGIN{split("the a an and or of for to in on with at by from as is are be this that it its no not",s," "); for(i in s) stop[s[i]]=1}
-                   $0 != "" && !stop[$0] { print substr($0,1,16); exit }')
+                   !found && $0 != "" && !stop[$0] { print substr($0,1,16); found=1 }')
           [ -n "$slug" ] || slug=build
           tag="spdhost-exp-$slug-$short"
 
@@ -329,7 +329,7 @@ jobs:
             # fail the step on a long commit message.
             git log -1 --pretty=%B | awk '
               /^Co-Authored-By:/ { next }
-              { line[NR] = $0; if ($0 != "") last = NR; if (NR > 200) exit }
+              NR <= 200 { line[NR] = $0; if ($0 != "") last = NR }
               END { for (i = 1; i <= last; i++) print line[i] }'
             echo '```'
             echo
