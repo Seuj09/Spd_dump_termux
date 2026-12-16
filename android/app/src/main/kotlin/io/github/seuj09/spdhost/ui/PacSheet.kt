@@ -77,11 +77,11 @@ fun PacSheet(
         query = ""
     }
 
-    val isAmoled = LocalIsAmoled.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = if (isAmoled) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surface,
+        shape = GlassSheetShape,
+        containerColor = glassSheetContainerColor(),
     ) {
         Column(
             modifier = Modifier
@@ -133,13 +133,9 @@ fun PacSheet(
             }
 
             ui.error?.let { err ->
-                Surface(
-                    color = sem.dangerContainer,
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("unpac error", fontWeight = FontWeight.Bold, color = sem.onDangerContainer)
+                GlassBanner(accent = sem.danger) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("unpac error", fontWeight = FontWeight.SemiBold, color = sem.danger)
                         Mono(err)
                         TextButton(onClick = runner::clearError) { Text("Dismiss") }
                     }
@@ -147,24 +143,18 @@ fun PacSheet(
             }
 
             ui.info?.let { info ->
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(ui.displayName ?: "firmware.pac", fontWeight = FontWeight.Bold)
-                        Mono(
-                            buildString {
-                                if (info.product.isNotBlank()) appendLine("product   ${info.product}")
-                                if (info.firmware.isNotBlank()) appendLine("firmware  ${info.firmware}")
-                                if (info.version.isNotBlank()) appendLine("version   ${info.version}")
-                                appendLine("size      ${formatBytes(info.sizeBytes)}")
-                                appendLine("files     ${extractable.size} extractable (${info.entries.size} total)")
-                                if (info.headCrcLine.isNotBlank()) appendLine(info.headCrcLine)
-                            }.trimEnd()
-                        )
-                    }
+                GlassCard(shape = GlassInnerShape, contentPadding = 12.dp) {
+                    Text(ui.displayName ?: "firmware.pac", fontWeight = FontWeight.SemiBold)
+                    Mono(
+                        buildString {
+                            if (info.product.isNotBlank()) appendLine("product   ${info.product}")
+                            if (info.firmware.isNotBlank()) appendLine("firmware  ${info.firmware}")
+                            if (info.version.isNotBlank()) appendLine("version   ${info.version}")
+                            appendLine("size      ${formatBytes(info.sizeBytes)}")
+                            appendLine("files     ${extractable.size} extractable (${info.entries.size} total)")
+                            if (info.headCrcLine.isNotBlank()) appendLine(info.headCrcLine)
+                        }.trimEnd()
+                    )
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -188,27 +178,23 @@ fun PacSheet(
                 }
 
                 ui.checkResult?.let { chk ->
-                    Surface(
-                        color = if (chk.ok) sem.successContainer else sem.dangerContainer,
-                        shape = MaterialTheme.shapes.small,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
+                    val accent = if (chk.ok) sem.success else sem.danger
+                    GlassBanner(accent = accent) {
                         Row(
-                            modifier = Modifier.padding(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Icon(
                                 if (chk.ok) Icons.Rounded.CheckCircle else Icons.Rounded.Warning,
                                 contentDescription = null,
-                                tint = if (chk.ok) sem.onSuccessContainer else sem.onDangerContainer,
+                                tint = accent,
                                 modifier = Modifier.size(18.dp),
                             )
                             Column {
                                 Text(
                                     if (chk.ok) "PAC header & data CRC OK" else "PAC CRC mismatch or error",
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (chk.ok) sem.onSuccessContainer else sem.onDangerContainer,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Mono(chk.rawOutput)
                             }
@@ -217,16 +203,12 @@ fun PacSheet(
                 }
 
                 ui.extractedDir?.let { dir ->
-                    Surface(
-                        color = sem.successContainer,
-                        shape = MaterialTheme.shapes.small,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    GlassBanner(accent = sem.success) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
                                 "Extracted ${ui.extractedFiles.size} file(s)",
-                                fontWeight = FontWeight.Bold,
-                                color = sem.onSuccessContainer,
+                                fontWeight = FontWeight.SemiBold,
+                                color = sem.success,
                             )
                             Mono(dir.absolutePath)
                             OutlinedButton(onClick = {
@@ -271,8 +253,8 @@ fun PacSheet(
                 }
 
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+                    shape = GlassInnerShape,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 260.dp),

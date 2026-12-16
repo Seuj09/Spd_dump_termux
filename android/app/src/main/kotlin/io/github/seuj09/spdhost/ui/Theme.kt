@@ -125,6 +125,7 @@ private val AmoledSemanticColors = SpdhostSemanticColors(
 val LocalSpdhostColors = staticCompositionLocalOf { AmoledSemanticColors }
 val LocalIsAmoled = staticCompositionLocalOf { true }
 val LocalIsDarkTheme = staticCompositionLocalOf { true }
+val LocalLiquidGlass = staticCompositionLocalOf { true }
 
 private val LightScheme = lightColorScheme(
     primary = Color(0xFF15803D),
@@ -199,9 +200,9 @@ private val AmoledScheme = darkColorScheme(
 )
 
 private val SpdhostShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(20.dp),
+    small = RoundedCornerShape(14.dp),
+    medium = RoundedCornerShape(20.dp),
+    large = RoundedCornerShape(26.dp),
 )
 
 private val SpdhostTypography = Typography(
@@ -209,12 +210,13 @@ private val SpdhostTypography = Typography(
         fontWeight = FontWeight.Bold,
         fontSize = 22.sp,
         lineHeight = 28.sp,
-        letterSpacing = (-0.2).sp,
+        letterSpacing = (-0.3).sp,
     ),
     titleLarge = TextStyle(
         fontWeight = FontWeight.SemiBold,
-        fontSize = 20.sp,
-        lineHeight = 26.sp,
+        fontSize = 19.sp,
+        lineHeight = 25.sp,
+        letterSpacing = (-0.2).sp,
     ),
     titleMedium = TextStyle(
         fontWeight = FontWeight.SemiBold,
@@ -231,6 +233,7 @@ private val SpdhostTypography = Typography(
 @Composable
 fun SpdhostTheme(
     mode: ThemeMode = ThemeMode.AMOLED,
+    liquidGlass: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val systemDark = isSystemInDarkTheme()
@@ -257,6 +260,7 @@ fun SpdhostTheme(
         LocalSpdhostColors provides semantics,
         LocalIsAmoled provides isAmoled,
         LocalIsDarkTheme provides isDark,
+        LocalLiquidGlass provides liquidGlass,
     ) {
         MaterialTheme(
             colorScheme = scheme,

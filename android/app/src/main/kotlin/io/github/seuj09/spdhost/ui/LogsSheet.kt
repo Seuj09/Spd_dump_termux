@@ -94,11 +94,11 @@ fun LogsSheet(
         scroll.scrollTo(scroll.maxValue)
     }
 
-    val isAmoled = LocalIsAmoled.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = if (isAmoled) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surface,
+        shape = GlassSheetShape,
+        containerColor = glassSheetContainerColor(),
     ) {
         Column(
             modifier = Modifier
@@ -126,20 +126,13 @@ fun LogsSheet(
                 }
             }
 
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                shape = MaterialTheme.shapes.medium,
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 180.dp, max = 380.dp),
+                    .heightIn(min = 180.dp, max = 380.dp)
+                    .verticalScroll(scroll),
             ) {
-                Column(
-                    modifier = Modifier
-                        .verticalScroll(scroll)
-                        .padding(12.dp),
-                ) {
-                    Mono(bodyText)
-                }
+                Mono(bodyText)
             }
 
             HorizontalDivider()

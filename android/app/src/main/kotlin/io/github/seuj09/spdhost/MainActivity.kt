@@ -77,7 +77,8 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) app.broker.handleIntent(intent)
         setContent {
             val themeMode by app.themeMode.collectAsStateWithLifecycle()
-            SpdhostTheme(mode = themeMode) {
+            val liquidGlass by app.liquidGlass.collectAsStateWithLifecycle()
+            SpdhostTheme(mode = themeMode, liquidGlass = liquidGlass) {
                 val isDark = LocalIsDarkTheme.current
                 LaunchedEffect(isDark) {
                     val barStyle = if (isDark) {

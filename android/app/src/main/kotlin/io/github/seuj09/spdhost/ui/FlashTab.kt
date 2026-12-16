@@ -167,32 +167,24 @@ fun FlashTab(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (planUi.busy) {
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(planUi.status ?: "Working…", fontWeight = FontWeight.Bold)
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                }
+            GlassCard(contentPadding = 14.dp) {
+                Text(planUi.status ?: "Working…", fontWeight = FontWeight.SemiBold)
+                LinearProgressIndicator(Modifier.fillMaxWidth())
             }
         }
         planUi.error?.let { err ->
-            Card(
-                colors = CardDefaults.cardColors(containerColor = sem.dangerContainer),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Plan refused / failed", fontWeight = FontWeight.Bold, color = sem.onDangerContainer)
+            GlassBanner(accent = sem.danger) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Plan refused / failed", fontWeight = FontWeight.SemiBold, color = sem.danger)
                     Mono(err)
                     TextButton(onClick = app.plans::clearError) { Text("Dismiss") }
                 }
             }
         }
         if (blockReason != null && !planUi.busy) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = sem.infoContainer),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(blockReason, color = sem.onInfoContainer, style = MaterialTheme.typography.bodyMedium)
+            GlassBanner(accent = sem.info) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(blockReason, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyMedium)
                     if (needsDeviceSetup) {
                         OutlinedButton(onClick = onGoToDevice) { Text("Go to Device tab") }
                     }
@@ -500,22 +492,18 @@ fun FlashTab(
         }
 
         // 6. Dangerous Tools (verity, frp-reset, repartition)
-        Card(
-            colors = CardDefaults.cardColors(containerColor = sem.dangerContainer.copy(alpha = 0.55f)),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(Icons.Rounded.Warning, contentDescription = null, tint = sem.danger, modifier = Modifier.size(20.dp))
-                    Text(
-                        "Dangerous Tools (requires typing 'dangerous' in review)",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = sem.danger,
-                    )
-                }
+        GlassCard(accent = sem.danger, contentPadding = 16.dp) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Rounded.Warning, contentDescription = null, tint = sem.danger, modifier = Modifier.size(19.dp))
+                Text(
+                    "Dangerous tools",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = sem.danger,
+                )
+            }
 
                 // dm-verity
                 Text("dm-verity (vbmeta byte 0x7B; backs up vbmeta to meta/ first)", style = MaterialTheme.typography.labelLarge)
@@ -611,4 +599,3 @@ fun FlashTab(
             }
         }
     }
-}

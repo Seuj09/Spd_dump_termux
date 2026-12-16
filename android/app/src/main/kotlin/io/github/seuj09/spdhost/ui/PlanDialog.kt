@@ -86,6 +86,8 @@ fun PlanDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = GlassDialogShape,
+        containerColor = glassDialogContainerColor(),
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
@@ -134,75 +136,53 @@ fun PlanDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                // Target & Plan Summary Card
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Target & Binding", style = MaterialTheme.typography.labelLarge)
+                // Target & Plan Summary
+                GlassCard(shape = GlassInnerShape, contentPadding = 12.dp) {
+                    Text("Target & binding", style = MaterialTheme.typography.labelLarge)
+                    Mono(
+                        buildString {
+                            appendLine("chip         ${plan.chip}")
+                            appendLine("gate         ${plan.gate}")
+                            appendLine("plan-sha256  ${plan.planSha256}")
+                            appendLine("table-sha256 ${plan.tableSha256}")
+                            pending.frpPart?.let { appendLine("frp-part     $it") }
+                        }.trimEnd()
+                    )
+                    Mono(plan.target.replace(" ", "\n"))
+                }
+
+                // Steps
+                GlassCard(shape = GlassInnerShape, contentPadding = 12.dp) {
+                    Text("Planned steps (${plan.steps.size})", style = MaterialTheme.typography.labelLarge)
+                    plan.steps.forEach { st ->
                         Mono(
                             buildString {
-                                appendLine("chip         ${plan.chip}")
-                                appendLine("gate         ${plan.gate}")
-                                appendLine("plan-sha256  ${plan.planSha256}")
-                                appendLine("table-sha256 ${plan.tableSha256}")
-                                pending.frpPart?.let { appendLine("frp-part     $it") }
-                            }.trimEnd()
-                        )
-                        Mono(plan.target.replace(" ", "\n"))
-                    }
-                }
-
-                // Steps Card
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Planned Steps (${plan.steps.size})", style = MaterialTheme.typography.labelLarge)
-                        plan.steps.forEach { st ->
-                            Mono(
-                                buildString {
-                                    append("#${st.index} [${st.gateClass}] ${st.op} -> ${st.part} (slot=${st.slot})")
-                                    if (st.offset != "-" || st.size != "-") append("\n   offset=${st.offset} size=${st.size}")
-                                    st.dataSha256?.let { append("\n   data=${it.take(24)}…") }
-                                }
-                            )
-                        }
-                    }
-                }
-
-                // Bound Images Card
-                if (plan.images.isNotEmpty()) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = MaterialTheme.shapes.medium,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Bound Images (${plan.images.size})", style = MaterialTheme.typography.labelLarge)
-                            plan.images.forEach { img ->
-                                Mono("${img.label}\n   ${formatBytes(img.sizeBytes)} · sha256 ${img.sha256}")
+                                append("#${st.index} [${st.gateClass}] ${st.op} -> ${st.part} (slot=${st.slot})")
+                                if (st.offset != "-" || st.size != "-") append("\n   offset=${st.offset} size=${st.size}")
+                                st.dataSha256?.let { append("\n   data=${it.take(24)}…") }
                             }
+                        )
+                    }
+                }
+
+                // Bound Images
+                if (plan.images.isNotEmpty()) {
+                    GlassCard(shape = GlassInnerShape, contentPadding = 12.dp) {
+                        Text("Bound images (${plan.images.size})", style = MaterialTheme.typography.labelLarge)
+                        plan.images.forEach { img ->
+                            Mono("${img.label}\n   ${formatBytes(img.sizeBytes)} · sha256 ${img.sha256}")
                         }
                     }
                 }
 
                 // Dangerous confirmation gate
                 if (plan.isDangerous) {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = sem.dangerContainer),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GlassBanner(accent = sem.danger) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                "Dangerous operation: double-check every partition, table hash, and backup path above. " +
-                                    "Type dangerous below to unlock execution.",
+                                "Dangerous operation — type dangerous below to unlock execution.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = sem.onDangerContainer,
+                                color = MaterialTheme.colorScheme.onSurface,
                             )
                             OutlinedTextField(
                                 value = typedGate,

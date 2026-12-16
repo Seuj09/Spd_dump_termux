@@ -82,6 +82,8 @@ fun DumpsTab(
     pendingDelete?.let { victim ->
         AlertDialog(
             onDismissRequest = { pendingDeletePath = null },
+            shape = GlassDialogShape,
+            containerColor = glassDialogContainerColor(),
             title = { Text("Delete dump folder?") },
             text = {
                 Text(
@@ -162,25 +164,19 @@ fun DumpsTab(
                         if (f.hasTable) add("table")
                         if (f.partialCount > 0) add("${f.partialCount} partial")
                     }.joinToString(" · ")
-                    Card(
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surfaceVariant,
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
+                    GlassBanner(
+                        accent = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
                     ) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 (if (selected) "✓ " else "") + f.name,
-                                fontWeight = FontWeight.Bold,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
                                 badges,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if (!selected) {
@@ -232,29 +228,28 @@ fun DumpsTab(
 
                 dumps.verifySummary?.let { summary ->
                     val ok = dumps.verifyOk
-                    val bg = when (ok) {
-                        true -> sem.successContainer
-                        false -> sem.dangerContainer
-                        null -> sem.infoContainer
+                    val accent = when (ok) {
+                        true -> sem.success
+                        false -> sem.danger
+                        null -> sem.info
                     }
-                    val fg = when (ok) {
-                        true -> sem.onSuccessContainer
-                        false -> sem.onDangerContainer
-                        null -> sem.onInfoContainer
-                    }
-                    Surface(color = bg, shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth()) {
+                    GlassBanner(accent = accent) {
                         Row(
-                            modifier = Modifier.padding(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Icon(
                                 if (ok == false) Icons.Rounded.Warning else Icons.Rounded.CheckCircle,
                                 contentDescription = null,
-                                tint = fg,
+                                tint = accent,
                                 modifier = Modifier.size(18.dp),
                             )
-                            Text(summary, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = fg)
+                            Text(
+                                summary,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
                         }
                     }
                 }
@@ -291,15 +286,11 @@ fun DumpsTab(
                 }
 
                 if (dumps.partials.isNotEmpty()) {
-                    Surface(
-                        color = sem.dangerContainer,
-                        shape = MaterialTheme.shapes.small,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    GlassBanner(accent = sem.danger) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                "Unfinished files (cancelled or failed dump, excluded from export):",
-                                color = sem.onDangerContainer,
+                                "Unfinished files (excluded from export):",
+                                color = sem.danger,
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.Medium,
                             )
@@ -322,17 +313,12 @@ fun DumpsTab(
         Section("Export via SAF (SHA-256 verified)") {
             val big = shown.filter { Exporter.needsFat32Warning(it.bytes) }
             if (big.isNotEmpty()) {
-                Surface(
-                    color = sem.warningContainer,
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
+                GlassBanner(accent = sem.warning) {
                     Text(
-                        "Warning: ${big.joinToString { it.name }} ${if (big.size == 1) "is" else "are"} 4 GiB or larger. " +
-                            "A FAT32 SD card or USB stick cannot hold such a file; pick exFAT or internal storage.",
-                        color = sem.onWarningContainer,
+                        "${big.joinToString { it.name }} ${if (big.size == 1) "is" else "are"} 4 GiB+. " +
+                            "FAT32 storage cannot hold files >= 4 GiB; choose exFAT or internal storage.",
+                        color = MaterialTheme.colorScheme.onSurface,
                         style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(10.dp),
                     )
                 }
             }

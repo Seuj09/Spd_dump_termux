@@ -42,12 +42,13 @@ import io.github.seuj09.spdhost.engine.SessionOptions
 fun OptionsSheet(
     options: SessionOptions,
     themeMode: ThemeMode,
+    liquidGlass: Boolean,
     onThemeChange: (ThemeMode) -> Unit,
+    onLiquidGlassChange: (Boolean) -> Unit,
     onUpdate: ((SessionOptions) -> SessionOptions) -> Unit,
     onReset: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val isAmoled = LocalIsAmoled.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var timeoutText by remember(options.timeoutMs) { mutableStateOf(options.timeoutMs.toString()) }
     val parsedTimeout = timeoutText.trim().toIntOrNull()
@@ -57,13 +58,14 @@ fun OptionsSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = if (isAmoled) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surface,
+        shape = GlassSheetShape,
+        containerColor = glassSheetContainerColor(),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
+                .padding(horizontal = 18.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -72,12 +74,12 @@ fun OptionsSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Appearance & Session Options", style = MaterialTheme.typography.titleLarge)
+                Text("Options", style = MaterialTheme.typography.titleLarge)
                 TextButton(onClick = onDismiss) { Text("Done") }
             }
 
-            // 0. Theme / AMOLED Appearance selector
-            Text("Appearance (Theme)", style = MaterialTheme.typography.labelLarge)
+            // 0. Appearance: Theme & Liquid Glass toggle
+            Text("Appearance", style = MaterialTheme.typography.labelLarge)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 ThemeMode.entries.forEach { m ->
                     FilterChip(
@@ -87,21 +89,17 @@ fun OptionsSheet(
                     )
                 }
             }
-            Text(
-                when (themeMode) {
-                    ThemeMode.AMOLED -> "True #000000 black canvas with bordered dark cards for OLED displays."
-                    ThemeMode.DARK -> "Standard Material 3 dark palette (Material You dynamic on Android 12+)."
-                    ThemeMode.LIGHT -> "Bright Material 3 light palette."
-                    ThemeMode.SYSTEM -> "Follows Android system Light/Dark mode."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            OptionToggleRow(
+                title = "Liquid glass & blur",
+                subtitle = "Translucent cards, specular edges, floating dock, and soft backdrop blur. Turn off for a flat solid UI.",
+                checked = liquidGlass,
+                onCheckedChange = onLiquidGlassChange,
             )
 
             HorizontalDivider()
 
             Text(
-                "Session options persist across runs. Defaults produce standard E2 command traces; adjust only if a specific phone hangs or times out.",
+                "Session options persist across runs. Leave defaults unless a specific device stalls or times out.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

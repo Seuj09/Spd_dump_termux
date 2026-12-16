@@ -107,7 +107,9 @@ fun CustomLoaderDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Custom Loaders (BYO)") },
+        shape = GlassDialogShape,
+        containerColor = glassDialogContainerColor(),
+        title = { Text("Custom loaders") },
         text = {
             Column(
                 modifier = Modifier
@@ -116,27 +118,21 @@ fun CustomLoaderDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Surface(
-                    color = sem.warningContainer,
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
+                GlassBanner(accent = sem.warning) {
                     Row(
-                        modifier = Modifier.padding(10.dp),
                         verticalAlignment = Alignment.Top,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Icon(
                             Icons.Rounded.Warning,
                             contentDescription = null,
-                            tint = sem.onWarningContainer,
+                            tint = sem.warning,
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            "Custom loaders are unverified (not checked against the pinned fdl-pack). " +
-                                "Write plans still SHA-256 bind every loader before execution.",
+                            "Custom loaders are unverified. Write plans still SHA-256 bind every loader before running.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = sem.onWarningContainer,
+                            color = MaterialTheme.colorScheme.onSurface,
                         )
                     }
                 }

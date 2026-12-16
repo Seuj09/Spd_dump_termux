@@ -33,7 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -59,7 +59,9 @@ fun AboutScreen(
     core: CoreProbe?,
     updates: UpdateState,
     themeMode: ThemeMode,
+    liquidGlass: Boolean,
     onThemeChange: (ThemeMode) -> Unit,
+    onLiquidGlassChange: (Boolean) -> Unit,
     onRetryCore: () -> Unit,
     onCheckUpdates: () -> Unit,
     onReviewSafety: () -> Unit,
@@ -122,24 +124,15 @@ fun AboutScreen(
                     }
                 }.trimEnd()
             )
-            Surface(
-                color = if (shaMatches) sem.successContainer else sem.warningContainer,
-                shape = MaterialTheme.shapes.small,
-                border = BorderStroke(
-                    1.dp,
-                    (if (shaMatches) sem.success else sem.warning).copy(alpha = 0.35f),
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
+            GlassBanner(accent = if (shaMatches) sem.success else sem.warning) {
                 Row(
-                    modifier = Modifier.padding(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Icon(
                         imageVector = if (shaMatches) Icons.Rounded.CheckCircle else Icons.Rounded.Warning,
                         contentDescription = null,
-                        tint = if (shaMatches) sem.onSuccessContainer else sem.onWarningContainer,
+                        tint = if (shaMatches) sem.success else sem.warning,
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
@@ -151,7 +144,7 @@ fun AboutScreen(
                         },
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium,
-                        color = if (shaMatches) sem.onSuccessContainer else sem.onWarningContainer,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
             }
@@ -244,7 +237,7 @@ fun AboutScreen(
             }
         }
 
-        // Quick Theme Switcher
+        // Appearance: Theme & Liquid Glass toggle
         Section(title = "Appearance", icon = Icons.Rounded.Palette, badge = themeMode.label) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 ThemeMode.entries.forEach { m ->
@@ -254,6 +247,21 @@ fun AboutScreen(
                         label = { Text(m.label) },
                     )
                 }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("Liquid glass & blur", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text(
+                        "Translucent surfaces, floating dock, and soft blur",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = liquidGlass, onCheckedChange = onLiquidGlassChange)
             }
         }
 

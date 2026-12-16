@@ -62,6 +62,9 @@ open class SpdhostApp : Application() {
     private val _themeMode = MutableStateFlow(ThemeMode.AMOLED)
     val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
 
+    private val _liquidGlass = MutableStateFlow(true)
+    val liquidGlass: StateFlow<Boolean> = _liquidGlass.asStateFlow()
+
     private val _welcomeAccepted = MutableStateFlow(false)
     val welcomeAccepted: StateFlow<Boolean> = _welcomeAccepted.asStateFlow()
 
@@ -80,6 +83,11 @@ open class SpdhostApp : Application() {
         _themeMode.value = mode
     }
 
+    fun setLiquidGlass(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_LIQUID_GLASS, enabled).apply()
+        _liquidGlass.value = enabled
+    }
+
     fun acceptWelcome() {
         prefs.edit().putInt(KEY_WELCOME_ACCEPTED_VERSION, WELCOME_VERSION).apply()
         _welcomeAccepted.value = true
@@ -88,6 +96,7 @@ open class SpdhostApp : Application() {
     override fun onCreate() {
         super.onCreate()
         _themeMode.value = ThemeMode.fromKey(prefs.getString(KEY_THEME_MODE, null))
+        _liquidGlass.value = prefs.getBoolean(KEY_LIQUID_GLASS, true)
         _welcomeAccepted.value = shouldSkipWelcomeGate() ||
             prefs.getInt(KEY_WELCOME_ACCEPTED_VERSION, 0) >= WELCOME_VERSION
         broker = UsbBroker(this).also { it.start() }
@@ -118,6 +127,7 @@ open class SpdhostApp : Application() {
         const val WELCOME_VERSION = 1
         private const val PREFS_NAME = "spdhost_prefs"
         private const val KEY_THEME_MODE = "ui_theme_mode"
+        private const val KEY_LIQUID_GLASS = "ui_liquid_glass"
         private const val KEY_WELCOME_ACCEPTED_VERSION = "welcome_accepted_version"
     }
 }

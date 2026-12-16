@@ -52,8 +52,6 @@ import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -61,8 +59,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -150,6 +146,7 @@ fun AppRoot(
     val ctx = LocalContext.current
     val sem = LocalSpdhostColors.current
     val isAmoled = LocalIsAmoled.current
+    val glass = LocalLiquidGlass.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -190,6 +187,7 @@ fun AppRoot(
     val planUi by app.plans.state.collectAsStateWithLifecycle()
     val updates by app.updates.state.collectAsStateWithLifecycle()
     val themeMode by app.themeMode.collectAsStateWithLifecycle()
+    val liquidGlass by app.liquidGlass.collectAsStateWithLifecycle()
 
     fun notify(msg: String) {
         scope.launch { snackbarHostState.showSnackbar(msg) }
@@ -236,7 +234,9 @@ fun AppRoot(
         OptionsSheet(
             options = options,
             themeMode = themeMode,
+            liquidGlass = liquidGlass,
             onThemeChange = app::setThemeMode,
+            onLiquidGlassChange = app::setLiquidGlass,
             onUpdate = app.options::update,
             onReset = {
                 app.options.resetDefaults()
@@ -285,321 +285,302 @@ fun AppRoot(
         )
     }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        topBar = {
-            Column {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = if (isAmoled) Color.Black else MaterialTheme.colorScheme.surface,
-                        titleContentColor = MaterialTheme.colorScheme.onSurface,
-                        actionIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    ),
-                    navigationIcon = {
-                        if (showAbout) {
-                            IconButton(onClick = { showAbout = false }) {
-                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                            }
-                        }
-                    },
-                    title = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            if (!showAbout) {
-                                BrandLogo(size = 28.dp)
-                            }
-                            Text(if (showAbout) "About spdhost" else "spdhost")
-                            if (!showAbout) UsbBadge(usb)
-                        }
-                    },
-                    actions = {
-                        if (!showAbout) {
-                            IconButton(onClick = { showLogs = true }) {
-                                Box {
-                                    Icon(Icons.Rounded.Terminal, contentDescription = "Logs")
-                                    if (engine.running || engine.refusal != null) {
-                                        Box(
-                                            Modifier
-                                                .size(7.dp)
-                                                .align(Alignment.TopEnd)
-                                                .background(
-                                                    if (engine.running) sem.info else sem.danger,
-                                                    CircleShape,
-                                                )
-                                        )
-                                    }
-                                }
-                            }
-                            IconButton(onClick = { showOptions = true }) {
-                                Icon(Icons.Rounded.Tune, contentDescription = "Options")
-                            }
-                            IconButton(onClick = { showAbout = true }) {
-                                Box {
-                                    Icon(Icons.Rounded.Info, contentDescription = "About")
-                                    if (updates.hasAppUpdate) {
-                                        Box(
-                                            Modifier
-                                                .size(7.dp)
-                                                .align(Alignment.TopEnd)
-                                                .background(sem.success, CircleShape)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    },
-                )
-                if (isAmoled) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                }
-            }
-        },
-        bottomBar = {
-            if (!showAbout) {
+    SpdhostBackdrop {
+        Scaffold(
+            containerColor = Color.Transparent,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            topBar = {
                 Column {
-                    if (isAmoled) {
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = when {
+                                glass -> Color.Transparent
+                                isAmoled -> Color.Black
+                                else -> MaterialTheme.colorScheme.surface
+                            },
+                            titleContentColor = MaterialTheme.colorScheme.onSurface,
+                            actionIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        ),
+                        navigationIcon = {
+                            if (showAbout) {
+                                IconButton(onClick = { showAbout = false }) {
+                                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                                }
+                            }
+                        },
+                        title = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                if (!showAbout) {
+                                    BrandLogo(size = 28.dp)
+                                }
+                                Text(if (showAbout) "About" else "spdhost")
+                                if (!showAbout) UsbBadge(usb)
+                            }
+                        },
+                        actions = {
+                            if (!showAbout) {
+                                IconButton(onClick = { showLogs = true }) {
+                                    Box {
+                                        Icon(Icons.Rounded.Terminal, contentDescription = "Logs")
+                                        if (engine.running || engine.refusal != null) {
+                                            Box(
+                                                Modifier
+                                                    .size(7.dp)
+                                                    .align(Alignment.TopEnd)
+                                                    .background(
+                                                        if (engine.running) sem.info else sem.danger,
+                                                        CircleShape,
+                                                    )
+                                            )
+                                        }
+                                    }
+                                }
+                                IconButton(onClick = { showOptions = true }) {
+                                    Icon(Icons.Rounded.Tune, contentDescription = "Options")
+                                }
+                                IconButton(onClick = { showAbout = true }) {
+                                    Box {
+                                        Icon(Icons.Rounded.Info, contentDescription = "About")
+                                        if (updates.hasAppUpdate) {
+                                            Box(
+                                                Modifier
+                                                    .size(7.dp)
+                                                    .align(Alignment.TopEnd)
+                                                    .background(sem.success, CircleShape)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                    )
+                    if (!glass && isAmoled) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
-                    NavigationBar(
-                        containerColor = if (isAmoled) Color.Black else MaterialTheme.colorScheme.surfaceContainer,
-                        tonalElevation = if (isAmoled) 0.dp else 3.dp,
-                    ) {
-                        AppTab.entries.forEach { t ->
-                            NavigationBarItem(
-                                selected = tab == t,
-                                onClick = { tab = t },
-                                icon = { Icon(t.icon, contentDescription = t.label) },
-                                label = { Text(t.label, maxLines = 1) },
-                            )
+                }
+            },
+            bottomBar = {
+                if (!showAbout) {
+                    GlassFloatingNavBar(
+                        items = AppTab.entries.map { NavDockItem(it.label, it.icon) },
+                        selectedIndex = tab.ordinal,
+                        onSelect = { idx -> tab = AppTab.entries[idx] },
+                    )
+                }
+            },
+        ) { pad ->
+            Column(Modifier.padding(pad).fillMaxSize()) {
+                if (!showAbout) {
+                    // Automatic App Update Notifier Banner (when online & newer release found)
+                    AnimatedVisibility(visible = updates.showAppUpdateBanner) {
+                        val rel = updates.latest
+                        if (rel != null && rel.latestAppVersion != null) {
+                            GlassBanner(
+                                accent = sem.success,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.SystemUpdate,
+                                        contentDescription = null,
+                                        tint = sem.success,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = "App v${rel.latestAppVersion} available",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        Text(
+                                            text = "Release ${rel.tagName} on GitHub",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    TextButton(onClick = { openExternalUrl(rel.htmlUrl) }) {
+                                        Text("Get", fontWeight = FontWeight.SemiBold)
+                                    }
+                                    IconButton(
+                                        onClick = { app.updates.dismissAppUpdate(rel.latestAppVersion) },
+                                        modifier = Modifier.size(26.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Close,
+                                            contentDescription = "Dismiss update banner",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
-                }
-            }
-        },
-    ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize()) {
-            if (!showAbout) {
-                // Automatic App Update Notifier Banner (when online & newer release found)
-                AnimatedVisibility(visible = updates.showAppUpdateBanner) {
-                    val rel = updates.latest
-                    if (rel != null && rel.latestAppVersion != null) {
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = sem.successContainer),
-                            border = BorderStroke(1.dp, sem.success.copy(alpha = 0.45f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 4.dp),
+
+                    // Persistent cross-tab refusal/error banner
+                    if (engine.refusal != null && engine.lastRc == null && !engine.running) {
+                        GlassBanner(
+                            accent = sem.danger,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
                         ) {
                             Row(
-                                modifier = Modifier
-                                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                                    .fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Icon(
-                                    Icons.Rounded.SystemUpdate,
+                                    Icons.Rounded.Error,
                                     contentDescription = null,
-                                    tint = sem.success,
-                                    modifier = Modifier.size(20.dp),
+                                    tint = sem.danger,
+                                    modifier = Modifier.size(18.dp),
                                 )
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        text = "App v${rel.latestAppVersion} available (${rel.tagName})",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = sem.onSuccessContainer,
-                                    )
-                                    Text(
-                                        text = "Tap Download to get the latest release on GitHub.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = sem.onSuccessContainer.copy(alpha = 0.85f),
-                                    )
-                                }
-                                TextButton(onClick = { openExternalUrl(rel.htmlUrl) }) {
-                                    Text("Download", fontWeight = FontWeight.Bold)
-                                }
+                                Text(
+                                    text = "Refused: ${engine.refusal}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
                                 IconButton(
-                                    onClick = { app.updates.dismissAppUpdate(rel.latestAppVersion) },
-                                    modifier = Modifier.size(28.dp),
+                                    onClick = app.engine::clearRefusal,
+                                    modifier = Modifier.size(26.dp),
                                 ) {
                                     Icon(
                                         Icons.Rounded.Close,
-                                        contentDescription = "Dismiss update banner",
-                                        tint = sem.onSuccessContainer,
+                                        contentDescription = "Dismiss error",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(16.dp),
                                     )
                                 }
                             }
                         }
                     }
-                }
 
-                // Persistent cross-tab refusal/error banner (fixes silent refusals on FlashTab).
-                if (engine.refusal != null && engine.lastRc == null && !engine.running) {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = sem.dangerContainer),
-                        border = BorderStroke(1.dp, sem.danger.copy(alpha = 0.4f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    // Armed BROM banner
+                    armed?.let { a ->
+                        GlassBanner(
+                            accent = sem.info,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
                         ) {
-                            Icon(
-                                Icons.Rounded.Error,
-                                contentDescription = null,
-                                tint = sem.onDangerContainer,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = "Refused: ${engine.refusal}",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Medium,
-                                color = sem.onDangerContainer,
-                                modifier = Modifier.weight(1f),
-                            )
-                            IconButton(
-                                onClick = app.engine::clearRefusal,
-                                modifier = Modifier.size(28.dp),
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Icon(
-                                    Icons.Rounded.Close,
-                                    contentDescription = "Dismiss error",
-                                    tint = sem.onDangerContainer,
-                                    modifier = Modifier.size(16.dp),
-                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "Armed: ${a.label}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        "Hold boot key on powered-off phone and plug OTG",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                TextButton(onClick = app.arm::cancel) { Text("Cancel") }
                             }
                         }
                     }
                 }
 
-                // Armed BROM banner
-                armed?.let { a ->
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = sem.infoContainer),
-                        border = BorderStroke(1.dp, sem.info.copy(alpha = 0.45f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    "Armed: ${a.label}",
-                                    fontWeight = FontWeight.Bold,
-                                    color = sem.onInfoContainer,
-                                )
-                                Text(
-                                    "Hold Volume key on powered-off phone and plug OTG cable now",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = sem.onInfoContainer,
-                                )
-                            }
-                            TextButton(onClick = app.arm::cancel) { Text("Cancel") }
-                        }
-                    }
-                }
-            }
-
-            if (showAbout) {
-                AboutScreen(
-                    core = core,
-                    updates = updates,
-                    themeMode = themeMode,
-                    onThemeChange = app::setThemeMode,
-                    onRetryCore = app::probeCore,
-                    onCheckUpdates = app.updates::checkNow,
-                    onReviewSafety = { showSafetyReview = true },
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                when (tab) {
-                    AppTab.DEVICE -> DeviceDumpTab(
-                        app = app,
-                        usb = usb,
+                if (showAbout) {
+                    AboutScreen(
                         core = core,
-                        engine = engine,
-                        loaders = loaders,
-                        dumps = dumps,
-                        options = options,
                         updates = updates,
-                        showOnboarding = !onboardingDismissed,
-                        onDismissOnboarding = {
-                            onboardingDismissed = true
-                            ctx.getSharedPreferences(PREFS_UI, Context.MODE_PRIVATE)
-                                .edit().putBoolean(KEY_ONBOARDING_DISMISSED, true).apply()
-                        },
-                        onStart = onStart,
-                        onStop = onStop,
-                        onImport = onImport,
-                        onOpenCustomLoader = { showCustomLoader = true },
-                        onOpenOptions = { showOptions = true },
-                        onNotify = ::notify,
-                        modifier = Modifier.weight(1f),
+                        themeMode = themeMode,
+                        liquidGlass = liquidGlass,
+                        onThemeChange = app::setThemeMode,
+                        onLiquidGlassChange = app::setLiquidGlass,
+                        onRetryCore = app::probeCore,
+                        onCheckUpdates = app.updates::checkNow,
+                        onReviewSafety = { showSafetyReview = true },
+                        modifier = Modifier.fillMaxSize(),
                     )
-                    AppTab.FLASH -> FlashTab(
-                        app = app,
-                        dumps = dumps,
-                        engine = engine,
-                        core = core,
-                        loaders = loaders,
-                        options = options,
-                        planUi = planUi,
-                        onGoToDevice = { tab = AppTab.DEVICE },
-                        modifier = Modifier.weight(1f),
-                    )
-                    AppTab.DUMPS -> DumpsTab(
-                        app = app,
-                        dumps = dumps,
-                        engine = engine,
-                        onOpenPac = { showPacSheet = true },
-                        onGoToDevice = { tab = AppTab.DEVICE },
-                        modifier = Modifier.weight(1f),
-                    )
+                } else {
+                    when (tab) {
+                        AppTab.DEVICE -> DeviceDumpTab(
+                            app = app,
+                            usb = usb,
+                            core = core,
+                            engine = engine,
+                            loaders = loaders,
+                            dumps = dumps,
+                            options = options,
+                            updates = updates,
+                            showOnboarding = !onboardingDismissed,
+                            onDismissOnboarding = {
+                                onboardingDismissed = true
+                                ctx.getSharedPreferences(PREFS_UI, Context.MODE_PRIVATE)
+                                    .edit().putBoolean(KEY_ONBOARDING_DISMISSED, true).apply()
+                            },
+                            onStart = onStart,
+                            onStop = onStop,
+                            onImport = onImport,
+                            onOpenCustomLoader = { showCustomLoader = true },
+                            onOpenOptions = { showOptions = true },
+                            onNotify = ::notify,
+                            modifier = Modifier.weight(1f),
+                        )
+                        AppTab.FLASH -> FlashTab(
+                            app = app,
+                            dumps = dumps,
+                            engine = engine,
+                            core = core,
+                            loaders = loaders,
+                            options = options,
+                            planUi = planUi,
+                            onGoToDevice = { tab = AppTab.DEVICE },
+                            modifier = Modifier.weight(1f),
+                        )
+                        AppTab.DUMPS -> DumpsTab(
+                            app = app,
+                            dumps = dumps,
+                            engine = engine,
+                            onOpenPac = { showPacSheet = true },
+                            onGoToDevice = { tab = AppTab.DEVICE },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-private data class UsbBadgeStyle(val label: String, val dot: Color, val bg: Color, val fg: Color)
-
 @Composable
 private fun UsbBadge(usb: UsbState) {
     val sem = LocalSpdhostColors.current
-    val style = when (usb) {
-        is UsbState.Opened -> UsbBadgeStyle("USB OK", sem.success, sem.successContainer, sem.onSuccessContainer)
-        is UsbState.Multiple, is UsbState.Denied, is UsbState.OpenFailed -> UsbBadgeStyle("USB ERR", sem.danger, sem.dangerContainer, sem.onDangerContainer)
-        is UsbState.PermissionRequested, is UsbState.Granted, is UsbState.Found -> UsbBadgeStyle("USB…", sem.info, sem.infoContainer, sem.onInfoContainer)
-        is UsbState.Unsupported, is UsbState.Detached -> UsbBadgeStyle("USB !", sem.warning, sem.warningContainer, sem.onWarningContainer)
-        UsbState.NoDevice -> UsbBadgeStyle("No USB", MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.colorScheme.onSurfaceVariant)
+    val (label, dot) = when (usb) {
+        is UsbState.Opened -> "USB OK" to sem.success
+        is UsbState.Multiple, is UsbState.Denied, is UsbState.OpenFailed -> "USB ERR" to sem.danger
+        is UsbState.PermissionRequested, is UsbState.Granted, is UsbState.Found -> "USB…" to sem.info
+        is UsbState.Unsupported, is UsbState.Detached -> "USB !" to sem.warning
+        UsbState.NoDevice -> "No USB" to null
     }
-    Surface(
-        color = style.bg,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, style.dot.copy(alpha = 0.35f)),
-    ) {
+    GlassPill(accent = dot) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
         ) {
-            Box(Modifier.size(6.dp).background(style.dot, CircleShape))
+            Box(
+                Modifier
+                    .size(6.dp)
+                    .background(dot ?: MaterialTheme.colorScheme.onSurfaceVariant, CircleShape)
+            )
             Text(
-                style.label,
-                color = style.fg,
+                label,
+                color = dot ?: MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.SemiBold,
             )
         }
     }
@@ -717,38 +698,31 @@ private fun DeviceDumpTab(
 @Composable
 private fun OnboardingGuideCard(onDismiss: () -> Unit) {
     val sem = LocalSpdhostColors.current
-    Card(
-        colors = CardDefaults.cardColors(containerColor = sem.infoContainer),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "Quick Start: BROM Mode over OTG",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = sem.onInfoContainer,
-                )
-                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
-                    Icon(
-                        Icons.Rounded.Close,
-                        contentDescription = "Dismiss guide",
-                        tint = sem.onInfoContainer,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
+    GlassCard(accent = sem.info, contentPadding = 14.dp) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
-                "1. Import the matching fdl-pack zip (or configure Custom Loaders for unlisted chips).\n" +
-                    "2. Tap any action while unplugged to Arm & Wait.\n" +
-                    "3. Power off the target phone, hold Vol- (or Vol+), and plug the USB OTG cable.",
-                style = MaterialTheme.typography.bodySmall,
-                color = sem.onInfoContainer,
+                "Quick connect",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
             )
+            IconButton(onClick = onDismiss, modifier = Modifier.size(26.dp)) {
+                Icon(
+                    Icons.Rounded.Close,
+                    contentDescription = "Dismiss guide",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
+        Text(
+            "Load an fdl-pack (online or offline ZIP), tap an action while unplugged to arm it, then hold your boot key on the powered-off phone and plug OTG.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -844,17 +818,11 @@ private fun SessionProgressCard(
         Text(text, color = color, fontWeight = FontWeight.Bold)
 
         options.activeOverridesSummary()?.let { summary ->
-            Surface(
-                color = sem.warningContainer,
-                shape = MaterialTheme.shapes.small,
-                onClick = onOpenOptions,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
+            GlassBanner(accent = sem.warning, onClick = onOpenOptions) {
                 Text(
-                    "Options active: $summary (tap to edit)",
+                    "Overrides: $summary (tap to edit)",
                     style = MaterialTheme.typography.bodySmall,
-                    color = sem.onWarningContainer,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
             }
         }
@@ -956,58 +924,46 @@ private fun LoaderCard(
     }
 
     Section(
-        title = "Loaders (Online, Offline & BYO)",
+        title = "Loaders",
         icon = Icons.Rounded.CloudDownload,
         badge = packBadge,
     ) {
         // Active status banner
         if (s.useCustom && s.custom != null) {
-            Surface(
-                color = sem.warningContainer,
-                shape = MaterialTheme.shapes.small,
-                border = BorderStroke(1.dp, sem.warning.copy(alpha = 0.35f)),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
+            GlassBanner(accent = sem.warning) {
                 Row(
-                    modifier = Modifier.padding(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Icons.Rounded.Warning, contentDescription = null, tint = sem.onWarningContainer, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Warning, contentDescription = null, tint = sem.warning, modifier = Modifier.size(18.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
-                            "Custom loaders (unverified): ${s.custom.label}",
+                            "Custom (unverified): ${s.custom.label}",
                             style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Bold,
-                            color = sem.onWarningContainer,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
                             "FDL1 ${s.custom.fdl1Addr} · FDL2 ${s.custom.fdl2Addr}" +
                                 (s.custom.stubAddr?.let { " · stub $it" } ?: " · no stub"),
                             style = MaterialTheme.typography.bodySmall,
-                            color = sem.onWarningContainer,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
             }
         } else if (s.selected != null) {
-            Surface(
-                color = sem.successContainer,
-                shape = MaterialTheme.shapes.small,
-                border = BorderStroke(1.dp, sem.success.copy(alpha = 0.35f)),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
+            GlassBanner(accent = sem.success) {
                 Row(
-                    modifier = Modifier.padding(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = sem.onSuccessContainer, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = sem.success, modifier = Modifier.size(18.dp))
                     Text(
                         "Verified: ${s.selected.soc} · ${s.selected.model}",
                         style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Bold,
-                        color = sem.onSuccessContainer,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
             }
@@ -1016,7 +972,7 @@ private fun LoaderCard(
                 Text(
                     it,
                     color = if (s.error) sem.danger else MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
         }
@@ -1041,32 +997,27 @@ private fun LoaderCard(
         AnimatedVisibility(visible = updates.isOnline && hasOnlineUpdate && !s.busy) {
             val rel = updates.latest
             if (rel != null) {
-                Surface(
-                    color = sem.infoContainer,
-                    shape = MaterialTheme.shapes.small,
-                    border = BorderStroke(1.dp, sem.info.copy(alpha = 0.4f)),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
+                GlassBanner(accent = sem.info) {
                     Row(
-                        modifier = Modifier.padding(10.dp).fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(
                                 text = if (s.index == null) "Online FDL pack ready (${rel.tagName})"
-                                else "New FDL pack available (${rel.tagName})",
+                                else "FDL update available (${rel.tagName})",
                                 style = MaterialTheme.typography.labelLarge,
-                                color = sem.onInfoContainer,
+                                color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                text = "Verified over HTTPS via release SHA256SUMS + fdl/index",
+                                text = "HTTPS + SHA256SUMS verified",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = sem.onInfoContainer.copy(alpha = 0.85f),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         TextButton(onClick = onDownloadOnline) {
-                            Text("Update", fontWeight = FontWeight.Bold)
+                            Text("Update", fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -1325,16 +1276,27 @@ private fun DumpCard(
         }
 
         Text("Backup Presets", style = MaterialTheme.typography.labelLarge)
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             DUMP_PRESETS.forEach { p ->
+                val isDark = LocalIsDarkTheme.current
+                val glass = LocalLiquidGlass.current
+                val accent = if (p.primary) MaterialTheme.colorScheme.primary else null
                 Surface(
-                    color = if (p.primary) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                    else MaterialTheme.colorScheme.surfaceVariant,
-                    shape = MaterialTheme.shapes.small,
+                    color = when {
+                        accent != null -> accent.copy(alpha = if (isDark) 0.11f else 0.09f)
+                        glass && isDark -> Color.White.copy(alpha = 0.045f)
+                        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    shape = GlassInnerShape,
+                    border = BorderStroke(
+                        1.dp,
+                        accent?.copy(alpha = 0.28f)
+                            ?: if (glass && isDark) Color.White.copy(alpha = 0.08f) else MaterialTheme.colorScheme.outlineVariant,
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp).fillMaxWidth(),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp).fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -1497,74 +1459,57 @@ internal fun Section(
     badge: String? = null,
     content: @Composable () -> Unit,
 ) {
-    val isAmoled = LocalIsAmoled.current
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(
-            containerColor = if (isAmoled) {
-                MaterialTheme.colorScheme.surfaceContainerLow
-            } else {
-                MaterialTheme.colorScheme.surfaceContainerLow
-            },
-        ),
-        border = BorderStroke(
-            width = if (isAmoled) 1.dp else 0.75.dp,
-            color = MaterialTheme.colorScheme.outlineVariant,
-        ),
-    ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    GlassCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    if (icon != null) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    Text(
-                        title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                if (icon != null) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
-                if (!badge.isNullOrBlank()) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    ) {
-                        Text(
-                            badge,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        )
-                    }
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            if (!badge.isNullOrBlank()) {
+                GlassPill {
+                    Text(
+                        badge,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
-            content()
         }
+        content()
     }
 }
 
 @Composable
 internal fun Mono(text: String) {
     val sem = LocalSpdhostColors.current
+    val glass = LocalLiquidGlass.current
+    val isDark = LocalIsDarkTheme.current
     Surface(
-        color = sem.monoSurface,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, sem.monoBorder),
+        color = if (glass && isDark) Color(0xFF040705).copy(alpha = 0.72f) else sem.monoSurface,
+        shape = GlassInnerShape,
+        border = BorderStroke(
+            1.dp,
+            if (glass && isDark) Color.White.copy(alpha = 0.08f) else sem.monoBorder,
+        ),
         modifier = Modifier.fillMaxWidth(),
     ) {
         SelectionContainer {
@@ -1574,7 +1519,7 @@ internal fun Mono(text: String) {
                 fontSize = 11.5.sp,
                 lineHeight = 16.sp,
                 color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(10.dp),
+                modifier = Modifier.padding(12.dp),
             )
         }
     }
