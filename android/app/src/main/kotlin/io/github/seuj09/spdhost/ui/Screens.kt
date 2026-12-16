@@ -1268,7 +1268,7 @@ private fun DumpCard(
     Section(
         title = "Partition Table & Backup",
         icon = Icons.Rounded.Save,
-        badge = d.table?.let { "${it.entries.size} parts" },
+        badge = d.table?.let { "${it.rows.size} parts" },
     ) {
         var selectedParts by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
         var showTable by rememberSaveable { mutableStateOf(false) }
