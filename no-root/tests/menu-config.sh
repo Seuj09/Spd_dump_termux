@@ -227,29 +227,29 @@ EOF
 out=$(printf '%s\n' "$SC1" 0x5000 "$SC2" 0x9efffe00 "" |
 	menu_run "$tmp/ums.conf" manual_probe 2>&1)
 check "manual [Enter]: re-asked, then cancelled at EOF with nothing saved" \
-	bash -c '[[ $1 == *"Pick 1, 2, 3 or 4."* && $1 == *"Cancelled (no input); nothing saved."* ]]' _ "$out"
+	bash -c '[[ $1 == *"Pick 1, 2, 3, 4 or 5."* && $1 == *"Cancelled (no input); nothing saved."* ]]' _ "$out"
 saved=$(sed -n 's/^SOC=//p' "$tmp/ums.conf")
 check "manual [Enter]: the saved config is untouched (SOC '$saved')" test "$saved" = ums9230
 saved=$(sed -n 's/^FDL1_ADDR=//p' "$tmp/ums.conf")
 check "manual [Enter]: the saved FDL1 address is untouched (got '$saved')" test "$saved" = 0x65000800
 
-# B2-6.1: [4] with loaders under fdl/<chip>/ is refused (path names a chip).
-out=$(printf '%s\n' "$SC1" 0x5000 "$SC2" 0x9efffe00 4 |
+# B2-6.1: [5] with loaders under fdl/<chip>/ is refused (path names a chip).
+out=$(printf '%s\n' "$SC1" 0x5000 "$SC2" 0x9efffe00 5 |
 	menu_run "$tmp/ums.conf" manual_probe 2>&1)
-check "manual [4]+fdl/chip path: refused, nothing saved" \
+check "manual [5]+fdl/chip path: refused, nothing saved" \
 	bash -c '[[ $1 == *"Refusing:"* && $1 == *"Nothing saved"* ]]' _ "$out"
 saved=$(sed -n 's/^EXEC_ADDR=//p' "$tmp/ums.conf")
-check "manual [4]+fdl/chip path: saved EXEC_ADDR untouched (got '$saved')" test "$saved" = 0x65015f08
-# [4] with plain paths (not under fdl/<chip>/) still saves "no stub".
+check "manual [5]+fdl/chip path: saved EXEC_ADDR untouched (got '$saved')" test "$saved" = 0x65015f08
+# [5] with plain paths (not under fdl/<chip>/) still saves "no stub".
 mkdir -p "$tmp/plain"
 cp "$SC1" "$tmp/plain/fdl1.bin"; cp "$SC2" "$tmp/plain/fdl2.bin"
-out=$(printf '%s\n' "$tmp/plain/fdl1.bin" 0x5000 "$tmp/plain/fdl2.bin" 0x9efffe00 4 |
+out=$(printf '%s\n' "$tmp/plain/fdl1.bin" 0x5000 "$tmp/plain/fdl2.bin" 0x9efffe00 5 |
 	menu_run "$tmp/ums.conf" manual_probe 2>&1)
-check "manual [4] plain paths: no chip, no exec stub" has "$out" "RESULT SOC= EXEC_ADDR=0"
+check "manual [5] plain paths: no chip, no exec stub" has "$out" "RESULT SOC= EXEC_ADDR=0"
 saved=$(sed -n 's/^EXEC_ADDR=//p' "$tmp/ums.conf")
-check "manual [4] plain paths: EXEC_ADDR=0 is saved (got '$saved')" test "$saved" = 0
+check "manual [5] plain paths: EXEC_ADDR=0 is saved (got '$saved')" test "$saved" = 0
 menu_run "$tmp/ums.conf" need_loaders >/dev/null 2>&1
-check "manual [4] plain paths: reload is usable, not refused" test $? = 0
+check "manual [5] plain paths: reload is usable, not refused" test $? = 0
 
 # Choosing a chip explicitly still pins that chip's addresses.
 out=$(printf '%s\n' "$SC1" 0x5000 "$SC2" 0x9efffe00 2 |
@@ -328,9 +328,9 @@ out=$(printf '%s\n' "$SC1" 0x5000 "$SC2" 0x9f000000 2 |
 check "manual [2] (G9): an FDL2 address that is not the chip's is refused" \
 	has "$out" "Refusing: FDL2 address 0x9f000000 does not go with that chip (its FDL2 loads at 0x9efffe00)"
 check "manual [2] (G9): nothing saved for it" lacks "$out" "Saved "
-out=$(printf '%s\n' "$tmp/plain/fdl1.bin" 0x65000800 "$tmp/plain/fdl2.bin" 0x9f000000 4 |
+out=$(printf '%s\n' "$tmp/plain/fdl1.bin" 0x65000800 "$tmp/plain/fdl2.bin" 0x9f000000 5 |
 	menu_run "$tmp/ums.conf" manual_probe 2>&1)
-check "manual [4] (G9): an unusual FDL2 address is saved with a warning" \
+check "manual [5] (G9): an unusual FDL2 address is saved with a warning" \
 	bash -c '[[ $1 == *"FDL2 address 0x9f000000 is not 0x9efffe00"* && $1 == *"RESULT SOC= EXEC_ADDR=0"* ]]' _ "$out"
 
 # ----------------------------------------- ums9230 back-fill sets a whole chip
@@ -522,6 +522,62 @@ check "G3: a saved stub with no chip is refused, not sent (rc $rc)" \
 out=$(cd "$tmp" && SPDHOST_EXEC_ADDR=0x65015f48 menu_run "$tmp/stub-nochip.conf" exec_stub_path 0x65015f48 2>&1); rc=$?
 check "G3: SPDHOST_EXEC_ADDR is still the explicit override with no chip (rc $rc)" \
 	bash -c '[[ $2 == 0 && $1 == *custom_exec_no_verify_65015f48.bin ]]' _ "$out" "$rc"
+
+# ------------------------------------------- v2.0: ums312 stub + BYO EXEC_STUB + missing stub
+cat >"$tmp/u312.conf" <<EOF
+FDL1=$root/fdl/ums312/universal/fdl1-dl.bin
+FDL1_ADDR=0x5500
+FDL2=$root/fdl/ums312/universal/fdl2-dl.bin
+FDL2_ADDR=0x9efffe00
+EXEC_ADDR=0x3ee8
+SOC=ums312
+EOF
+out=$(cd "$tmp" && menu_run "$tmp/u312.conf" exec_stub_path 0x3ee8 2>&1); rc=$?
+check "v2.0 ums312: 0x3ee8 resolves ums312's own stub, not ums512's (rc $rc)" \
+	bash -c '[[ $2 == 0 && $1 == */fdl/ums312/custom_exec_no_verify_3ee8.bin ]]' _ "$out" "$rc"
+cat >"$tmp/u512.conf" <<EOF
+FDL1=$root/fdl/ums512/infinix/fdl1-dl.bin
+FDL1_ADDR=0x5500
+FDL2=$root/fdl/ums512/infinix/fdl2-dl.bin
+FDL2_ADDR=0x9efffe00
+EXEC_ADDR=0x3ee8
+SOC=ums512
+EOF
+out=$(cd "$tmp" && menu_run "$tmp/u512.conf" exec_stub_path 0x3ee8 2>&1); rc=$?
+check "v2.0 ums512: 0x3ee8 still resolves ums512's own stub (rc $rc)" \
+	bash -c '[[ $2 == 0 && $1 == */fdl/ums512/custom_exec_no_verify_3ee8.bin ]]' _ "$out" "$rc"
+
+# Arbitrary SOC + BYO EXEC_STUB saved & preserved
+printf 'STUB' >"$tmp/plain/my_stub.bin"
+cat >"$tmp/byo.conf" <<EOF
+FDL1=$tmp/plain/fdl1.bin
+FDL1_ADDR=0x5000
+FDL2=$tmp/plain/fdl2.bin
+FDL2_ADDR=0x9efffe00
+EXEC_ADDR=0x4100
+EXEC_STUB=$tmp/plain/my_stub.bin
+SOC=t616_custom
+EOF
+out=$(cd "$tmp" && menu_run "$tmp/byo.conf" show_addrs 2>&1)
+check "v2.0 BYO: arbitrary SOC=t616_custom preserved on load" \
+	has "$out" "F1=0x5000 F2=0x9efffe00 EX=0x4100 SOC=t616_custom"
+out=$(cd "$tmp" && menu_run "$tmp/byo.conf" exec_stub_path 0x4100 2>&1); rc=$?
+check "v2.0 BYO: EXEC_STUB resolves directly (rc $rc)" \
+	bash -c '[[ $2 == 0 && $1 == "'"$tmp"'/plain/my_stub.bin" ]]' _ "$out" "$rc"
+
+# Missing EXEC_STUB refuses need_loaders_c (never returns 2 to bypass)
+cat >"$tmp/byo-miss.conf" <<EOF
+FDL1=$tmp/plain/fdl1.bin
+FDL1_ADDR=0x5000
+FDL2=$tmp/plain/fdl2.bin
+FDL2_ADDR=0x9efffe00
+EXEC_ADDR=0x4100
+EXEC_STUB=$tmp/plain/deleted_stub.bin
+SOC=t616_custom
+EOF
+out=$(cd "$tmp" && menu_run "$tmp/byo-miss.conf" need_loaders 2>&1); rc=$?
+check "v2.0 BYO: missing EXEC_STUB refuses need_loaders (rc $rc)" \
+	bash -c '[[ $2 == 1 && $1 == *"Refusing: missing custom exec stub:"* ]]' _ "$out" "$rc"
 
 echo
 echo "menu-config: $pass passed, $fail failed"

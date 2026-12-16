@@ -46,16 +46,16 @@ check "C5: ...and 'cd meta && sha256sum -c SHA256SUMS' really fails (why the REA
 # ---- C6: TUTORIAL install commands
 blocks=$tmp/install.sh
 awk '/^## 2\./{s=1} /^## 3\./{s=0} s && /^```sh/{c=1; next} s && /^```/{c=0} c' "$T" >"$blocks"
-check "C6: the install blocks were found (4 TAG/ZIP lines)" \
+check "C6: section 2 includes the install-termux.sh one-liner" \
+	grep -q 'install-termux.sh | bash' "$blocks"
+check "C6: the manual install blocks were found (4 TAG/ZIP lines)" \
 	test "$(grep -cE '^(TAG|ZIP)=' "$blocks")" = 4
 check "C6: the install blocks parse (bash -n)" bash -n "$blocks"
 check "C6: no <placeholder> syntax left" bash -c '! grep -q "<" "$1"' _ "$blocks"
-check "C6: TAG is spdhost-exp-audit6-<7 hex>" \
-	bash -c '[ "$(grep -cE "^TAG=spdhost-exp-audit6-[0-9a-f]{7}$" "$1")" = 2 ]' _ "$blocks"
-check "C6: each ZIP is spdhost-arm{64,32}-static-<the TAG's sha>.zip" \
-	bash -c 'grep "^TAG=" "$1" | sed "s/.*-//" | sort -u >"$1.t"; grep "^ZIP=" "$1" | sed -E "s/.*-([0-9a-f]{7})\.zip$/\1/" | sort -u >"$1.z"
-		[ "$(wc -l <"$1.t")" = 1 ] && cmp -s "$1.t" "$1.z" &&
-		grep -qE "^ZIP=spdhost-arm64-static-[0-9a-f]{7}\.zip$" "$1" && grep -qE "^ZIP=spdhost-arm32-static-[0-9a-f]{7}\.zip$" "$1"' _ "$blocks"
+check "C6: TAG is v2.0.0 (no stale spdhost-exp-audit6 tag)" \
+	bash -c '[ "$(grep -cE "^TAG=v2\.0\.0$" "$1")" = 2 ] && ! grep -q "spdhost-exp-audit6" "$2"' _ "$blocks" "$T"
+check "C6: each ZIP is spdhost-arm{64,32}-static-<7 hex>.zip" \
+	bash -c 'grep -qE "^ZIP=spdhost-arm64-static-[0-9a-f]{7}\.zip$" "$1" && grep -qE "^ZIP=spdhost-arm32-static-[0-9a-f]{7}\.zip$" "$1"' _ "$blocks"
 check "C6: curl fails on a 404 instead of saving the error page (-f)" \
 	bash -c '[ "$(grep -c "curl -fLO" "$1")" = 2 ]' _ "$blocks"
 step4=$(awk '/^## 4\./{s=1} /^## 5\./{s=0} s' "$T")
@@ -72,15 +72,18 @@ stamp_fn=$(awk '/^stamp_tutorial\(\)/,/^}/' "$X")
 mkdir -p "$tmp/pkg"
 check "C6: the stamping helper exists" test -n "$stamp_fn"
 ( unset RELEASE_TAG; export short=abc1234; eval "$stamp_fn"; stamp_tutorial "$root/TUTORIAL.md" >"$tmp/pkg/TUTORIAL.md" )
-check "C6: the shipped TUTORIAL names the build's own tag and zips" \
-	bash -c 'grep -qx "TAG=spdhost-exp-audit6-abc1234" "$1" && grep -qx "ZIP=spdhost-arm64-static-abc1234.zip" "$1" && grep -qx "ZIP=spdhost-arm32-static-abc1234.zip" "$1"' _ "$tmp/pkg/TUTORIAL.md"
+check "C6: the shipped TUTORIAL stamps ZIP= to the build sha and keeps TAG=v2.0.0" \
+	bash -c 'grep -qx "TAG=v2.0.0" "$1" && grep -qx "ZIP=spdhost-arm64-static-abc1234.zip" "$1" && grep -qx "ZIP=spdhost-arm32-static-abc1234.zip" "$1"' _ "$tmp/pkg/TUTORIAL.md"
 check "C6: ...and changes nothing else" \
 	bash -c 'diff <(grep -vE "^(TAG|ZIP)=" "$1") <(grep -vE "^(TAG|ZIP)=" "$2") >/dev/null' _ "$T" "$tmp/pkg/TUTORIAL.md"
-( export RELEASE_TAG=v0.2.0 short=abc1234; eval "$stamp_fn"; stamp_tutorial "$root/TUTORIAL.md" >"$tmp/pkg/TUTORIAL-rel.md" )
+( export RELEASE_TAG=v2.1.0 short=abc1234; eval "$stamp_fn"; stamp_tutorial "$root/TUTORIAL.md" >"$tmp/pkg/TUTORIAL-rel.md" )
 check "C6: RELEASE_TAG stamps TAG= verbatim while keeping ZIP= at short sha" \
-	bash -c 'grep -qx "TAG=v0.2.0" "$1" && grep -qx "ZIP=spdhost-arm64-static-abc1234.zip" "$1" && grep -qx "ZIP=spdhost-arm32-static-abc1234.zip" "$1"' _ "$tmp/pkg/TUTORIAL-rel.md"
+	bash -c 'grep -qx "TAG=v2.1.0" "$1" && grep -qx "ZIP=spdhost-arm64-static-abc1234.zip" "$1" && grep -qx "ZIP=spdhost-arm32-static-abc1234.zip" "$1"' _ "$tmp/pkg/TUTORIAL-rel.md"
 check "C6: RELEASE_TAG changes nothing else" \
 	bash -c 'diff <(grep -vE "^(TAG|ZIP)=" "$1") <(grep -vE "^(TAG|ZIP)=" "$2") >/dev/null' _ "$T" "$tmp/pkg/TUTORIAL-rel.md"
+check "V2.0 docs: no stale spdhost-source / audit6 / brom-hello-diagnostics / no GUI / planned APK / REACQ stub" \
+	bash -c '! grep -qE "spdhost-source|spdhost-exp-audit6|experiment/brom-hello-diagnostics|no GUI|planned APK|REACQ is a stub" "$1" "$2" "$3" "$4"' \
+		_ "$R" "$F" "$T" "$root/docs/cli-reference.md"
 
 echo
 echo "docs-release: $pass passed, $fail failed"

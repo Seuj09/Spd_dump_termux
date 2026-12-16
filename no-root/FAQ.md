@@ -1,13 +1,15 @@
 # spdhost FAQ
 
 ### Do I need root or a PC?
-No. You need Termux, Termux:API (both from F-Droid) and an OTG adapter. See the [tutorial](TUTORIAL.md).
+No. You have two no-root options on an Android host phone with an OTG adapter:
+- **Spdhost Android App (`v1.0.0`):** install the standalone APK (`spdhost-app-1.0.0-*.apk`) and import `fdl-pack-<sha7>.zip` — no Termux required.
+- **Termux CLI (`v2.0.0`):** install Termux and Termux:API (both from F-Droid) and run `install-termux.sh`. See the [tutorial](TUTORIAL.md).
 
 ### Which phones are supported?
-It's tested on Infinix ums9230 (Unisoc T606 family). FDL sets for other ums9230 brands (Tecno, Realme, itel, universal), ums512, and sc9863a (itel, realme) are included but less tested. Please report your results.
+Tested on Infinix ums9230 (Unisoc T606 family). Verified FDL sets are shipped for 4 SoCs: `ums9230` (Infinix, itel, Realme, Tecno, universal + `alternatif/` models), `ums512` (Infinix, Realme), `ums312` (universal), and `sc9863a` (itel, Realme). For any other Unisoc chip, both `menu.sh` (option `[3]` → "another chip", supporting an optional custom `EXEC_STUB=`) and the Android App (**Custom Loaders (BYO)**) let you supply your own FDL1, FDL2, addresses, and optional exec stub. Please report your results.
 
 ### What's the "host" and what's the "target"?
-The host is the phone running Termux. The target is the phone you're flashing, in download mode.
+The host is the phone running Spdhost (Android App or Termux). The target is the phone you're flashing, in download mode.
 
 ### Detection fails or says `check baud: timeout`. What do I do?
 
@@ -55,7 +57,7 @@ Or open **Settings → Apps → Termux:API → Display over other apps** and all
 Run `uname -m`. `aarch64` means arm64, and `armv7l` or `armv8l` means arm32.
 
 ### Which FDL files should I use?
-Pick your **chip first** (menu option 3, or the first-run wizard). Then use your brand's folder under `fdl/<chip>/` (for example `fdl/ums9230/infinix` or `fdl/sc9863a/...`). If your model has its own `alternatif/<model>` folder, use that. `universal` exists **only for ums9230** as a fallback for that chip — do not use a ums9230 loader on sc9863a or ums512.
+Pick your **chip first** (menu option `[3]`, the first-run wizard, or the Android App's Loader picker). Then use your brand's folder under `fdl/<chip>/` (for example `fdl/ums9230/infinix`, `fdl/ums512/realme`, `fdl/ums312/universal`, or `fdl/sc9863a/itel`). If your model has its own `alternatif/<model>` folder, use that. `universal` exists for `ums9230` and `ums312` only — do not mix loaders across chips (even though `ums512` and `ums312` share the same stub address `0x3ee8`, their stub and loader binaries are distinct). For unlisted chips, pick **another chip** in menu `[3]` (or **Custom Loaders** in the Android App) and supply your own FDL1/FDL2/stub files and hex addresses.
 
 ### Where do dumps go?
 The menu prints the folder after each dump (by default `/sdcard/Download`; `backup/` in the unzipped folder without storage permission). Partition images (`NAME.img`) stay alone at the top of that folder, and they are the only files the flash menus [6]/[7]/[9] offer. Everything else goes under `meta/` inside it: `SHA256SUMS`, the parts table (`partition_list.txt`, `partition_bytes.txt`), `dump-manifest.txt`, `partition_*.xml` / `partitions-*.xml`, `sprdpart.bin` / `pgpt.bin`, `misc-slotinfo.img`, Extra [14]'s `*-slota.img` / `*-slotb.img`, the `*-before-*.img` backups (misc, persist, frp, vbmeta), and unlock backups (`meta/unlock-<timestamp>/` holding `splloader.img` and `uboot*.img`). Older dumps that still have those files at the top of the dump folder keep working.

@@ -4,6 +4,7 @@
 spdhost-fdl-index 1
 soc ums9230 fdl1=0x65000800 fdl2=0x9efffe00 stub=0x65015f08 stub_alt=0x65015f48
 soc ums512 fdl1=0x5500 fdl2=0x9efffe00 stub=0x3ee8 stub_alt=0x3f48
+soc ums312 fdl1=0x5500 fdl2=0x9efffe00 stub=0x3ee8 stub_alt=0x3f48
 soc sc9863a fdl1=0x5000 fdl2=0x9efffe00 stub=0x4ee8 stub_alt=0x4f48
 file a06838f71a2e938f4abb66cd80b1ef7992640db8d939d81c093fb60b83849cd9 stub sc9863a 0x4ee8 sc9863a/custom_exec_no_verify_4ee8.bin
 file 0ea41db84596ea42e597150e1018b0de0532c724e3f1463c9501e90ca365d58b stub sc9863a 0x4f48 sc9863a/custom_exec_no_verify_4f48.bin
@@ -13,6 +14,11 @@ file ec087b5dfea37874cd81d5edbc689739f60299841f6fb5622065555dcbebf294 fdl2 sc986
 file 1ae9975131e340aaa56e6310a44fe5fbd64c256c4136be98d7af13809366d75b fdl1 sc9863a 0x5000 sc9863a/realme/fdl1-dl.bin
 file 245bc1b630db80975144a74ceb7f5fa5ed43074f06a82a5f75e104d5d7cbd097 cboot sc9863a - sc9863a/realme/fdl2-cboot.bin
 file 5e2e8fa3e0772dd90177a530e5b83cd82a8e58908477e9d1ef9a188fdec61daa fdl2 sc9863a 0x9efffe00 sc9863a/realme/fdl2-dl.bin
+file 1bc45b7f08611970e77409ab47a5fa69dab24bed0cae5b40d866c05a485ff864 stub ums312 0x3ee8 ums312/custom_exec_no_verify_3ee8.bin
+file 85b4c3c66a9ff18b273fd12392265d08ad9df7a5298be4994a0caef0b4886592 stub ums312 0x3f48 ums312/custom_exec_no_verify_3f48.bin
+file 9aa797c6692b06e411c532e51d00f1df0dce75ef9344e40159633e406e5d17a2 fdl1 ums312 0x5500 ums312/universal/fdl1-dl.bin
+file ac44f8576765c7c1add71fc3aa8cc8ff2d145c22beff659d8a5c321b2dbc2ac4 cboot ums312 - ums312/universal/fdl2-cboot.bin
+file 34ebd7feff45a7df5dd4d7463756a2a8f8dcfc996275e35f36c7c672d3f12e59 fdl2 ums312 0x9efffe00 ums312/universal/fdl2-dl.bin
 file 3def40ed711d28233fd9c9a577558d2943fcda28638bb30307f0e6357f336ce1 stub ums512 0x3ee8 ums512/custom_exec_no_verify_3ee8.bin
 file 8f6d4491fa9b7f251437df91250829264fa7312114df738c7bbead0156f25411 stub ums512 0x3f48 ums512/custom_exec_no_verify_3f48.bin
 file 18b52bc6ce38b64f47130939958c07d9069a0edb8c13e2169ae3eeb5dfdb614b fdl1 ums512 0x5500 ums512/infinix/fdl1-dl.bin
@@ -72,6 +78,7 @@ file e36595eaf07e890c87fd85a806c26cfbc681dfc65781899e51e69000769fd322 fdl1 ums92
 file a5f8000644b06efb6919092ad160a4bf194d0d485a2c502e3fb52dde9872bc4c fdl2 ums9230 0x9efffe00 ums9230/universal/fdl2-dl.bin
 pair sc9863a itel sc9863a/itel/fdl1-dl.bin sc9863a/itel/fdl2-dl.bin
 pair sc9863a realme sc9863a/realme/fdl1-dl.bin sc9863a/realme/fdl2-dl.bin
+pair ums312 universal ums312/universal/fdl1-dl.bin ums312/universal/fdl2-dl.bin
 pair ums512 infinix ums512/infinix/fdl1-dl.bin ums512/infinix/fdl2-dl.bin
 pair ums512 realme ums512/realme/fdl1-dl.bin ums512/realme/fdl2-dl.bin
 pair ums9230 infinix ums9230/infinix/fdl1-dl.bin ums9230/infinix/fdl2-dl.bin

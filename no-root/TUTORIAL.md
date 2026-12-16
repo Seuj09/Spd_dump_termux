@@ -1,4 +1,9 @@
-# spdhost setup tutorial (Termux, no root)
+# spdhost setup tutorial (Termux CLI v2.0.0, no root)
+
+> **Prefer a standalone app without Termux?** Install **Spdhost Android App v1.0.0**
+> (`spdhost-app-1.0.0-release.apk`) and import `fdl-pack-<sha7>.zip` from the
+> [latest GitHub release](https://github.com/Seuj09/Spd_dump_termux/releases/latest).
+> The guide below is for running the **CLI v2.0.0** + `scripts/menu.sh` in Termux.
 
 ## You need
 
@@ -26,19 +31,26 @@ Without these, the USB permission prompt and device handoff can fail or get kill
 
 ## 2. Download and unzip spdhost
 
-Check your Termux architecture with `uname -m`: `aarch64` is 64-bit, `armv7l` or
-`armv8l` is 32-bit.
+### Recommended: one-line installer (auto-detects arm64 vs arm32 + verifies SHA256SUMS)
 
-The commands below fetch the **spdhost-exp-audit6** pre-release of the
-`experiment/brom-hello-diagnostics` branch (not an older `spdhost-exp-audit-f616c0f`,
-`spdhost-exp-audit4-*` or `spdhost-exp-multidev-*` zip — those still have bugs this
-tutorial treats as fixed). Paste them as they are.
+```sh
+curl -fsSL https://raw.githubusercontent.com/Seuj09/Spd_dump_termux/main/no-root/scripts/install-termux.sh | bash
+```
+
+By default `install-termux.sh` fetches the latest stable release (`/releases/latest`, CLI `v2.0.0`), verifies `SHA256SUMS`, and unpacks into `~/spdhost-arm64` or `~/spdhost-arm32`. Pass `--prerelease` for the newest pre-release or `--tag <tag>` for a specific tag.
+
+### Manual download (`v2.0.0` static zips)
+
+Check your Termux architecture with `uname -m`: `aarch64` is 64-bit, `armv7l` or
+`armv8l` is 32-bit. Inside an unpacked release zip, `TAG` and `ZIP` below are
+stamped to that exact build; from the repo, prefer `install-termux.sh` above or
+copy the exact `ZIP` filename from the release page.
 
 **64-bit** (`aarch64`):
 
 ```sh
-TAG=spdhost-exp-audit6-79d7cd0
-ZIP=spdhost-arm64-static-79d7cd0.zip
+TAG=v2.0.0
+ZIP=spdhost-arm64-static-0000000.zip
 curl -fLO "https://github.com/Seuj09/Spd_dump_termux/releases/download/${TAG}/${ZIP}"
 unzip -o "$ZIP" -d ~ && cd ~/spdhost-arm64
 ```
@@ -46,14 +58,14 @@ unzip -o "$ZIP" -d ~ && cd ~/spdhost-arm64
 **32-bit** (`armv7l` or `armv8l`):
 
 ```sh
-TAG=spdhost-exp-audit6-79d7cd0
-ZIP=spdhost-arm32-static-79d7cd0.zip
+TAG=v2.0.0
+ZIP=spdhost-arm32-static-0000000.zip
 curl -fLO "https://github.com/Seuj09/Spd_dump_termux/releases/download/${TAG}/${ZIP}"
 unzip -o "$ZIP" -d ~ && cd ~/spdhost-arm32
 ```
 
 The zip also holds this tutorial, the [FAQ](FAQ.md) and the README. Building from
-source (`make -C no-root`) on the tip of that branch is also fine.
+source (`make -C no-root`) on `main` is also fine.
 
 ## 3. Start the menu
 
@@ -95,20 +107,27 @@ bash scripts/spdhost-usb exec_addr 0x65015f08 fdl/ums9230/custom_exec_no_verify_
 - `boot` is resolved against the live table: on an A/B phone it reads `boot_a` or `boot_b` for the active slot, and on a non-A/B phone it reads plain `boot`. Name a slot explicitly (`boot_b`) only if the `parts` list has it.
 - Swap `boot` for any name from the `parts` list, and the last argument for the output file.
 
-## Other chips: ums512 and sc9863a
+## Other chips: ums512, ums312, sc9863a, and custom BYO loaders
 
-The FDL1 address and the exec stub belong to the chip. Menu option 3 sets all of them when you pick a chip and brand. spdhost refuses a stub that doesn't match the FDL1 address.
+The FDL1 address and the exec stub belong to the chip. Menu option `[3]` sets all of them when you pick a chip and brand (or choose **another chip** to enter custom `FDL1`/`FDL2` paths, addresses, and an optional custom exec stub saved as `EXEC_STUB=`). spdhost refuses a stub that doesn't match the FDL1 address.
 
 | Chip | FDL1 address | Exec stub (hex mode 2) | FDL2 address |
 |---|---|---|---|
 | ums9230 | `0x65000800` | `0x65015f08` (`0x65015f48`) | `0x9efffe00` |
 | ums512 | `0x5500` | `0x3ee8` (`0x3f48`) | `0x9efffe00` |
+| ums312 | `0x5500` | `0x3ee8` (`0x3f48`) | `0x9efffe00` |
 | sc9863a | `0x5000` | `0x4ee8` (`0x4f48`) | `0x9efffe00` |
 
 ums512 (Infinix; `realme` works the same way):
 
 ```sh
 bash scripts/spdhost-usb exec_addr 0x3ee8 fdl/ums512/custom_exec_no_verify_3ee8.bin fdl fdl/ums512/infinix/fdl1-dl.bin 0x5500 fdl fdl/ums512/infinix/fdl2-dl.bin 0x9efffe00 parts
+```
+
+ums312 (`universal`):
+
+```sh
+bash scripts/spdhost-usb exec_addr 0x3ee8 fdl/ums312/custom_exec_no_verify_3ee8.bin fdl fdl/ums312/universal/fdl1-dl.bin 0x5500 fdl fdl/ums312/universal/fdl2-dl.bin 0x9efffe00 parts
 ```
 
 sc9863a (realme; `itel` works the same way):

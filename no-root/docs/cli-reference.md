@@ -40,6 +40,8 @@ sends no exec stub at all. The stub is only looked up in `fdl/<chip>/`.
 spdhost-usb exec_addr 0x65015f08 fdl/ums9230/custom_exec_no_verify_65015f08.bin fdl fdl/ums9230/infinix/fdl1-dl.bin 0x65000800 fdl fdl/ums9230/infinix/fdl2-dl.bin 0x9efffe00 parts
 # ums512 (Infinix)
 spdhost-usb exec_addr 0x3ee8 fdl/ums512/custom_exec_no_verify_3ee8.bin fdl fdl/ums512/infinix/fdl1-dl.bin 0x5500 fdl fdl/ums512/infinix/fdl2-dl.bin 0x9efffe00 parts
+# ums312 (universal)
+spdhost-usb exec_addr 0x3ee8 fdl/ums312/custom_exec_no_verify_3ee8.bin fdl fdl/ums312/universal/fdl1-dl.bin 0x5500 fdl fdl/ums312/universal/fdl2-dl.bin 0x9efffe00 parts
 # sc9863a (realme)
 spdhost-usb exec_addr 0x4ee8 fdl/sc9863a/custom_exec_no_verify_4ee8.bin fdl fdl/sc9863a/realme/fdl1-dl.bin 0x5000 fdl fdl/sc9863a/realme/fdl2-dl.bin 0x9efffe00 parts
 ```
@@ -77,6 +79,15 @@ Handshake and loaders:
 - `keep_charge 0|1` — keep the phone powered between stages instead of letting
   it drop (spd_dump's `keep_charge`). It takes effect on the next `fdl`, which
   is where the loader is told. With no argument it prints the setting.
+- `rawdata 0|1|2` — opt-in raw-data write protocol (default `0`/off on libusb so
+  standard HDLC-disabled writes never regress on OTG hubs). When explicitly set
+  to `1` or `2` and negotiated against `Da_Info` (`bSupportRawData`/`dwFlushSize`),
+  sends `BSL_CMD_ENABLE_RAW_DATA` (`0x28`) and `BSL_CMD_MIDST_RAW_START`/`2`
+  (`0x31`/`0x33`).
+- `nand_id ID` — set the NAND ID for NAND/UBI devices; `ubi<N>m` size notation
+  is supported on NAND reads. On no-table FDL2 (NAND), `dump NAME`, `read-part
+  NAME 0 full`, `check-part`, and `part-size` fall back to `check_partition`
+  probing when `nparts == 0`.
 - `path DIR` — where a command that builds its own output file puts it
   (`wof`/`wov`, `firstmode`). A command given an explicit output path uses that
   path as written.
@@ -368,14 +379,14 @@ first reports 0 sites. A file that is not a DHTB image, one whose header
 offset is zero, and one the header declares shorter than the file are each
 refused with the reason and nothing is written.
 
-`unpac` reads a PAC: `list` prints one line per entry (index, id, name,
-size, offset, flags), `check` verifies both CRC-16 headers and names the
-wrong one (it still exits 0, like the vendor tool), and `extract` writes the
-payloads to `DIR` (the current directory when `-d` is absent). Names are
-`*` and `?` wildcards matched against the file name or the partition id; no
-names means everything. An entry with an empty name, a zero offset or a
-zero size is skipped, and an output name containing `/`, `\` or `:` is
-refused rather than written. `spdhost unpac -d DIR extract FILE.pac '*'`
+`unpac` reads a PAC (supporting 64-bit `H_HISIZE`/`H_LOSIZE` entry sizes):
+`list` prints one line per entry (index, id, name, size, offset, flags),
+`check` verifies both CRC-16 headers, names the wrong one, and exits non-zero on
+mismatch, and `extract` writes the payloads to `DIR` (the current directory when
+`-d` is absent). Names are `*` and `?` wildcards matched against the file name
+or the partition id; no names means everything. An entry with an empty name, a
+zero offset or a zero size is skipped, and an output name containing `/`, `\` or
+`:` is refused rather than written. `spdhost unpac -d DIR extract FILE.pac '*'`
 extracts everything.
 
 ### spdhost caps
@@ -387,6 +398,7 @@ device, reads and writes no files, and ignores the device options and
 
 ```
 caps_format=1
+version=2.0.0
 build_sha=0123456789abcdef0123456789abcdef01234567
 protocol=1
 build_dirty=0
@@ -396,8 +408,11 @@ cap=dry-run
 cap=events
 cap=frp-part
 cap=image-tools
+cap=images-list
 cap=loaders-check
 cap=misc-bytes
+cap=ops-dump
+cap=ops-misc
 cap=pack-slot
 cap=parts-header
 cap=status-file
@@ -411,6 +426,8 @@ end
   `caps_format=1`; a reader checks it, ignores keys and caps it does not know,
   and treats output that does not end with `end` (or a non-zero exit) as no
   caps. `caps_format` changes only if this layout changes.
+- **`version`:** the semantic CLI version (`2.0.0`, also printed by
+  `spdhost --version` and included in the JSON `start` event).
 - **`build_sha`:** the full commit the binary was built from (`make` and the
   cross build stamp it), or `unknown` for a build outside git.
 - **`build_dirty`:** `1` when tracked files differed from that commit at
@@ -457,7 +474,7 @@ USB, no device, and it writes nothing; it reads the files it is asked about
 and `fdl/index`.
 
 ```
-spdhost loaders check [--index FILE] [--soc ums9230|ums512|sc9863a|none]
+spdhost loaders check [--index FILE] [--soc ums9230|ums512|ums312|sc9863a|none]
                       [--exec ADDR|0] [--stub FILE] [--] FDL1 ADDR1 FDL2 ADDR2
 spdhost loaders list   [--index FILE]   # chips and shipped pairs (absolute paths + sha256)
 spdhost loaders verify [--index FILE]   # every indexed file present with its sha256
@@ -667,7 +684,7 @@ does not know. The types:
 
 | `ev` | fields | when |
 |---|---|---|
-| `start` | `build_sha`, `build_dirty`, `protocol`, `pid` | first line |
+| `start` | `version`, `build_sha`, `build_dirty`, `protocol`, `pid` | first line |
 | `session` | `usb`: `fd`, `sock`, `scan` or `dry` | the device is open (or dry-run) |
 | `stage` | `stage`: `brom`, `fdl1`, `fdl2` | the device reached a stage |
 | `cmd` | `name`, `state`: `start`, `ok`, `failed` | each command on the command line |
@@ -755,12 +772,17 @@ For the app (or any other reader):
 Options go before the commands, and never in front of the device path.
 
 ```
+--version         print CLI version (2.0.0) and exit
 --usb-fd N        adopt an already-open usbfs descriptor
---usb-fd-sock PATH take the descriptor from an app's unix socket (see "USB fd socket")
---vid/--pid       desktop enumeration (default 1782:4d00)
+--usb-fd-sock PATH take the descriptor from the Android app's unix socket (see "USB fd socket")
+--vid/--pid       desktop enumeration (default 1782:4d00; validated 0x0001..0xffff)
+--wait N          desktop: poll up to N seconds for the USB device to arrive
+--stage [N]       reconnect to an already-running stage (-r / --reconnect; auto-probes BROM/FDL1/FDL2 + SPRD4)
+--kick            send AUTODLOADER on diag port (1782:4d03) and wait for BootROM (1782:4d00)
+--kickto MODE     send diag mode-switch (0..127) on 1782:4d03 and wait for 1782:4d00
 --timeout MS      bulk timeout (default 1000)
 --step N          partition chunk size, decimal or 0x hex; clamped to 0xf800
-                  and rounded up to a multiple of 0x800 (spd_dump blk_size)
+                  and rounded up to a multiple of 0x800 (spd_dump blk_size; auto 0xf800 on UFS)
 --no-line-state   skip the smartphone line-state control transfer
 --keep-going      a failed read-part is logged and the next command runs
 --yes             skip the typed yes for write/erase/repartition/reboot-*
@@ -810,11 +832,12 @@ given.
 
 ### USB fd socket
 
-`--usb-fd-sock PATH` is how an app (the planned APK) hands spdhost the phone
-without Termux: the app holds the `UsbDeviceConnection`, listens on a
-filesystem-path unix stream socket in its private directory, and starts
-spdhost with this option. Termux users never need it; `spdhost-usb`,
-`--usb-fd` and `TERMUX_USB_FD` work exactly as before.
+`--usb-fd-sock PATH` is how the **Spdhost Android App (`v1.0.0`)** hands
+`libspdhost.so` the phone without Termux: the app holds the
+`UsbDeviceConnection`, listens on a filesystem-path unix stream socket in its
+private directory (`FdSocketServer`), and starts the engine with this option.
+Termux users never need it; `spdhost-usb`, `--usb-fd` and `TERMUX_USB_FD` work
+as before.
 
 ```
 spdhost -> app   connect(PATH); the app's uid must equal spdhost's (SO_PEERCRED),
@@ -823,18 +846,17 @@ spdhost -> app   "HELLO 1\n"
 app -> spdhost   1 byte 'F' carrying the usbfs fd (SCM_RIGHTS)
                  (a byte without an fd, EOF, or nothing within 10 s = refused, exit 1)
 ... the session runs on that fd, exactly as with --usb-fd ...
-spdhost -> app   "REACQ vid=1782\n"   only if a transfer finds the device gone
-app -> spdhost   1 byte 'N', no fd = no (spdhost does not reopen; same as a
-                 failed reopen today). No answer within 5 s also means no.
+spdhost -> app   "REACQ vid=1782\n"   after a post-FDL USB reset if the device dropped off the bus
+app -> spdhost   1 byte 'F' + new fd (SCM_RIGHTS) if reacquired, or 'N' (no fd) on decline/timeout
 spdhost closes the socket when the session ends.
 ```
 
 - PATH must be shorter than 108 bytes (`sun_path`). Use a path socket in an
   app-private directory, not the abstract namespace, and unlink it after the
   session.
-- In this build REACQ is a stub: the app answers `N`, and an fd sent in reply
-  is closed unused. Reconnecting through the socket comes later, after the
-  post-FDL reconnect work (P4) is approved; reacquire never runs mid-hello.
+- Post-FDL `REACQ` allows the Android App to hand over a freshly opened
+  `UsbDeviceConnection` fd if the target re-enumerates after FDL1/FDL2 exec
+  (reacquire never runs mid-BootROM hello).
 - Cannot be combined with `--usb-fd` or `--dry-run` (exit 2). When it is
   given, `TERMUX_USB_FD`/`SPD_USB_FD` are ignored.
 - `--events` reports `"usb":"sock"` in the `session` event.

@@ -1,41 +1,41 @@
-# spdhost
+# spdhost (CLI v2.0.0 & Android App v1.0.0)
 
-A small Unisoc/Spreadtrum download-mode client: one process, one USB device
-per run, no GUI. It talks to a phone in BootROM or FDL over libusb bulk
-transfers. On a phone (Termux, no root) the `spdhost-usb` wrapper takes the
-descriptor from `termux-usb`; on a PC it opens the device node itself.
+A Unisoc/Spreadtrum download-mode client: one process, one USB device per run.
+It talks to a phone in BootROM or FDL over libusb bulk transfers.
+
+- **Android App (`v1.0.0`, no root, no Termux):** standalone Material 3 APK
+  (`spdhost-app-1.0.0-*.apk`) embedding `libspdhost.so` (`arm64-v8a` /
+  `armeabi-v7a`) over `UsbManager` + `--usb-fd-sock`, with verified 4-SoC
+  `fdl-pack` import, BYO custom loaders, `.pac` extraction, SHA-256 dump
+  verification, and `--confirm-plan` write review.
+- **Termux CLI (`v2.0.0`, no root):** static `spdhost` binary + interactive
+  `scripts/menu.sh`; `scripts/spdhost-usb` takes the OTG descriptor from
+  `termux-usb`.
+- **Linux PC (`v2.0.0`):** `./spdhost` opens the device node directly (supports
+  `--wait N`, `--kick`/`--kickto`, `--stage`).
 
 New here? Start with the [setup tutorial](TUTORIAL.md) and the [FAQ](FAQ.md)
 (both are also inside the release zips, next to this README).
 
-Prebuilt static binaries, libusb included, are on the
-[spdhost-source](https://github.com/Seuj09/Spd_dump_termux/releases/tag/spdhost-source)
-release:
+Prebuilt static CLI zips, `fdl-pack-<sha7>.zip`, and the Android App APK are
+published together on the
+[GitHub Releases](https://github.com/Seuj09/Spd_dump_termux/releases) page
+(latest stable: **CLI `v2.0.0` / Android App `v1.0.0`**):
 
-- `spdhost-arm32` for `uname -m` of `armv7l` or `armv8l`
-- `spdhost-arm64` for `aarch64`
+- `spdhost-arm64-static-<sha7>.zip` for `aarch64` Termux
+- `spdhost-arm32-static-<sha7>.zip` for `armv7l` or `armv8l` Termux
+- `spdhost-app-1.0.0-release.apk` (or `-debug.apk`) + `fdl-pack-<sha7>.zip` for the standalone Android App
+- `SHA256SUMS` covering every release artifact
 
-Copy the one that matches the host phone. An arm64 binary will not start on
-a 32-bit phone. The release zip's `spd_dump` is arm64 only; this tree
-replaces it for a 32-bit host.
+Pick the zip that matches the host phone (`uname -m`). An arm64 binary will not
+start on a 32-bit phone. Use the one-line installer below (recommended) or
+download from [Releases](https://github.com/Seuj09/Spd_dump_termux/releases/latest).
+Automated pre-releases (`spdhost-exp-…`) are also published from CI; pass
+`--prerelease` or `--tag <tag>` to `install-termux.sh` to fetch one.
 
-That release is the curated one. Builds made from each commit land as
-pre-releases (`spdhost-exp-…`) on the [Releases
-page](https://github.com/Seuj09/Spd_dump_termux/releases); see
-[Cross-compiling](#cross-compiling-for-a-phone-optional).
-
-```sh
-uname -m
-curl -L -o spdhost https://github.com/Seuj09/Spd_dump_termux/releases/download/spdhost-source/spdhost-arm64
-chmod +x spdhost
-./spdhost --self-test
-cp spdhost "$PREFIX/bin/"
-```
-
-`spdhost-source-arm32-arm64.zip` on the same release has the source tree
-(the C sources, `scripts/menu.sh`, the ums9230 Infinix loaders) for building
-on the phone. The full TomKing `spd_dump` client is vendored separately
-under [`spd_dump/`](spd_dump/) ([TERMUX.md](spd_dump/TERMUX.md)).
+The full TomKing `spd_dump` client is vendored separately under
+[`spd_dump/`](spd_dump/) ([TERMUX.md](spd_dump/TERMUX.md)) and bundled inside
+both static CLI zips.
 
 ## Build
 
@@ -108,13 +108,12 @@ machine only runs the emulated `--self-test` and argument error paths when
 `qemu-arm`/`qemu-aarch64` is installed. **Test the result on the phone
 before publishing it.**
 
-CI does the same on every push to `main` or
-`experiment/brom-hello-diagnostics` that touches `no-root/`, and on demand from
-the Actions tab: `.github/workflows/build.yml` runs the test suite, then
-`make cross`, then publishes both single-architecture zips and the combined one
-as a pre-release tagged `spdhost-exp-<slug>-<short sha>`, with the commit and
-the UTC build date in the description. It proves the binaries build and that
-the emulated checks pass; it never runs them on a phone.
+CI runs the test suite (including ASan+UBSan and Android unit tests/Lint),
+cross-compiles `arm32` + `arm64` static zips and `fdl-pack`, builds the Android
+App APK, and publishes the artifacts on tags (`v*` as Latest release) or
+pre-releases (`spdhost-exp-<slug>-<short sha>`) on pushes to `main` and manual
+dispatch. It proves the binaries build and emulated checks pass; test on
+physical hardware before relying on a build.
 
 ### Tests
 
@@ -266,14 +265,23 @@ tests, and neither can make a plan last longer.
 ## Quick Install (Termux, no root)
 
 Run the installer script to auto-detect `arm64` (`aarch64`) vs `arm32` (`armv7l`/`armv8l`),
-fetch the matching prebuilt static zip, verify its SHA-256, and unpack into `~/spdhost-<arch>`:
+fetch the latest stable release (`/releases/latest`, CLI `v2.0.0`), verify its
+`SHA256SUMS` (refusing unverified downloads by default), and unpack into
+`~/spdhost-<arch>`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Seuj09/Spd_dump_termux/main/no-root/scripts/install-termux.sh | bash
 ```
 
-Pass `--tag <release-tag>` to pin a specific release, or `--help` to inspect options.
+Pass `--tag <release-tag>` to pin a specific release, `--prerelease` for the
+newest pre-release build, or `--help` to inspect all options.
 See [TUTORIAL.md](TUTORIAL.md) for the step-by-step first-time setup and plug-in order.
+
+For phones without Termux, download `spdhost-app-1.0.0-release.apk` (or
+`-debug.apk`) and `fdl-pack-<sha7>.zip` from the
+[latest release](https://github.com/Seuj09/Spd_dump_termux/releases/latest),
+install the APK, and import `fdl-pack-<sha7>.zip` inside the app (or import your
+own FDL files via Custom Loaders).
 
 ## Dump Folder Layout & PAC Extract Safety
 

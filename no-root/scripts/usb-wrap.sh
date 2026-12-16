@@ -10,6 +10,7 @@
 # then call: usb_wrap_main "$@"
 
 usb_wrap_main() {
+	export LC_NUMERIC=C
 	local _bin_name=${USB_WRAP_BIN:?USB_WRAP_BIN required}
 	local _wrap_name=${USB_WRAP_NAME:?USB_WRAP_NAME required}
 	local _bus_env=${USB_WRAP_BUS_ENV:-SPD_USB_BUS}
@@ -144,7 +145,7 @@ usb_wrap_main() {
 	local -a envflag=()
 	local usage
 	usage=$(_usb_wrap_bounded 5 termux-usb -h 2>&1 || true)
-	if [[ $usage == *" -E "* ]]; then
+	if [[ $usage =~ (^|[^A-Za-z0-9_-])-E([^A-Za-z0-9_-]|$) ]]; then
 		envflag=(-E)
 	fi
 
@@ -172,6 +173,7 @@ usb_wrap_main() {
 	bash_bin=$(command -v bash)
 	{
 		printf '#!%s\n' "$bash_bin"
+		printf 'export LC_NUMERIC=C\n'
 		printf 'exec 1>&2\n'
 		printf 'fd=${TERMUX_USB_FD:-${1:-}}\n'
 		printf 'if [ -z "$fd" ]; then\n'
@@ -282,10 +284,8 @@ usb_wrap_main() {
 						echo "found $dev" >&2
 						;;
 				esac
-				if [[ $USB_TAKE_WHY != warm ]]; then
-					_usb_wrap_vibrate 100 >/dev/null 2>&1 &
-					_usb_wrap_toast "$_bin_name: device found" >/dev/null 2>&1 &
-				fi
+				# Do not fire termux-vibrate/termux-toast here: any Termux:API Binder
+				# IPC right before `termux-usb -r -e` races with the USB dialog.
 				break
 			fi
 			if [[ $USB_ACTION == fail ]]; then

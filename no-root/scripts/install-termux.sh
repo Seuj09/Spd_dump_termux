@@ -10,11 +10,13 @@
 #
 # Options:
 #   --arch arm64|arm32   override uname -m auto-detection
-#   --tag TAG            install a specific GitHub release tag (default: latest release)
+#   --tag TAG            install a specific GitHub release tag (default: latest stable release)
+#   --prerelease         install the newest pre-release instead of /releases/latest
 #   --repo OWNER/REPO    GitHub repository (default: Seuj09/Spd_dump_termux)
 #   --dir DIR            parent directory to unpack into (default: $HOME)
 #   --zip FILE           install from a local zip instead of downloading
-#   --sha256 HEX         expected SHA-256 of --zip (verified before unpacking)
+#   --sha256 HEX         expected SHA-256 of --zip or downloaded zip (verified before unpacking)
+#   --allow-unverified   proceed with a loud warning if SHA256SUMS is missing for a remote release
 #   --no-pkg             skip pkg install / termux-setup-storage
 #   --dry-run            print resolved URL/paths and exit without modifying disk
 #   -h, --help           show this help
@@ -23,14 +25,16 @@ set -euo pipefail
 REPO=${SPDHOST_REPO:-Seuj09/Spd_dump_termux}
 ARCH=""
 TAG=""
+PRERELEASE=0
 DEST=${HOME:-/tmp}
 LOCAL_ZIP=""
 EXPECT_SHA=""
+ALLOW_UNVERIFIED=0
 DO_PKG=1
 DRY_RUN=0
 
 usage() {
-	sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
+	awk 'NR>1 { if (/^#/) { sub(/^# ?/, ""); print } else exit }' "$0"
 }
 
 die() {
@@ -40,16 +44,18 @@ die() {
 
 while (( $# > 0 )); do
 	case $1 in
-		--arch)    [[ $# -ge 2 ]] || die "--arch requires a value"; ARCH=$2; shift 2 ;;
-		--tag)     [[ $# -ge 2 ]] || die "--tag requires a value"; TAG=$2; shift 2 ;;
-		--repo)    [[ $# -ge 2 ]] || die "--repo requires a value"; REPO=$2; shift 2 ;;
-		--dir)     [[ $# -ge 2 ]] || die "--dir requires a value"; DEST=$2; shift 2 ;;
-		--zip)     [[ $# -ge 2 ]] || die "--zip requires a value"; LOCAL_ZIP=$2; shift 2 ;;
-		--sha256)  [[ $# -ge 2 ]] || die "--sha256 requires a value"; EXPECT_SHA=$2; shift 2 ;;
-		--no-pkg)  DO_PKG=0; shift ;;
-		--dry-run) DRY_RUN=1; shift ;;
-		-h|--help) usage; exit 0 ;;
-		*)         die "unknown option: $1 (try --help)" ;;
+		--arch)             [[ $# -ge 2 ]] || die "--arch requires a value"; ARCH=$2; shift 2 ;;
+		--tag)              [[ $# -ge 2 ]] || die "--tag requires a value"; TAG=$2; shift 2 ;;
+		--prerelease)       PRERELEASE=1; shift ;;
+		--repo)             [[ $# -ge 2 ]] || die "--repo requires a value"; REPO=$2; shift 2 ;;
+		--dir)              [[ $# -ge 2 ]] || die "--dir requires a value"; DEST=$2; shift 2 ;;
+		--zip)              [[ $# -ge 2 ]] || die "--zip requires a value"; LOCAL_ZIP=$2; shift 2 ;;
+		--sha256)           [[ $# -ge 2 ]] || die "--sha256 requires a value"; EXPECT_SHA=$2; shift 2 ;;
+		--allow-unverified) ALLOW_UNVERIFIED=1; shift ;;
+		--no-pkg)           DO_PKG=0; shift ;;
+		--dry-run)          DRY_RUN=1; shift ;;
+		-h|--help)          usage; exit 0 ;;
+		*)                  die "unknown option: $1 (try --help)" ;;
 	esac
 done
 
@@ -88,17 +94,22 @@ verify_sha256() {
 }
 
 resolve_release_asset() {
-	local api_url json asset_url sums_url
+	local api_url json matches first asset_url sums_url
 	command -v curl >/dev/null 2>&1 || die "curl not found (install with: pkg install curl)"
 	if [[ -n $TAG ]]; then
 		api_url="https://api.github.com/repos/${REPO}/releases/tags/${TAG}"
-	else
+	elif (( PRERELEASE )); then
 		api_url="https://api.github.com/repos/${REPO}/releases?per_page=15"
+	else
+		api_url="https://api.github.com/repos/${REPO}/releases/latest"
 	fi
 	json=$(curl -fsSL -H "Accept: application/vnd.github+json" "$api_url") ||
 		die "could not query GitHub releases at $api_url"
-	# Extract the first matching spdhost-<arch>-static-<sha>.zip URL and sibling SHA256SUMS URL
-	asset_url=$(printf '%s\n' "$json" | grep -oE "https://github\.com/[^\"[:space:]]+/spdhost-${ARCH}-static-[0-9a-f]+\.zip" | head -n 1 || true)
+	# Strictly extract browser_download_url for spdhost-<arch>-static-<ver|sha>.zip
+	matches=$(printf '%s\n' "$json" | grep -oE "\"browser_download_url\"[[:space:]]*:[[:space:]]*\"https://github\.com/[^\"[:space:]]+/spdhost-${ARCH}-static-[A-Za-z0-9._-]+\.zip\"" || true)
+	IFS= read -r first <<<"$matches" || first=""
+	asset_url=${first%\"}
+	asset_url=${asset_url##*\"}
 	[[ -n $asset_url ]] || die "no spdhost-${ARCH}-static-*.zip asset found for ${REPO}${TAG:+ tag $TAG}"
 	sums_url="${asset_url%/*}/SHA256SUMS"
 	printf '%s\n%s\n' "$asset_url" "$sums_url"
@@ -111,7 +122,16 @@ if (( DRY_RUN )); then
 		echo "source=local:$LOCAL_ZIP"
 	else
 		echo "repo=$REPO"
-		echo "tag=${TAG:-latest}"
+		if [[ -n $TAG ]]; then
+			echo "tag=$TAG"
+			echo "channel=tag"
+		elif (( PRERELEASE )); then
+			echo "tag=prerelease"
+			echo "channel=prerelease"
+		else
+			echo "tag=latest"
+			echo "channel=latest"
+		fi
 	fi
 	exit 0
 fi
@@ -139,7 +159,10 @@ if [[ -n $LOCAL_ZIP ]]; then
 		verify_sha256 "$zip_path" "$EXPECT_SHA"
 	fi
 else
-	mapfile -t urls < <(resolve_release_asset)
+	resolved=$(resolve_release_asset) || exit 1
+	mapfile -t urls <<<"$resolved"
+	(( ${#urls[@]} >= 2 )) && [[ -n ${urls[0]:-} && -n ${urls[1]:-} ]] ||
+		die "failed to resolve release asset URL"
 	asset_url=${urls[0]}
 	sums_url=${urls[1]}
 	zip_name=$(basename "$asset_url")
@@ -148,10 +171,19 @@ else
 	curl -fL --progress-bar -o "$zip_path" "$asset_url" || die "download failed: $asset_url"
 	if [[ -n $EXPECT_SHA ]]; then
 		verify_sha256 "$zip_path" "$EXPECT_SHA"
-	elif curl -fsSL -o "$tmp/SHA256SUMS" "$sums_url" 2>/dev/null; then
-		want=$(awk -v f="$zip_name" '($2 == f || $2 ~ ("/" f "$")) { print $1; exit }' "$tmp/SHA256SUMS" || true)
+	else
+		want=""
+		if curl -fsSL -o "$tmp/SHA256SUMS" "$sums_url" 2>/dev/null; then
+			want=$(awk -v f="$zip_name" '{ fn=$2; sub(/^\*/, "", fn); if (fn == f || fn ~ ("/" f "$")) { print $1; exit } }' "$tmp/SHA256SUMS" || true)
+		elif curl -fsSL -o "$tmp/zip.sha256" "${asset_url}.sha256" 2>/dev/null; then
+			want=$(awk '{ print $1; exit }' "$tmp/zip.sha256" || true)
+		fi
 		if [[ $want =~ ^[0-9a-fA-F]{64}$ ]]; then
 			verify_sha256 "$zip_path" "$want"
+		elif (( ALLOW_UNVERIFIED )); then
+			echo "WARNING: SHA256SUMS missing or has no valid entry for $zip_name; continuing because --allow-unverified was passed." >&2
+		else
+			die "SHA256SUMS missing or has no valid entry for $zip_name (refusing unverified download; pass --sha256 HEX or --allow-unverified to override)"
 		fi
 	fi
 fi

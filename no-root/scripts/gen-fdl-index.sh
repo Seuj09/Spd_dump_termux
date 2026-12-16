@@ -19,9 +19,10 @@ gen() {
 	echo "spdhost-fdl-index 1"
 	echo "soc ums9230 fdl1=0x65000800 fdl2=0x9efffe00 stub=0x65015f08 stub_alt=0x65015f48"
 	echo "soc ums512 fdl1=0x5500 fdl2=0x9efffe00 stub=0x3ee8 stub_alt=0x3f48"
+	echo "soc ums312 fdl1=0x5500 fdl2=0x9efffe00 stub=0x3ee8 stub_alt=0x3f48"
 	echo "soc sc9863a fdl1=0x5000 fdl2=0x9efffe00 stub=0x4ee8 stub_alt=0x4f48"
 	local rel soc base kind addr sha dir model
-	declare -A f1addr=([ums9230]=0x65000800 [ums512]=0x5500 [sc9863a]=0x5000)
+	declare -A f1addr=([ums9230]=0x65000800 [ums512]=0x5500 [ums312]=0x5500 [sc9863a]=0x5000)
 	local file_list dir_list
 	file_list=$(cd "$fdl" && find . -type f ! -name index | sed 's#^\./##' | sort)
 	while IFS= read -r rel; do

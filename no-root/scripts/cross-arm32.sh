@@ -235,10 +235,9 @@ chmod +x "$pkg/spdhost" "$pkg/spd_dump/spd_dump" \
 	"$pkg/scripts/menu.sh" "$pkg/scripts/spdhost-usb" "$pkg/scripts/install-termux.sh" \
 	"$pkg/spd_dump/scripts/spd_dump-usb"
 short=$(printf '%s' "$sha" | cut -c1-7)
-# C5/C6 (audit6): README links FAQ.md and TUTORIAL.md, so both ship. The
-# shipped TUTORIAL's TAG=/ZIP= lines name THIS build's release (RELEASE_TAG
-# when set by CI, otherwise the short sha), which a committed file cannot do
-# for its own commit.
+# README links FAQ.md and TUTORIAL.md, so both ship. The shipped TUTORIAL's
+# TAG=/ZIP= lines are stamped with this build's RELEASE_TAG (when set by CI)
+# and short sha, which a committed file cannot know for its own commit.
 stamp_tutorial() {
 	if [[ -n ${RELEASE_TAG:-} ]]; then
 		local esc_tag=${RELEASE_TAG//\\/\\\\}
@@ -247,7 +246,8 @@ stamp_tutorial() {
 		sed -E -e "s|^TAG=.*$|TAG=${esc_tag}|" \
 			-e "/^ZIP=/ s/-[0-9a-f]{7}(\.zip)?\$/-$short\1/" "$1"
 	else
-		sed -E "/^(TAG|ZIP)=/ s/-[0-9a-f]{7}(\.zip)?\$/-$short\1/" "$1"
+		sed -E -e "/^TAG=/ s/-[0-9a-f]{7}\$/-$short/" \
+			-e "/^ZIP=/ s/-[0-9a-f]{7}(\.zip)?\$/-$short\1/" "$1"
 	fi
 }
 stamp_tutorial "$root/TUTORIAL.md" >"$pkg/TUTORIAL.md"

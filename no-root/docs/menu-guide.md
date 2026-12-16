@@ -30,31 +30,36 @@ Phone setup. First: which chip is this phone? ...
 [1] ums9230   FDL1 0x65000800
 [2] sc9863a   FDL1 0x5000
 [3] ums512    FDL1 0x5500
-[4] another chip, or I will type my own loader paths and addresses
-[0] skip for now (it asks again next time; menu [3] also sets this)
+[4] ums312    FDL1 0x5500
+[5] another chip, or type custom loader paths and addresses
+[0] skip for now (menu [3] sets this later)
 Chip (no default):
 ```
 
-Neither question has a default: pressing Enter loads nothing. After ums9230,
-`[1] universal` is the answer when the model is unknown: `fdl/ums9230/universal/`
-holds the generic ums9230 pair (`fdl1-dl.bin` @ `0x65000800`, `fdl2-dl.bin` @
-`0x9efffe00`, exec stub `0x65015f08`). It is not offered for the other chips,
-and it still asks for `yes` before saving, because a wrong chip or address can
-brick the phone. `[2]` picks a shipped brand/model of the chip you named, `[3]`
-takes your own paths. The prompt is skipped
-when a complete loader config is already saved, when stdin is not a terminal
-(so a script or a piped run is never blocked), and when
-`SPDHOST_ALLOW_DEFAULT_FDL=1` applies the shipped ums9230 Infinix pair without
-asking.
+Neither question has a default: pressing Enter loads nothing. After `ums9230`
+or `ums312`, `[1] universal` is offered for generic loaders (`fdl/ums9230/universal/`
+or `fdl/ums312/universal/`). It is not offered for `sc9863a` or `ums512`, and it
+still asks for `yes` before saving, because a wrong chip or address can brick
+the phone. `[2]` picks a shipped brand/model of the chip you named, `[3]` takes
+your own paths. Choosing **another chip** (`[5]`) lets you enter custom `FDL1`
+and `FDL2` files/addresses plus an optional custom BootROM exec stub file and
+hex address (saved as `EXEC_STUB=` and `EXEC_ADDR=` in `~/.spdhost-menu.conf`;
+leave blank for plain BSL EXEC). Arbitrary custom `SOC=` values in the config
+are preserved across launches. The prompt is skipped when a complete loader
+config is already saved, when stdin is not a terminal (so a script or a piped
+run is never blocked), and when `SPDHOST_ALLOW_DEFAULT_FDL=1` applies the
+shipped `ums9230` `infinix` pair without asking.
 
 `[3]` selects a chip and sets its FDL and exec addresses. The shipped pairs
-cover ums9230 (Infinix, Itel, Realme, Tecno, **universal** and the alternatif
-models), ums512 (Infinix, Realme) and sc9863a (Itel, Realme), each with its
-primary exec stub and hex-mode alternate. The addresses are a function of the chip,
-so the saved config is checked against itself on every launch: a config
-whose loaders are one chip's and whose addresses are another's is refused
-with both names. Stale addresses are repaired from the chip, and an empty
-`SOC` beside a loader path is filled in from the path rather than used as a
+cover `ums9230` (Infinix, Itel, Realme, Tecno, **universal** and the `alternatif`
+models), `ums512` (Infinix, Realme), `ums312` (**universal**), and `sc9863a`
+(Itel, Realme), each with its primary exec stub and hex-mode alternate (even
+though `ums512` and `ums312` share the same stub address `0x3ee8`/`0x3f48`,
+each chip resolves its own stub binary). The addresses are a function of the
+chip, so the saved config is checked against itself on every launch: a config
+whose loaders are one chip's and whose addresses are another's is refused with
+both names. Stale addresses are repaired from the chip, and an empty `SOC`
+beside a shipped loader path is filled in from the path rather than used as a
 way around the check.
 
 The dump folder is what `[1]` writes into and `[7]` restores from; the flash
@@ -157,9 +162,8 @@ other folder (the flash/dump folder itself, `~`, a folder with an earlier
 extract) gets a new `pac-extract-<date>-<time>` subfolder and nothing already
 in it is touched. A path that is a file is refused. The extract is staged in
 a hidden folder beside the target and renamed into place, so a failed
-extract leaves nothing behind. `unpac check` exits 0 even on a CRC mismatch, the same as the
-vendor tool, so `[16]` reports the mismatch itself instead of trusting the
-status.
+extract leaves nothing behind. In CLI v2.0.0, `unpac check` exits non-zero on a
+CRC mismatch (and `[16]` also checks the output text for older binaries).
 
 Unlock `[8]` sends nothing until it can see `fdl2-cboot.bin` and a way to
 obtain `spl-unlock.bin` (either beside `FDL1` or built on-device via `spdhost`'s
@@ -175,9 +179,10 @@ brand-level copy.
 the tree. One copy ships per chip and brand (`fdl/<chip>/<brand>/`) and per
 ums9230 `alternatif/<model>/` (11 models, taken from the root release package
 after checking that each model's `fdl1-dl.bin`/`fdl2-dl.bin` match ours byte for
-byte). The generic `universal` set ships none: the vendor zip's copy there was
-byte-identical to its `fdl2-dl.bin`, so it isn't an unlock image, and unlock
-refuses `universal`. Before unlocking, the menu prefers `uboot_<active
+byte). The `ums9230/universal` set ships no `fdl2-cboot.bin` (the vendor zip's
+copy there was byte-identical to its `fdl2-dl.bin`), whereas `ums312/universal`
+ships its own distinct `fdl2-cboot.bin`; as a safety guard, unlock still refuses
+`DEVICE=universal` outright. Before unlocking, the menu prefers `uboot_<active
 slot>.img` from the dump.
 `spl-unlock.bin` is generated from
 your own splloader dump. Each run stores a fresh backup in

@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Part of spdhost menu.sh — sourced by scripts/menu.sh, not executed directly.
 # Single source of truth for SoC addresses, exec stubs, brands, and shipped FDL
-# pairs: reads fdl/index when present, falling back to the built-in 3-SoC table
+# pairs: reads fdl/index when present, falling back to the built-in 4-SoC table
 # for synthetic test fixtures that create minimal fdl/<soc>/ trees without an index.
 
 pkg_fdl_root() {
@@ -17,6 +17,7 @@ declare -A _FDL_SOC_FDL2=()
 declare -A _FDL_SOC_STUB=()
 declare -A _FDL_SOC_STUB_ALT=()
 declare -A _FDL_STUB_SOC=()
+declare -A _FDL_STUB_SOCS=()
 declare -A _FDL_PAIR_FDL1=()
 declare -A _FDL_PAIR_FDL2=()
 declare -A _FDL_SOC_BRANDS=()
@@ -24,36 +25,46 @@ declare -A _FDL_ALT_MODELS=()
 _FDL_SOC_LIST=()
 
 _fdl_index_seed_builtin() {
-	_FDL_SOC_LIST=(ums9230 sc9863a ums512)
+	_FDL_SOC_LIST=(ums9230 sc9863a ums512 ums312)
 	_FDL_SOC_FDL1=(
 		[ums9230]=0x65000800
 		[sc9863a]=0x5000
 		[ums512]=0x5500
+		[ums312]=0x5500
 	)
 	_FDL_SOC_FDL2=(
 		[ums9230]=0x9efffe00
 		[sc9863a]=0x9efffe00
 		[ums512]=0x9efffe00
+		[ums312]=0x9efffe00
 	)
 	_FDL_SOC_STUB=(
 		[ums9230]=0x65015f08
 		[sc9863a]=0x4ee8
 		[ums512]=0x3ee8
+		[ums312]=0x3ee8
 	)
 	_FDL_SOC_STUB_ALT=(
 		[ums9230]=0x65015f48
 		[sc9863a]=0x4f48
 		[ums512]=0x3f48
+		[ums312]=0x3f48
 	)
 	_FDL_STUB_SOC=(
 		[65015f08]=ums9230 [65015f48]=ums9230
 		[4ee8]=sc9863a     [4f48]=sc9863a
 		[3ee8]=ums512      [3f48]=ums512
 	)
+	_FDL_STUB_SOCS=(
+		[65015f08]="ums9230"       [65015f48]="ums9230"
+		[4ee8]="sc9863a"           [4f48]="sc9863a"
+		[3ee8]="ums512 ums312"     [3f48]="ums512 ums312"
+	)
 	_FDL_SOC_BRANDS=(
 		[ums9230]="infinix itel realme tecno universal"
 		[sc9863a]="itel realme"
 		[ums512]="infinix realme"
+		[ums312]="universal"
 	)
 }
 
@@ -70,6 +81,7 @@ fdl_index_load() {
 	_FDL_SOC_STUB=()
 	_FDL_SOC_STUB_ALT=()
 	_FDL_STUB_SOC=()
+	_FDL_STUB_SOCS=()
 	_FDL_PAIR_FDL1=()
 	_FDL_PAIR_FDL2=()
 	_FDL_SOC_BRANDS=()
@@ -108,8 +120,12 @@ fdl_index_load() {
 				_FDL_SOC_STUB[$a]=$s1
 				_FDL_SOC_STUB_ALT[$a]=$s2
 				local h1=${s1,,} h2=${s2,,}
-				_FDL_STUB_SOC[${h1#0x}]=$a
-				_FDL_STUB_SOC[${h2#0x}]=$a
+				h1=${h1#0x}
+				h2=${h2#0x}
+				[[ -n ${_FDL_STUB_SOC[$h1]:-} ]] || _FDL_STUB_SOC[$h1]=$a
+				[[ -n ${_FDL_STUB_SOC[$h2]:-} ]] || _FDL_STUB_SOC[$h2]=$a
+				_FDL_STUB_SOCS[$h1]="${_FDL_STUB_SOCS[$h1]:+${_FDL_STUB_SOCS[$h1]} }$a"
+				_FDL_STUB_SOCS[$h2]="${_FDL_STUB_SOCS[$h2]:+${_FDL_STUB_SOCS[$h2]} }$a"
 				;;
 			pair)
 				# pair SOC MODEL FDL1 FDL2
@@ -169,7 +185,7 @@ soc_list() {
 	local -A emitted=()
 	fdl_index_load
 	# Pin shipped SoCs in menu-stable order, then append any additional SoCs from fdl/index.
-	for s in ums9230 sc9863a ums512; do
+	for s in ums9230 sc9863a ums512 ums312; do
 		if [[ -n ${_FDL_SOC_FDL1[$s]:-} ]]; then
 			printf '%s\n' "$s"
 			emitted[$s]=1
@@ -211,9 +227,27 @@ path_soc() {
 	return 0
 }
 
+# True when SOC ships an exec stub at hex address EA (primary or alt).
+soc_has_stub() {
+	local soc=$1 ea=$2 s1 s2
+	[[ -n $soc && -n $ea ]] || return 1
+	fdl_index_load
+	s1=${_FDL_SOC_STUB[$soc]:-}
+	s2=${_FDL_SOC_STUB_ALT[$soc]:-}
+	[[ -n $s1 ]] || return 1
+	[[ ${ea,,} == "${s1,,}" || ${ea,,} == "${s2,,}" ]]
+}
+
 # SoC whose exec stub is at this address, or nothing.
+# Prefer an explicit SOC argument when it owns the stub address so chips that
+# share a stub address (ums512 / ums312) stay distinct.
 exec_soc_name() {
-	local a=$1
+	local a=$1 pref=${2:-}
+	[[ -n $a ]] || return 0
+	if [[ -n $pref ]] && soc_has_stub "$pref" "$a"; then
+		printf '%s\n' "$pref"
+		return 0
+	fi
 	a=${a,,}
 	a=${a#0x}
 	fdl_index_load

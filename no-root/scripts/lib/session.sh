@@ -19,7 +19,7 @@ exec_addr_value() {
 		v=$SPDHOST_EXEC_ADDR
 	elif [[ -n $EXEC_ADDR ]]; then
 		v=$EXEC_ADDR
-	elif [[ -n ${SOC:-} ]]; then
+	elif [[ -n ${SOC:-} ]] && soc_known "$SOC"; then
 		v=$EXEC_ADDR_DEFAULT
 	else
 		v=0
@@ -34,9 +34,19 @@ exec_stub_path() {
 	local ea=$1 hex name d chip here
 	local -a places=()
 	[[ $ea =~ ^0[xX][0-9a-fA-F]+$ ]] || return 1
+	if [[ -n ${EXEC_STUB:-} ]] &&
+	   [[ -z ${SPDHOST_EXEC_ADDR+set} || ${SPDHOST_EXEC_ADDR,,} == "${EXEC_ADDR,,}" ]]; then
+		if [[ -f $EXEC_STUB ]]; then
+			printf '%s\n' "$EXEC_STUB"
+			return 0
+		fi
+		echo "missing custom exec stub: $EXEC_STUB (exec_addr $ea)." >&2
+		echo "Pick loaders in option 3, or set SPDHOST_EXEC_ADDR=0 to use BSL EXEC." >&2
+		return 1
+	fi
 	hex=$(printf '%x' "$((ea))" 2>/dev/null) || return 1
 	name="custom_exec_no_verify_${hex}.bin"
-	chip=$(exec_soc_name "$ea")
+	chip=$(exec_soc_name "$ea" "${SOC:-}")
 	if [[ -z $chip ]]; then
 		echo "no $name: exec_addr $ea is no shipped chip's stub address (stubs live in fdl/<chip>/)." >&2
 		echo "Set SPDHOST_EXEC_ADDR=0 to use BSL EXEC, or pick the chip in option 3." >&2

@@ -13,6 +13,7 @@ FDL1_ADDR=$FDL1_ADDR
 FDL2=$FDL2
 FDL2_ADDR=$FDL2_ADDR
 EXEC_ADDR=$EXEC_ADDR
+EXEC_STUB=$EXEC_STUB
 SOC=$SOC
 DEVICE=$DEVICE
 BOOT_AFTER=$BOOT_AFTER
@@ -41,8 +42,11 @@ load_config() {
 			EXEC_ADDR)
 				[[ $val =~ ^(0[xX][0-9a-fA-F]+|0|off)$ ]] && EXEC_ADDR=$val
 				;;
+			EXEC_STUB)
+				[[ -n $val ]] && EXEC_STUB=$val
+				;;
 			SOC)
-				soc_known "$val" && SOC=$val
+				[[ $val =~ ^[A-Za-z0-9._-]+$ ]] && SOC=$val
 				;;
 			DEVICE)
 				[[ $val =~ ^[A-Za-z0-9._/+-]+$ ]] && DEVICE=$val
@@ -80,7 +84,6 @@ config_chip_check() {
 	fi
 	ps=${ps1:-$ps2}
 	if [[ -n ${SOC:-} ]]; then
-		soc_profile "$SOC" || return 0
 		if [[ -n $ps && $ps != "$SOC" ]]; then
 			CONFIG_CHIP_ERROR="SOC=$SOC but the loaders are $ps"
 			{
@@ -92,6 +95,7 @@ config_chip_check() {
 			} >&2
 			return 0
 		fi
+		soc_profile "$SOC" || return 0
 	elif [[ -n $ps ]]; then
 		soc_profile "$ps" || return 0
 		SOC=$ps
@@ -163,23 +167,25 @@ apply_ums9230_infinix_defaults() {
 	FDL2_ADDR=$FDL2_ADDR_DEFAULT
 	if soc_profile ums9230; then
 		SOC=ums9230
+		DEVICE=infinix
 		EXEC_ADDR=$EXEC_ADDR_DEFAULT
+		EXEC_STUB=""
 	fi
 	CONFIG_CHIP_ERROR=""
 }
 
 wizard_apply_universal() {
-	local root pair=()
+	local soc=${1:-ums9230} root pair=()
 	root=$(pkg_fdl_root) || { echo "No fdl/ directory next to this menu." >&2; return 1; }
-	mapfile -t pair < <(shipped_fdl_pair "$root" ums9230 universal || true)
+	mapfile -t pair < <(shipped_fdl_pair "$root" "$soc" universal || true)
 	if (( ${#pair[@]} != 2 )); then
-		echo "The universal ums9230 loaders are missing from fdl/ums9230/universal/." >&2
+		echo "The universal $soc loaders are missing from fdl/$soc/universal/." >&2
 		return 1
 	fi
 	local old_fdl1=${SOC_FDL1_ADDR:-} old_fdl2=${SOC_FDL2_ADDR:-}
 	local old_exec=$EXEC_ADDR_DEFAULT old_alt=$EXEC_ADDR_ALT
-	soc_profile ums9230 || return 1
-	if ! loaders_check_c "${pair[0]}" "$SOC_FDL1_ADDR" "${pair[1]}" "$SOC_FDL2_ADDR" ums9230 \
+	soc_profile "$soc" || return 1
+	if ! loaders_check_c "${pair[0]}" "$SOC_FDL1_ADDR" "${pair[1]}" "$SOC_FDL2_ADDR" "$soc" \
 		"$EXEC_ADDR_DEFAULT" && [[ -n $LOADERS_CHECK_REASON ]]; then
 		echo "Refusing: $LOADERS_CHECK_REASON. Nothing changed." >&2
 		SOC_FDL1_ADDR=$old_fdl1 SOC_FDL2_ADDR=$old_fdl2
@@ -199,9 +205,10 @@ wizard_apply_universal() {
 	FDL2=${pair[1]}
 	FDL1_ADDR=$SOC_FDL1_ADDR
 	FDL2_ADDR=$SOC_FDL2_ADDR
-	SOC=ums9230
+	SOC=$soc
 	DEVICE=universal
 	EXEC_ADDR=$EXEC_ADDR_DEFAULT
+	EXEC_STUB=""
 	CONFIG_CHIP_ERROR=""
 	save_config
 	echo "Saved $SOC $DEVICE to $CONFIG"
@@ -256,8 +263,8 @@ setup_wizard() {
 		return 0
 	fi
 	echo "Chip $soc. Which loaders?"
-	if [[ $soc == ums9230 ]]; then
-		echo "[1] universal (generic ums9230 loaders; try this if you do not know the model)"
+	if [[ $soc == ums9230 || $soc == ums312 ]]; then
+		echo "[1] universal (generic $soc loaders; try this if you do not know the model)"
 	fi
 	echo "[2] pick a shipped model by brand"
 	echo "[3] type my own loader paths and addresses"
@@ -269,8 +276,8 @@ setup_wizard() {
 	choice=$(trim_ws "$choice")
 	case $choice in
 		1)
-			if [[ $soc == ums9230 ]]; then
-				wizard_apply_universal
+			if [[ $soc == ums9230 || $soc == ums312 ]]; then
+				wizard_apply_universal "$soc"
 			else
 				echo "Not a choice for $soc. Skipped; menu [3] sets the loaders later."
 			fi
@@ -320,7 +327,7 @@ ask_file() {
 configure_loaders_manual() {
 	local _v rc
 	local -A _snap=()
-	for _v in FDL1 FDL1_ADDR FDL2 FDL2_ADDR SOC DEVICE EXEC_ADDR SOC_FDL1_ADDR \
+	for _v in FDL1 FDL1_ADDR FDL2 FDL2_ADDR SOC DEVICE EXEC_ADDR EXEC_STUB SOC_FDL1_ADDR \
 		SOC_FDL2_ADDR EXEC_ADDR_DEFAULT EXEC_ADDR_ALT CONFIG_CHIP_ERROR; do
 		_snap[$_v]=${!_v-}
 	done
@@ -335,7 +342,7 @@ configure_loaders_manual() {
 }
 
 configure_loaders_manual_body() {
-	local preset=${1:-} choice ea nf1 na1 nf2 na2 ps1 ps2 who soc i n other choices line
+	local preset=${1:-} choice ea nf1 na1 nf2 na2 nstub="" nea="" ps1 ps2 who soc i n other choices line stub_arg=""
 	local -a socs=()
 	mapfile -t socs < <(soc_list)
 	other=$(( ${#socs[@]} + 1 ))
@@ -357,7 +364,7 @@ configure_loaders_manual_body() {
 			n=$((n + 1))
 		done
 		echo "$line"
-		echo "[$other] another chip: no exec stub (plain BSL EXEC)"
+		echo "[$other] another chip (plain BSL EXEC, or optional custom exec stub)"
 		choices="1"
 		for (( i = 2; i < other; i++ )); do choices+=", $i"; done
 		choices+=" or $other"
@@ -389,9 +396,24 @@ configure_loaders_manual_body() {
 			echo "Nothing saved. Use option 3's shipped models, or type the chip's own address." >&2
 			return 1
 		fi
-	elif (( na2 != 0x9efffe00 )); then
-		echo "warning: FDL2 address $na2 is not 0x9efffe00, which every shipped chip uses." >&2
-		echo "Saving it because you picked 'another chip'; verify it against your phone's flash tool." >&2
+	else
+		if (( na2 != 0x9efffe00 )); then
+			echo "warning: FDL2 address $na2 is not 0x9efffe00, which every shipped chip uses." >&2
+			echo "Saving it because you picked 'another chip'; verify it against your phone's flash tool." >&2
+		fi
+		echo "Optional: BootROM exec stub file (leave blank for none / plain BSL EXEC)."
+		if read -r -e -p "Exec stub file [none]: " nstub; then
+			nstub=$(trim_ws "$nstub")
+		else
+			nstub=""
+		fi
+		if [[ -n $nstub ]]; then
+			if [[ ! -f $nstub ]]; then
+				echo "No such file: $nstub. Nothing saved." >&2
+				return 1
+			fi
+			nea=$(ask_addr "Exec stub address (e.g. 0x3ee8):") || return 1
+		fi
 	fi
 	FDL1=$nf1
 	FDL1_ADDR=$na1
@@ -400,9 +422,11 @@ configure_loaders_manual_body() {
 	if [[ -n $soc ]]; then
 		SOC=$soc
 		EXEC_ADDR=$EXEC_ADDR_DEFAULT
+		EXEC_STUB=""
 	else
 		SOC=""
-		EXEC_ADDR=0
+		EXEC_STUB=$nstub
+		EXEC_ADDR=${nea:-0}
 	fi
 	ea=$(exec_addr_value || true)
 	ps1=$(path_soc "$nf1")
@@ -413,7 +437,7 @@ configure_loaders_manual_body() {
 		return 1
 	fi
 	ps1=${ps1:-$ps2}
-	who=$(exec_soc_name "$ea")
+	who=$(exec_soc_name "$ea" "${SOC:-}")
 	if [[ -n $ps1 && -n $SOC && $SOC != "$ps1" ]]; then
 		echo "Refusing: the loaders are ${ps1}'s but you picked $SOC." >&2
 		echo "Nothing saved." >&2
@@ -424,13 +448,15 @@ configure_loaders_manual_body() {
 		echo "Nothing saved. Pick that chip, or use loaders outside fdl/<chip>/." >&2
 		return 1
 	fi
-	if [[ -n $ps1 && -n $who && $who != "$ps1" ]]; then
+	if [[ -n $ps1 && -n $who && $who != "$ps1" ]] && ! soc_has_stub "$ps1" "$ea"; then
 		echo "Refusing: exec_addr ${ea} is ${who}'s stub but the loaders are ${ps1}'s." >&2
 		echo "Nothing saved." >&2
 		return 1
 	fi
-	if ! loaders_check_c "$nf1" "$na1" "$nf2" "$na2" "${SOC:-none}" "$ea" \
-		"$( [[ -n $ea ]] && exec_stub_path "$ea" 2>/dev/null )"; then
+	if [[ -n $ea ]]; then
+		stub_arg=${EXEC_STUB:-$(exec_stub_path "$ea" 2>/dev/null || true)}
+	fi
+	if ! loaders_check_c "$nf1" "$na1" "$nf2" "$na2" "${SOC:-none}" "$ea" "$stub_arg"; then
 		if [[ -n $LOADERS_CHECK_REASON ]]; then
 			echo "Refusing: $LOADERS_CHECK_REASON." >&2
 			echo "Nothing saved." >&2
@@ -440,7 +466,7 @@ configure_loaders_manual_body() {
 	DEVICE=""
 	CONFIG_CHIP_ERROR=""
 	save_config
-	echo "Saved $CONFIG (chip ${SOC:-unset}, exec ${ea:-disabled})"
+	echo "Saved $CONFIG (chip ${SOC:-unset}, exec ${ea:-disabled}${EXEC_STUB:+, stub $EXEC_STUB})"
 }
 
 select_shipped_model() {
@@ -555,6 +581,7 @@ select_shipped_model() {
 	FDL1_ADDR=$SOC_FDL1_ADDR
 	FDL2_ADDR=$SOC_FDL2_ADDR
 	EXEC_ADDR=$EXEC_ADDR_DEFAULT
+	EXEC_STUB=""
 	CONFIG_CHIP_ERROR=""
 	save_config
 	echo "Saved $SOC $DEVICE to $CONFIG"
@@ -604,12 +631,23 @@ loaders_check_c() {
 }
 
 loaders_check_current() {
-	local ea stub=""
+	local ea stub="" check_soc=""
 	ea=$(exec_addr_value 2>/dev/null) || ea=
 	if [[ -n $ea ]]; then
-		stub=$(exec_stub_path "$ea" 2>/dev/null) || return 2
+		if ! stub=$(exec_stub_path "$ea" 2>&1); then
+			LOADERS_CHECK_REASON=${stub%%$'\n'*}
+			[[ -n $LOADERS_CHECK_REASON ]] || LOADERS_CHECK_REASON="exec stub for $ea is missing or invalid"
+			return 1
+		fi
 	fi
-	loaders_check_c "$FDL1" "$FDL1_ADDR" "$FDL2" "$FDL2_ADDR" "${SOC:-}" "$ea" "$stub"
+	if [[ -n ${SOC:-} ]]; then
+		if soc_known "$SOC"; then
+			check_soc=$SOC
+		else
+			check_soc=none
+		fi
+	fi
+	loaders_check_c "$FDL1" "$FDL1_ADDR" "$FDL2" "$FDL2_ADDR" "$check_soc" "$ea" "$stub"
 }
 
 need_loaders() {

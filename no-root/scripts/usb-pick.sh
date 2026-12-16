@@ -12,6 +12,8 @@
 # missing vendor, and only when the directory is readable. SPD_USB_NO_SYSFS=1
 # skips that. An unreadable sysfs does not change the path-only choice.
 
+export LC_NUMERIC=C
+
 usb_now_ms() {
 	if [[ -n ${EPOCHREALTIME-} ]]; then
 		awk -v t="$EPOCHREALTIME" 'BEGIN { printf "%d", t * 1000 }'

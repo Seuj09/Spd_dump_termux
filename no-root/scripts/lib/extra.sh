@@ -210,12 +210,12 @@ pac_extract_action() {
 			out=$("$bin" unpac check "$pac" 2>&1)
 			rc=$?
 			printf '%s\n' "$out"
-			if (( rc != 0 )); then
-				echo "unpac check failed (exit $rc)." >&2
-				return 1
-			fi
 			if [[ $out == *"(expected"* ]]; then
 				echo "MISMATCH: this pac is corrupt or truncated." >&2
+				return 1
+			fi
+			if (( rc != 0 )); then
+				echo "unpac check failed (exit $rc)." >&2
 				return 1
 			fi
 			echo "CRCs match."

@@ -166,7 +166,7 @@ check "[wizard] the default pair is announced on stderr" \
 got "[wizard] the default path picks the Infinix FDL1" "$tmp/res" FDL1 "$inf/fdl1-dl.bin"
 got "[wizard] the default path picks the Infinix FDL2" "$tmp/res" FDL2 "$inf/fdl2-dl.bin"
 got "[wizard] the default path keeps the ums9230 chip" "$tmp/res" SOC ums9230
-got "[wizard] the default path leaves the model unset" "$tmp/res" DEVICE ""
+got "[wizard] the default path sets model infinix" "$tmp/res" DEVICE infinix
 
 echo
 echo "menu-wizard: $pass passed, $fail failed"

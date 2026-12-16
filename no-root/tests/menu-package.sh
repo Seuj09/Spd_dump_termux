@@ -61,7 +61,7 @@ ck "[1] backup/ carries its README so an empty folder is self-explaining" $?
 # every SoC's exec stub (both hex-mode addresses) must be there.
 echo
 echo "fdl/ (menu [3] loaders, ready(), hex mode)"
-for soc in ums9230 sc9863a ums512; do
+for soc in ums9230 sc9863a ums512 ums312; do
 	while read -r brand; do
 		[[ -n $brand ]] || continue
 		mapfile -t pair < <(shipped_fdl_pair "$(pkg_fdl_root)" "$soc" "$brand" "" || true)
@@ -71,10 +71,17 @@ for soc in ums9230 sc9863a ums512; do
 		# one is a brand whose unlock refuses. The reference ships one per
 		# model and the menu offers exactly its chip+brand set.
 		if [[ $brand == universal ]]; then
-			# M2: the vendor "cboot" here was byte-identical to fdl2-dl.bin;
-			# it is not shipped and unlock refuses universal outright.
-			[[ ! -e $(dirname "${pair[0]}")/fdl2-cboot.bin ]]
-			ck "[8] $soc/universal ships NO fdl2-cboot.bin (it was only fdl2-dl.bin)" $?
+			if [[ $soc == ums9230 ]]; then
+				# M2: the vendor "cboot" here was byte-identical to fdl2-dl.bin;
+				# it is not shipped and unlock refuses universal outright.
+				[[ ! -e $(dirname "${pair[0]}")/fdl2-cboot.bin ]]
+				ck "[8] $soc/universal ships NO fdl2-cboot.bin (it was only fdl2-dl.bin)" $?
+			else
+				# ums312/universal ships a genuine distinct fdl2-cboot.bin (not fdl2-dl.bin).
+				[[ -f $(dirname "${pair[0]}")/fdl2-cboot.bin ]] &&
+					! cmp -s "$(dirname "${pair[0]}")/fdl2-cboot.bin" "${pair[1]}"
+				ck "[8] $soc/universal has its own distinct fdl2-cboot.bin" $?
+			fi
 			continue
 		fi
 		[[ -f $(dirname "${pair[0]}")/fdl2-cboot.bin ]]

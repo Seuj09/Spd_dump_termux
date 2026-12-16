@@ -25,6 +25,7 @@ FDL2_ADDR_DEFAULT=0x9efffe00
 EXEC_ADDR_DEFAULT=0x65015f08
 EXEC_ADDR_ALT=0x65015f48
 EXEC_ADDR=""
+EXEC_STUB=""
 INPUT_DIR=""
 BOOT_AFTER=reset
 
@@ -105,11 +106,11 @@ while true; do
 	cls
 	_ea=$(exec_addr_value || true)
 	echo "=========================================="
-	echo "  spdhost — Unisoc Flash Tool (no-root)"
+	echo "  spdhost v2.0.0 — Unisoc Flash Tool (no-root)"
 	echo "=========================================="
 	echo "Chip         : ${SOC:-unset}"
 	echo "Model        : ${DEVICE:-unset} (${FDL1:+loaders set}${FDL1:-no loaders})"
-	echo "Hex mode     : ${_ea:-disabled}"
+	echo "Hex mode     : ${_ea:-disabled}${EXEC_STUB:+ (custom: $(basename "$EXEC_STUB"))}"
 	echo "After action : $BOOT_AFTER"
 	if [[ $INPUT_DIR == "$DUMP_DIR" ]]; then
 		echo "Folders      : $(storage_describe) (dump + flash: $INPUT_DIR)"

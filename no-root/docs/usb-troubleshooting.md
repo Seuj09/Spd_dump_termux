@@ -27,11 +27,15 @@ already-attached path with no vendor, stay the old rules, so a Termux:API
 that prints only paths is unchanged. `SPD_USB_NO_SYSFS=1` skips the sysfs
 read. An explicit `/dev/bus/usb/N/M` argument skips the wait entirely.
 
-The wake lock is taken *after* detection, not before the wait — that is the
-known-good build's order, and the wrapper's job while waiting is to be ready
-to spawn `termux-usb` the moment the device appears. The device-found toast
-and buzz still fire there, but backgrounded (`&`), so they never sit on that
-path; `SPD_USB_NOTIFY=0` turns both off.
+The wake lock is taken *before* the wait loop (after argument/binary validation,
+so error paths never hold a lock, and completely off the detection →
+`termux-usb -r -e` critical path). Set `SPD_WAKE_LOCK=0` to skip it.
+Device-found toast and vibrate are intentionally *not* fired right before
+`termux-usb -r -e`, because any Termux:API Binder IPC there races with the USB
+permission dialog; toast and vibrate still fire after the session finishes
+(`SPD_USB_NOTIFY=0` turns both off). Both `usb-wrap.sh` and `usb-pick.sh`
+export `LC_NUMERIC=C` so timing/sleep calculations never break on comma-decimal
+locales.
 
 Stay in the package root so `scripts/spdhost-usb` finds `./spdhost`. Set
 `SPDHOST_BROM_TRACE=1` for claim→try breadcrumbs (`brom: open/claim`,
@@ -121,7 +125,7 @@ one piece of traffic that is **on by default**:
   line-state and before the first `0x7e`;
 - `SET_CONFIGURATION(1)` when the device reports configuration 0;
 - a zero-length OUT packet after any bulk write that exactly fills a 512-byte
-  high-speed packet.
+  high-speed or 64-byte full-speed packet.
 
 That default is the known-good build's. The vendor reference
 (`spd_dump/common.c`) sends none of them, and a release was cut that followed
@@ -141,25 +145,20 @@ are the places where spdhost knowingly does something else:
 
 - **The verbs that only make sense inside spd_dump's own debug loop are not
   ported**: `send`, `write_flash`, `write_word`, `sendloop`, `end_data`,
-  `rawdata`, `transcode`, `disable_transcode`, `blk_size`/`bs`,
-  `fblk_size`/`fbs`, `nand_id`, `read_pactime`, `baudrate`, `slot`, `timeout`
-  and `verbose`. Each is either a raw packet injector, a knob our CLI already
-  has as an option (`--timeout`, `--verbose`, `--step`), or, in the case of
-  `baudrate`, compiled out of spd_dump itself under `USE_LIBUSB` (`spd_dump.c`
-  line 794). Transcode and the loader's raw-data mode are still *honoured* —
-  they are read from `Da_Info` and acted on where the reference acts on them
-  (`DISABLE_TRANSCODE` after FDL2) — they just cannot be toggled by hand.
-- **`--kick` and `--kickto N` are not ported.** spd_dump opens its diag port
-  (`boot_diag`/`cali_diag`/`dl_diag`) and writes a 10-byte mode-switch packet to
-  it (`ChangeMode`, common.c:2451) to move a phone that came up on a *diagnostic*
-  port into download mode. That is a hotplug-and-pick-a-device flow: it needs the
-  diag port's own VID/PID, which is not the BootROM's 1782:4d00, and under
-  `termux-usb` the device handed to the tool is the one the user already chose,
-  so there is no port for spdhost to switch. Put the phone in download mode by
-  hand (or with the vendor tool) and spdhost opens it as BootROM. `--wait` is
-  the same story one level up: `SPD_USB_WAIT` (default 90 s) is the wrapper's
-  wait for the device to appear, which is the whole of what `--wait` does before
-  the open loop.
+  `transcode`, `disable_transcode`, `blk_size`/`bs`, `fblk_size`/`fbs`,
+  `read_pactime`, `baudrate`, `slot`, `timeout` and `verbose`. Each is either a
+  raw packet injector, a knob our CLI already has as an option (`--timeout`,
+  `--verbose`, `--step`), or, in the case of `baudrate`, compiled out of
+  spd_dump itself under `USE_LIBUSB` (`spd_dump.c` line 794). Transcode
+  (`DISABLE_TRANSCODE` after FDL2) is honoured automatically from `Da_Info`,
+  while `rawdata 0|1|2` and `nand_id ID` are supported as CLI commands in v2.0.0.
+- **`--kick`, `--kickto N`, `--wait N`, and `--stage`/`-r` (v2.0.0):** desktop
+  libusb sessions support `--wait N` (polling for device arrival), `--kick` /
+  `--kickto N` (sending `AUTODLOADER` / mode-switch on diag port `1782:4d03`
+  and waiting for `1782:4d00`), and `--stage [N]` / `-r` (probing an
+  already-running BROM/FDL1/FDL2 stage including `SPRD4` banners). On Termux
+  under `termux-usb`, `SPD_USB_WAIT` (default 90 s) in `spdhost-usb` handles
+  waiting for the device to appear before opening the FD.
 - **`erase_all` and `erase_part all` are not offered.** `spd_dump.c:1068,1088`
   send `erase_partition("all")` after a typed confirmation. spdhost refuses
   `all` in `erase-part` even with `--yes` or `--dangerous`; `danger-erase` is
@@ -224,22 +223,26 @@ are the places where spdhost knowingly does something else:
   partition first. In a `read_parts` **list** the row is skipped instead, by
   both tools (`common.c:1757`).
 - **NAND.** spdhost tracks the storage type and honours its consequences
-  (no automatic table read, `w-force` refused, no `_bak` twin), but the UBI
-  sizing path in `dump_partitions` and the `read_pactime`/NAND-id handling are
-  not ported. Read and write on eMMC and UFS are the supported paths.
+  (no automatic table read, `w-force` refused, no `_bak` twin), and in v2.0.0
+  supports `nand_id ID`, `ubi<N>m` size specs, and no-table fallback reads
+  (`dump NAME`, `read-part NAME 0 full`, `check-part`, `part-size`) via
+  `check_partition`. eMMC and UFS (auto `0xf800` step) remain the most tested
+  paths.
 - **Raw-data writes.** `Da_Info.bSupportRawData` and `dwFlushSize` are parsed
-  and reported, but the `ENABLE_RAW_DATA` write protocol is not implemented;
-  spdhost writes with the plain protocol, which every loader accepts and which
-  puts the same image bytes in the same partition.
+  and reported. Raw-data writes default to **off (`rawdata 0`)** on libusb so
+  plain HDLC-disabled writes never regress on Android OTG hubs, and can be
+  opted in explicitly with `rawdata 1` or `rawdata 2` when the loader advertises
+  support.
 
 ## What this is not
 
-Not a replacement for the full `sfd_tool` GUI, PAC flashing, or raw-data
-mode. `unpac` lists, checks and extracts a PAC; it does not flash one, and
-neither the CLI nor Extra `[16]` will take a PAC as a flash input — extract
-it first, then flash the image. Reopen covers a USB reset between
-loader stages; it does not resume a partition read or write that was cut in
-half.
+Not a replacement for PC `sfd_tool` or direct `.pac` flashing. For a graphical
+UI on Android without Termux, use the **Spdhost Android App (`v1.0.0`)** APK
+from [Releases](https://github.com/Seuj09/Spd_dump_termux/releases/latest).
+`unpac` (in both the CLI and the Android App) lists, checks and extracts a
+`.pac`; it does not flash one directly — extract it first, then flash the
+extracted images. Reopen covers a USB reset between loader stages; it does not
+resume a partition read or write that was cut in half.
 
 spdhost does not implement a BootROM exploit. It builds the loader the
 published one uses (`gen-spl-unlock`, `gen-spl-unlock-legacy`,

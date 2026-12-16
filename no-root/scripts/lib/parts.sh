@@ -138,54 +138,6 @@ require_free_space() {
 	return 0
 }
 
-# Estimate total dump bytes from the cached byte table (mirrors dumpcmd.c).
-planned_dump_bytes() {
-	local target=$1 bytes total=0 name size base
-	local -A pair=()
-	bytes=$(parts_bytes_path)
-	[[ -s $bytes ]] || { printf '0\n'; return 0; }
-	case $target in
-		all)
-			while read -r name size _; do
-				[[ $name == \#* || ! $size =~ ^[0-9]+$ ]] && continue
-				case $name in userdata*|cache*|blackbox*) continue ;; esac
-				total=$((total + size))
-			done < "$bytes"
-			total=$((total + 262144))
-			;;
-		all_lite)
-			while read -r name size _; do
-				[[ $name == \#* || ! $size =~ ^[0-9]+$ ]] && continue
-				case $name in userdata*|cache*|blackbox*) continue ;; esac
-				case ${ACTIVE_SLOT:-} in
-					a) [[ $name == *_b ]] && continue ;;
-					b) [[ $name == *_a ]] && continue ;;
-					*)
-						if [[ $name == *_[ab] ]]; then
-							base=${name%_[ab]}
-							(( size > ${pair[$base]:-0} )) && pair[$base]=$size
-							continue
-						fi
-						;;
-				esac
-				total=$((total + size))
-			done < "$bytes"
-			for base in "${!pair[@]}"; do
-				total=$((total + pair[$base]))
-			done
-			total=$((total + 262144))
-			;;
-		*)
-			size=$(awk -v n="$target" -v s="${ACTIVE_SLOT:-a}" '
-				$1 == n || $1 == n"_"s { print $2; found = 1; exit }
-				!alt && ($1 == n"_a" || $1 == n"_b") { alt = $2 }
-				END { if (!found && alt != "") print alt }' "$bytes")
-			[[ $size =~ ^[0-9]+$ ]] && total=$size || total=0
-			;;
-	esac
-	printf '%s\n' "$total"
-}
-
 normalize_part_query() {
 	local q=$1
 	q=${q##*/}

@@ -46,20 +46,21 @@ check "every shipped file is indexed" \
 	bash -c '[ "$(grep -c "^file " "$1/fdl/index")" = "$(find "$1/fdl" -type f ! -name index | wc -l)" ]' _ "$root"
 out=$("$bin" loaders verify); rc=$?
 check "loaders verify: the shipped tree matches its index (rc 0)" bash -c '[ "$1" = 0 ] && grep -qx verdict=ok <<<"$2" && grep -qx bad=0 <<<"$2"' _ "$rc" "$out"
-check "loaders verify: 20 pairs, 65 files" bash -c 'grep -qx pairs=20 <<<"$1" && grep -qx files=65 <<<"$1"' _ "$out"
+check "loaders verify: 21 pairs, 70 files" bash -c 'grep -qx pairs=21 <<<"$1" && grep -qx files=70 <<<"$1"' _ "$out"
 out=$("$bin" loaders list); rc=$?
 check "loaders list: rc 0, one pair line per shipped pair, ends with end" \
-	bash -c '[ "$1" = 0 ] && [ "$(grep -c "^pair " <<<"$2")" = 20 ] && [ "$(tail -1 <<<"$2")" = end ]' _ "$rc" "$out"
+	bash -c '[ "$1" = 0 ] && [ "$(grep -c "^pair " <<<"$2")" = 21 ] && [ "$(tail -1 <<<"$2")" = end ]' _ "$rc" "$out"
 check "loaders list: infinix/hot12pro is listed with absolute paths and both sha256" \
 	bash -c 'grep -qE "^pair ums9230 infinix/hot12pro /.*/alternatif/hot12pro/fdl1-dl.bin /.*fdl2-dl.bin [0-9a-f]{64} [0-9a-f]{64}$" <<<"$1"' _ "$out"
-check "loaders list: the soc table is ums9230/ums512/sc9863a with the menu's addresses" \
+check "loaders list: the soc table is ums9230/ums512/ums312/sc9863a with the menu's addresses" \
 	bash -c 'grep -qx "soc ums9230 fdl1=0x65000800 fdl2=0x9efffe00 stub=0x65015f08 stub_alt=0x65015f48" <<<"$1" &&
 		grep -qx "soc ums512 fdl1=0x5500 fdl2=0x9efffe00 stub=0x3ee8 stub_alt=0x3f48" <<<"$1" &&
+		grep -qx "soc ums312 fdl1=0x5500 fdl2=0x9efffe00 stub=0x3ee8 stub_alt=0x3f48" <<<"$1" &&
 		grep -qx "soc sc9863a fdl1=0x5000 fdl2=0x9efffe00 stub=0x4ee8 stub_alt=0x4f48" <<<"$1"' _ "$out"
 # The menu's soc_profile table and the core's must agree.
 check "menu.sh soc_profile uses the same addresses as fdl/index" \
 	bash -c 'SPDHOST_MENU_LIB=1 SPDHOST_MENU_RUNNER=/bin/true source "'"$root"'/scripts/menu.sh" || exit 1
-		for r in "ums9230 0x65000800 0x65015f08 0x65015f48" "ums512 0x5500 0x3ee8 0x3f48" "sc9863a 0x5000 0x4ee8 0x4f48"; do
+		for r in "ums9230 0x65000800 0x65015f08 0x65015f48" "ums512 0x5500 0x3ee8 0x3f48" "ums312 0x5500 0x3ee8 0x3f48" "sc9863a 0x5000 0x4ee8 0x4f48"; do
 			set -- $r; soc_profile "$1" || exit 1
 			[ "$SOC_FDL1_ADDR" = "$2" ] && [ "$EXEC_ADDR_DEFAULT" = "$3" ] && [ "$EXEC_ADDR_ALT" = "$4" ] || exit 1
 		done'
@@ -67,7 +68,7 @@ check "menu.sh soc_profile uses the same addresses as fdl/index" \
 echo "== every shipped pair passes, with both of its chip's stubs =="
 nok=0 nbad=0
 while read -r _ soc model f1 f2 _; do
-	case $soc in ums9230) a1=0x65000800 s1=0x65015f08 s2=0x65015f48 ;; ums512) a1=0x5500 s1=0x3ee8 s2=0x3f48 ;; sc9863a) a1=0x5000 s1=0x4ee8 s2=0x4f48 ;; esac
+	case $soc in ums9230) a1=0x65000800 s1=0x65015f08 s2=0x65015f48 ;; ums512|ums312) a1=0x5500 s1=0x3ee8 s2=0x3f48 ;; sc9863a) a1=0x5000 s1=0x4ee8 s2=0x4f48 ;; esac
 	for ea in "" "$s1" "$s2" 0; do
 		args=(); [[ -n $ea ]] && args=(--exec "$ea")
 		out=$(lc "${args[@]}" "$f1" "$a1" "$f2" 0x9efffe00); rc=$?
@@ -77,7 +78,7 @@ while read -r _ soc model f1 f2 _; do
 			nbad=$((nbad + 1)); echo "  pair $soc $model exec ${ea:-default}: rc=$rc"; fi
 	done
 done < <("$bin" loaders list | grep '^pair ')
-check "all 20 shipped pairs x {default, stub, alt stub, no stub} pass with pair=<soc>/<model> ($nok ok)" test "$nbad" = 0 -a "$nok" = 80
+check "all 21 shipped pairs x {default, stub, alt stub, no stub} pass with pair=<soc>/<model> ($nok ok)" test "$nbad" = 0 -a "$nok" = 84
 out=$(lc "$U9/infinix/fdl1-dl.bin" 0x65000800 "$U9/infinix/fdl2-dl.bin" 0x9efffe00)
 check "default stub is the chip's primary, found in fdl/<chip>/ and indexed" \
 	bash -c 'grep -qx exec=0x65015f08 <<<"$1" && grep -q "^stub=.*/fdl/ums9230/custom_exec_no_verify_65015f08.bin$" <<<"$1" && grep -qx stub_id=index <<<"$1"' _ "$out"
@@ -339,8 +340,8 @@ check "the pack is deterministic (two builds, one sha256)" cmp -s "$tmp/p1/fdl-p
 mkdir -p "$tmp/unz"
 python3 -c 'import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$tmp/p1/fdl-pack-abc1234.zip" "$tmp/unz"
 check "the unpacked pack verifies against its own index" bash -c '"$1" loaders verify --index "$2/fdl/index" >/dev/null' _ "$bin" "$tmp/unz"
-check "the pack holds exactly the fdl/ tree (66 entries incl. index)" \
-	bash -c '[ "$(python3 -c "import sys,zipfile; print(len(zipfile.ZipFile(sys.argv[1]).namelist()))" "$1")" = 66 ]' _ "$tmp/p1/fdl-pack-abc1234.zip"
+check "the pack holds exactly the fdl/ tree (71 entries incl. index)" \
+	bash -c '[ "$(python3 -c "import sys,zipfile; print(len(zipfile.ZipFile(sys.argv[1]).namelist()))" "$1")" = 71 ]' _ "$tmp/p1/fdl-pack-abc1234.zip"
 check "a pair from the unpacked pack checks ok against the pack's index" \
 	verdict 0 ok --index "$tmp/unz/fdl/index" "$tmp/unz/fdl/ums512/infinix/fdl1-dl.bin" 0x5500 "$tmp/unz/fdl/ums512/infinix/fdl2-dl.bin" 0x9efffe00
 cp -r "$F" "$tmp/stale"; printf 'X' >>"$tmp/stale/ums512/infinix/fdl1-dl.bin"
