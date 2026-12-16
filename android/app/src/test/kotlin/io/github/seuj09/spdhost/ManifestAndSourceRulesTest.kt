@@ -33,7 +33,13 @@ class ManifestAndSourceRulesTest {
 
     @Test fun fgsPermissionsDeclared() {
         val perms = elements("uses-permission").map { it.getAttributeNS(ns, "name") }.toSet()
-        for (p in listOf("FOREGROUND_SERVICE", "FOREGROUND_SERVICE_CONNECTED_DEVICE", "POST_NOTIFICATIONS", "WAKE_LOCK"))
+        for (p in listOf(
+            "FOREGROUND_SERVICE",
+            "FOREGROUND_SERVICE_CONNECTED_DEVICE",
+            "FOREGROUND_SERVICE_DATA_SYNC",
+            "POST_NOTIFICATIONS",
+            "WAKE_LOCK",
+        ))
             assertTrue(p, "android.permission.$p" in perms)
         // Storage is app-dir + SAF only (decision 5): no broad storage permission.
         assertFalse(perms.any { it.contains("EXTERNAL_STORAGE") })
@@ -52,10 +58,12 @@ class ManifestAndSourceRulesTest {
         // a concatenation ("--" + "yes" is caught by the second pattern).
         val yes = Regex("""--yes\b""")
         val yesSplit = Regex(""""--"\s*\+\s*"yes"""")
+        val dangerous = Regex("""--dangerous\b""")
         for (f in sources) {
             val code = code(f)
             assertFalse("${f.name} calls claimInterface", code.contains("claimInterface("))
             assertFalse("${f.name} passes --yes", yes.containsMatchIn(code) || yesSplit.containsMatchIn(code))
+            assertFalse("${f.name} passes --dangerous", dangerous.containsMatchIn(code))
             assertFalse("${f.name} uses bulkTransfer", code.contains("bulkTransfer("))
             // Storage is app dir + SAF (decision 5): no MediaStore in P1.
             assertFalse("${f.name} uses MediaStore", code.contains("MediaStore"))
@@ -96,6 +104,6 @@ class ManifestAndSourceRulesTest {
     @Test fun engineServiceIsPrivateConnectedDevice() {
         val svc = elements("service").single { it.getAttributeNS(ns, "name") == ".engine.EngineService" }
         assertEquals("false", svc.getAttributeNS(ns, "exported"))
-        assertEquals("connectedDevice|shortService", svc.getAttributeNS(ns, "foregroundServiceType"))
+        assertEquals("connectedDevice|dataSync|shortService", svc.getAttributeNS(ns, "foregroundServiceType"))
     }
 }

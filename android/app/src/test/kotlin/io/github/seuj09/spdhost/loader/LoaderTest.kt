@@ -38,8 +38,14 @@ class LoaderTest {
         assertEquals("bump LoaderPin.PACK_SHA256", sha(zip.readBytes()), LoaderPin.PACK_SHA256)
         // The real pack imports with the real pins.
         val ix = zip.inputStream().use { LoaderPack.import(it, tmp.newFolder("root")) }
-        assertEquals(20, ix.pairs.size)
+        assertEquals(21, ix.pairs.size)
+        assertEquals(setOf("ums9230", "ums512", "ums312", "sc9863a"), ix.socs.keys)
         assertTrue(ix.pairs.any { it.id == "ums9230/infinix/hot12pro" })
+        assertTrue(ix.pairs.any { it.id == "ums312/universal" })
+        for (soc in ix.socs.keys) {
+            assertTrue("$soc stub parsed", soc in ix.stubs)
+            assertTrue("$soc stub_alt parsed", soc in ix.stubsAlt)
+        }
     }
 
     private val good = mapOf("a/fdl1.bin" to "one".toByteArray(), "a/fdl2.bin" to "two".toByteArray())

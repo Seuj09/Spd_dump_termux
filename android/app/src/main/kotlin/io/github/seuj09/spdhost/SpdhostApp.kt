@@ -7,14 +7,19 @@ import io.github.seuj09.spdhost.engine.ArmController
 import io.github.seuj09.spdhost.engine.CoreProbe
 import io.github.seuj09.spdhost.engine.CoreRunner
 import io.github.seuj09.spdhost.engine.EngineController
+import io.github.seuj09.spdhost.engine.PacRunner
 import io.github.seuj09.spdhost.engine.PlanRunner
+import io.github.seuj09.spdhost.engine.SessionOptionsRepo
 import io.github.seuj09.spdhost.loader.LoaderRepo
 import io.github.seuj09.spdhost.usb.UsbBroker
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/** Process-wide holders: USB broker, core probe, loaders, dumps, exports, armed action, and P2 plans survive Activity recreation. */
+/** Pending session start awaiting the Android 13+ notification permission dialog (survives rotation). */
+data class PendingEngineStart(val commands: List<String>, val frpPart: String?)
+
+/** Process-wide holders: USB broker, core probe, loaders, dumps, exports, options, pac, armed action, and plans survive Activity recreation. */
 open class SpdhostApp : Application() {
     lateinit var broker: UsbBroker
         private set
@@ -25,17 +30,26 @@ open class SpdhostApp : Application() {
     /** Arm-and-Wait BROM mode controller. */
     val arm = ArmController()
 
-    /** Imported loader pack + persisted picked model (P1-4). */
+    /** Persisted multi-phone compatibility & session options (v1.0.0). */
+    val options by lazy { SessionOptionsRepo(this) }
+
+    /** Imported loader pack + BYO custom loaders + persisted selection. */
     val loaders by lazy { LoaderRepo(this) }
 
-    /** Saved dump folders, saved table, images list (P1-5 + browser). */
+    /** Saved dump folders, saved table, images list, SHA-256 verification. */
     val dumps by lazy { DumpRepo(this) }
 
-    /** SAF export with live progress and FGS wake protection (P1-6). */
+    /** SAF export with live progress and dataSync FGS wake protection. */
     val exports by lazy { ExportRepo(this) }
 
-    /** Offline P2 image/XML staging and `spdhost plan` runner. */
+    /** Offline P2/V1.0 image/XML/batch staging and `spdhost plan` runner. */
     val plans by lazy { PlanRunner(this) }
+
+    /** Offline `.pac` firmware inspector and extractor (`libspdhost.so unpac`). */
+    val pac by lazy { PacRunner(this) }
+
+    /** Survives Activity recreation while Android 13+ POST_NOTIFICATIONS dialog is visible. */
+    @Volatile var pendingStart: PendingEngineStart? = null
 
     private val _core = MutableStateFlow<CoreProbe?>(null)
     val core: StateFlow<CoreProbe?> = _core.asStateFlow()
@@ -47,6 +61,7 @@ open class SpdhostApp : Application() {
         probeCore()
         loaders.load()
         dumps.load()
+        plans.pruneStaleStaging()
     }
 
     /** Runs `libspdhost.so caps` off the main thread. */

@@ -1,5 +1,7 @@
 package io.github.seuj09.spdhost.usb
 
+import java.util.Locale
+
 /** Spreadtrum/Unisoc BROM download mode. Mirrors res/xml/device_filter.xml. */
 object UsbIds {
     const val VENDOR_SPRD = 0x1782 // 6018
@@ -20,7 +22,7 @@ data class EndpointInfo(
         }
 
     override fun toString(): String =
-        "ep 0x%02x %s %s max %d".format(address, if (isIn) "IN" else "OUT", typeName, maxPacketSize)
+        "ep 0x%02x %s %s max %d".format(Locale.US, address, if (isIn) "IN" else "OUT", typeName, maxPacketSize)
 }
 
 data class InterfaceInfo(
@@ -46,7 +48,7 @@ data class DeviceInfo(
     val serial: String? = null,
     val interfaces: List<InterfaceInfo> = emptyList(),
 ) {
-    val vidPid: String get() = "%04x:%04x".format(vendorId, productId)
+    val vidPid: String get() = "%04x:%04x".format(Locale.US, vendorId, productId)
     val isSprd: Boolean get() = vendorId == UsbIds.VENDOR_SPRD
     val isBrom: Boolean get() = isSprd && productId == UsbIds.PRODUCT_BROM
 }

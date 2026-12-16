@@ -23,16 +23,14 @@ import io.github.seuj09.spdhost.ui.SpdhostTheme
 class MainActivity : ComponentActivity() {
     private val app get() = application as SpdhostApp
 
-    private var pendingCommands: List<String>? = null
-    private var pendingFrpPart: String? = null
-
     // POST_NOTIFICATIONS is a runtime permission on 33+ only (ApiGates). A
     // denial does not block the session: the FGS still runs, its
-    // notification is just hidden.
+    // notification is just hidden. Pending start lives on SpdhostApp so
+    // Activity rotation while the permission dialog is open never drops it.
     private val notifPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
-        pendingCommands?.let { EngineService.start(this, it, pendingFrpPart) }
-        pendingCommands = null
-        pendingFrpPart = null
+        val pending = app.pendingStart
+        app.pendingStart = null
+        pending?.let { EngineService.start(this, it.commands, it.frpPart) }
     }
 
     /** From the UI or E8 tests: start a core session through the foreground service. */
@@ -45,8 +43,7 @@ class MainActivity : ComponentActivity() {
         if (ApiGates.needsNotificationPermission(Build.VERSION.SDK_INT) &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
-            pendingCommands = commands
-            pendingFrpPart = frpPart
+            app.pendingStart = PendingEngineStart(commands, frpPart)
             notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
             return
         }

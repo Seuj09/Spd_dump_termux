@@ -12,20 +12,42 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Error
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material.icons.rounded.Usb
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -33,6 +55,8 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -42,11 +66,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +87,7 @@ import io.github.seuj09.spdhost.engine.EngineArgv
 import io.github.seuj09.spdhost.engine.EngineGate
 import io.github.seuj09.spdhost.engine.EngineState
 import io.github.seuj09.spdhost.engine.SessionArgs
+import io.github.seuj09.spdhost.engine.SessionOptions
 import io.github.seuj09.spdhost.engine.formatBytes
 import io.github.seuj09.spdhost.loader.LoaderPair
 import io.github.seuj09.spdhost.loader.LoaderPin
@@ -69,13 +96,34 @@ import io.github.seuj09.spdhost.usb.DeviceInfo
 import io.github.seuj09.spdhost.usb.UsbBroker
 import io.github.seuj09.spdhost.usb.UsbState
 import io.github.seuj09.spdhost.usb.device
+import kotlinx.coroutines.launch
 import java.util.Locale
 
-private enum class AppTab(val title: String, val badge: String) {
-    DEVICE("Device & Dump", "USB"),
-    FLASH("Flash & Tools", "P2"),
-    DUMPS("Dumps & Export", "DIR"),
+private enum class AppTab(val label: String, val icon: ImageVector) {
+    DEVICE("Device", Icons.Rounded.Usb),
+    FLASH("Flash", Icons.Rounded.Bolt),
+    DUMPS("Dumps", Icons.Rounded.Folder),
 }
+
+private const val PREFS_UI = "spdhost_prefs"
+private const val KEY_ONBOARDING_DISMISSED = "onboarding_dismissed"
+private const val DUMP_PART_LIMIT = 40
+
+private data class DumpPresetCardInfo(
+    val title: String,
+    val subtitle: String,
+    val armLabel: String,
+    val preset: SessionArgs.Preset,
+    val primary: Boolean = false,
+)
+
+private val DUMP_PRESETS = listOf(
+    DumpPresetCardInfo("All Lite", "Boot, vbmeta, system/vendor — skips userdata", "Dump all_lite", SessionArgs.Preset.AllLite, primary = true),
+    DumpPresetCardInfo("Full Backup", "All readable partitions minus userdata", "Dump all", SessionArgs.Preset.All),
+    DumpPresetCardInfo("IMEI / NV", "Calibration, prodnv, fixnv & radio identity", "Dump IMEI/NV", SessionArgs.Preset.Imei),
+    DumpPresetCardInfo("Modem", "Baseband, DSP, LTE/NR modem firmware", "Dump modem", SessionArgs.Preset.Modem),
+    DumpPresetCardInfo("Resign Set", "vbmeta, boot & chain partitions for re-signing", "Dump resign", SessionArgs.Preset.Resign),
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -85,9 +133,23 @@ fun AppRoot(
     onStop: () -> Unit,
     onImport: () -> Unit,
 ) {
+    val ctx = LocalContext.current
+    val sem = LocalSpdhostColors.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
     var tab by rememberSaveable { mutableStateOf(AppTab.DEVICE) }
-    var showNotice by rememberSaveable { mutableStateOf(false) }
+    var showAbout by rememberSaveable { mutableStateOf(false) }
     var showLogs by rememberSaveable { mutableStateOf(false) }
+    var showOptions by rememberSaveable { mutableStateOf(false) }
+    var showCustomLoader by rememberSaveable { mutableStateOf(false) }
+    var showPacSheet by rememberSaveable { mutableStateOf(false) }
+    var onboardingDismissed by remember {
+        mutableStateOf(
+            ctx.getSharedPreferences(PREFS_UI, Context.MODE_PRIVATE)
+                .getBoolean(KEY_ONBOARDING_DISMISSED, false)
+        )
+    }
 
     val usb by app.broker.state.collectAsStateWithLifecycle()
     val usbLog by app.broker.log.collectAsStateWithLifecycle()
@@ -95,8 +157,13 @@ fun AppRoot(
     val engine by app.engine.state.collectAsStateWithLifecycle()
     val loaders by app.loaders.state.collectAsStateWithLifecycle()
     val dumps by app.dumps.state.collectAsStateWithLifecycle()
+    val options by app.options.state.collectAsStateWithLifecycle()
     val armed by app.arm.armed.collectAsStateWithLifecycle()
     val planUi by app.plans.state.collectAsStateWithLifecycle()
+
+    fun notify(msg: String) {
+        scope.launch { snackbarHostState.showSnackbar(msg) }
+    }
 
     // Auto-start armed BROM action the instant UsbBroker opens the phone.
     LaunchedEffect(usb, armed, engine.running) {
@@ -112,13 +179,54 @@ fun AppRoot(
         if (!engine.running) app.dumps.refresh()
     }
 
-    BackHandler(enabled = showNotice || showLogs) {
-        showNotice = false
+    BackHandler(enabled = showAbout || showLogs || showOptions || showCustomLoader || showPacSheet) {
+        showAbout = false
         showLogs = false
+        showOptions = false
+        showCustomLoader = false
+        showPacSheet = false
     }
 
     if (showLogs) {
-        LogsDialog(usbLog = usbLog, engine = engine, onClear = app.engine::clearLog, onDismiss = { showLogs = false })
+        LogsSheet(
+            usbLog = usbLog,
+            engine = engine,
+            onClear = app.engine::clearLog,
+            onNotify = ::notify,
+            onDismiss = { showLogs = false },
+        )
+    }
+
+    if (showOptions) {
+        OptionsSheet(
+            options = options,
+            onUpdate = app.options::update,
+            onReset = {
+                app.options.resetDefaults()
+                notify("Session options reset to defaults")
+            },
+            onDismiss = { showOptions = false },
+        )
+    }
+
+    if (showCustomLoader) {
+        CustomLoaderDialog(
+            existing = loaders.custom,
+            busy = loaders.busy,
+            onSave = { label, f1, a1, f2, a2, st, sa, clearStub ->
+                app.loaders.saveCustomLoader(label, f1, a1, f2, a2, st, sa, clearStub)
+            },
+            onClearCustom = app.loaders::clearCustomLoader,
+            onDismiss = { showCustomLoader = false },
+        )
+    }
+
+    if (showPacSheet) {
+        PacSheet(
+            runner = app.pac,
+            onNotify = ::notify,
+            onDismiss = { showPacSheet = false },
+        )
     }
 
     planUi.activePlan?.let { pending ->
@@ -133,6 +241,7 @@ fun AppRoot(
             onArmAndRun = { p ->
                 app.plans.dismissPlan()
                 runCatching { app.arm.arm(p.title, p.execCommands, p.frpPart) }
+                    .onSuccess { notify("Armed: ${p.title} — plug phone in BROM mode") }
                     .onFailure { app.engine.refused(it.message ?: "could not arm") }
             },
             onDismiss = app.plans::dismissPlan,
@@ -140,36 +249,49 @@ fun AppRoot(
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
+                navigationIcon = {
+                    if (showAbout) {
+                        IconButton(onClick = { showAbout = false }) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                        }
+                    }
+                },
                 title = {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(if (showNotice) "About / Notices" else "spdhost")
-                        if (!showNotice) UsbBadge(usb)
+                        Text(if (showAbout) "About Spdhost" else "Spdhost")
+                        if (!showAbout) UsbBadge(usb)
                     }
                 },
                 actions = {
-                    if (!showNotice) {
-                        TextButton(onClick = { showLogs = true }) { Text("Logs") }
-                    }
-                    TextButton(onClick = { showNotice = !showNotice }) {
-                        Text(if (showNotice) "Back" else "Notices")
+                    if (!showAbout) {
+                        IconButton(onClick = { showLogs = true }) {
+                            Icon(Icons.Rounded.Terminal, contentDescription = "Logs")
+                        }
+                        IconButton(onClick = { showOptions = true }) {
+                            Icon(Icons.Rounded.Tune, contentDescription = "Options")
+                        }
+                        IconButton(onClick = { showAbout = true }) {
+                            Icon(Icons.Rounded.Info, contentDescription = "About")
+                        }
                     }
                 },
             )
         },
         bottomBar = {
-            if (!showNotice) {
+            if (!showAbout) {
                 NavigationBar {
                     AppTab.entries.forEach { t ->
                         NavigationBarItem(
                             selected = tab == t,
                             onClick = { tab = t },
-                            icon = { Text(t.badge, fontSize = 12.sp, fontWeight = FontWeight.Bold) },
-                            label = { Text(t.title, maxLines = 1) },
+                            icon = { Icon(t.icon, contentDescription = t.label) },
+                            label = { Text(t.label, maxLines = 1) },
                         )
                     }
                 }
@@ -177,13 +299,55 @@ fun AppRoot(
         },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
-            if (!showNotice) {
-                armed?.let { a ->
+            if (!showAbout) {
+                // Persistent cross-tab refusal/error banner (fixes silent refusals on FlashTab).
+                if (engine.refusal != null && engine.lastRc == null && !engine.running) {
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+                        colors = CardDefaults.cardColors(containerColor = sem.dangerContainer),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Error,
+                                contentDescription = null,
+                                tint = sem.onDangerContainer,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Refused: ${engine.refusal}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = sem.onDangerContainer,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = app.engine::clearRefusal,
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "Dismiss error",
+                                    tint = sem.onDangerContainer,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Armed BROM banner
+                armed?.let { a ->
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = sem.infoContainer),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth(),
@@ -194,12 +358,12 @@ fun AppRoot(
                                 Text(
                                     "Armed: ${a.label}",
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    color = sem.onInfoContainer,
                                 )
                                 Text(
-                                    "Hold volume key and plug USB cable now",
+                                    "Hold Volume key on powered-off phone and plug OTG cable now",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    color = sem.onInfoContainer,
                                 )
                             }
                             TextButton(onClick = app.arm::cancel) { Text("Cancel") }
@@ -207,8 +371,13 @@ fun AppRoot(
                     }
                 }
             }
-            if (showNotice) {
-                NoticeScreen(Modifier.fillMaxSize())
+
+            if (showAbout) {
+                AboutScreen(
+                    core = core,
+                    onRetryCore = app::probeCore,
+                    modifier = Modifier.fillMaxSize(),
+                )
             } else {
                 when (tab) {
                     AppTab.DEVICE -> DeviceDumpTab(
@@ -218,9 +387,19 @@ fun AppRoot(
                         engine = engine,
                         loaders = loaders,
                         dumps = dumps,
+                        options = options,
+                        showOnboarding = !onboardingDismissed,
+                        onDismissOnboarding = {
+                            onboardingDismissed = true
+                            ctx.getSharedPreferences(PREFS_UI, Context.MODE_PRIVATE)
+                                .edit().putBoolean(KEY_ONBOARDING_DISMISSED, true).apply()
+                        },
                         onStart = onStart,
                         onStop = onStop,
                         onImport = onImport,
+                        onOpenCustomLoader = { showCustomLoader = true },
+                        onOpenOptions = { showOptions = true },
+                        onNotify = ::notify,
                         modifier = Modifier.weight(1f),
                     )
                     AppTab.FLASH -> FlashTab(
@@ -229,13 +408,17 @@ fun AppRoot(
                         engine = engine,
                         core = core,
                         loaders = loaders,
+                        options = options,
                         planUi = planUi,
+                        onGoToDevice = { tab = AppTab.DEVICE },
                         modifier = Modifier.weight(1f),
                     )
                     AppTab.DUMPS -> DumpsTab(
                         app = app,
                         dumps = dumps,
                         engine = engine,
+                        onOpenPac = { showPacSheet = true },
+                        onGoToDevice = { tab = AppTab.DEVICE },
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -246,17 +429,18 @@ fun AppRoot(
 
 @Composable
 private fun UsbBadge(usb: UsbState) {
-    val (label, bg) = when (usb) {
-        is UsbState.Opened -> "USB OK" to Color(0xFF2E7D32)
-        is UsbState.Multiple, is UsbState.Denied, is UsbState.OpenFailed -> "USB ERR" to Color(0xFFC62828)
-        is UsbState.PermissionRequested, is UsbState.Granted, is UsbState.Found -> "USB…" to Color(0xFF1565C0)
-        is UsbState.Unsupported, is UsbState.Detached -> "USB !" to Color(0xFFEF6C00)
-        UsbState.NoDevice -> "No USB" to Color(0xFF616161)
+    val sem = LocalSpdhostColors.current
+    val (label, bg, fg) = when (usb) {
+        is UsbState.Opened -> Triple("USB OK", sem.successContainer, sem.onSuccessContainer)
+        is UsbState.Multiple, is UsbState.Denied, is UsbState.OpenFailed -> Triple("USB ERR", sem.dangerContainer, sem.onDangerContainer)
+        is UsbState.PermissionRequested, is UsbState.Granted, is UsbState.Found -> Triple("USB…", sem.infoContainer, sem.onInfoContainer)
+        is UsbState.Unsupported, is UsbState.Detached -> Triple("USB !", sem.warningContainer, sem.onWarningContainer)
+        UsbState.NoDevice -> Triple("No USB", MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
     }
     Surface(color = bg, shape = RoundedCornerShape(10.dp)) {
         Text(
             label,
-            color = Color.White,
+            color = fg,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
@@ -272,9 +456,15 @@ private fun DeviceDumpTab(
     engine: EngineState,
     loaders: LoaderState,
     dumps: DumpState,
+    options: SessionOptions,
+    showOnboarding: Boolean,
+    onDismissOnboarding: () -> Unit,
     onStart: (List<String>, String?) -> Unit,
     onStop: () -> Unit,
     onImport: () -> Unit,
+    onOpenCustomLoader: () -> Unit,
+    onOpenOptions: () -> Unit,
+    onNotify: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var showCoreDetails by rememberSaveable { mutableStateOf(false) }
@@ -286,16 +476,47 @@ private fun DeviceDumpTab(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (showOnboarding) {
+            OnboardingGuideCard(onDismiss = onDismissOnboarding)
+        }
         UsbCard(usb, app.broker, engine.running)
-        SessionProgressCard(engine, usb, core, app, onStart, onStop)
-        LoaderCard(loaders, onImport, app.loaders::pick)
-        DumpCard(app, dumps, engine, usb, core, loaders, onStart)
+        SessionProgressCard(
+            e = engine,
+            usb = usb,
+            core = core,
+            loaders = loaders,
+            options = options,
+            app = app,
+            onStart = onStart,
+            onStop = onStop,
+            onOpenOptions = onOpenOptions,
+            onNotify = onNotify,
+        )
+        LoaderCard(
+            s = loaders,
+            onImport = onImport,
+            onPick = app.loaders::pick,
+            onOpenCustom = onOpenCustomLoader,
+            onSelectCustom = app.loaders::selectCustom,
+            onNotify = onNotify,
+        )
+        DumpCard(
+            app = app,
+            d = dumps,
+            e = engine,
+            usb = usb,
+            core = core,
+            loaders = loaders,
+            options = options,
+            onStart = onStart,
+            onNotify = onNotify,
+        )
         Section("Native Core (libspdhost.so)") {
             val statusText = when {
                 core == null -> "Probing caps…"
                 !core.present -> "Missing in APK: ${core.error}"
                 core.caps == null -> "Invalid caps (exit ${core.exitCode ?: "-"})"
-                else -> "OK (${core.elapsedMs} ms · ${core.caps.caps.size} caps)"
+                else -> "v${core.caps.version ?: "?"} · OK (${core.elapsedMs} ms · ${core.caps.caps.size} caps)"
             }
             Row(
                 Modifier.fillMaxWidth(),
@@ -314,19 +535,62 @@ private fun DeviceDumpTab(
     }
 }
 
-private fun headline(s: UsbState): Pair<String, Color> = when (s) {
-    UsbState.NoDevice -> "No device. Plug phone in BROM mode (1782:4d00) or Arm an action." to Color.Gray
-    is UsbState.Multiple -> "Refused: ${s.devices.size} Spreadtrum (1782) devices attached. Unplug all but one." to Color(0xFFC62828)
-    is UsbState.Unsupported -> "Spreadtrum device ${s.device.vidPid} is not in BROM mode (4d00). Not opened." to Color(0xFFEF6C00)
-    is UsbState.Found -> "Device found" to Color(0xFF1565C0)
-    is UsbState.PermissionRequested -> "Permission requested. Answer the system dialog." to Color(0xFF1565C0)
-    is UsbState.Granted -> "Permission granted" to Color(0xFF2E7D32)
-    is UsbState.Denied -> "Permission denied" to Color(0xFFC62828)
-    is UsbState.Opened -> "Opened ${s.device.vidPid}: fd ${s.fd}" to Color(0xFF2E7D32)
-    is UsbState.OpenFailed -> "Open failed: ${s.reason}" to Color(0xFFC62828)
-    is UsbState.Detached -> "Detached" to Color(0xFFEF6C00)
+@Composable
+private fun OnboardingGuideCard(onDismiss: () -> Unit) {
+    val sem = LocalSpdhostColors.current
+    Card(
+        colors = CardDefaults.cardColors(containerColor = sem.infoContainer),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Quick Start: BROM Mode over OTG",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = sem.onInfoContainer,
+                )
+                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        Icons.Rounded.Close,
+                        contentDescription = "Dismiss guide",
+                        tint = sem.onInfoContainer,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            Text(
+                "1. Import the matching fdl-pack zip (or configure Custom Loaders for unlisted chips).\n" +
+                    "2. Tap any action while unplugged to Arm & Wait.\n" +
+                    "3. Power off the target phone, hold Vol- (or Vol+), and plug the USB OTG cable.",
+                style = MaterialTheme.typography.bodySmall,
+                color = sem.onInfoContainer,
+            )
+        }
+    }
 }
 
+@Composable
+private fun headline(s: UsbState): Pair<String, Color> {
+    val sem = LocalSpdhostColors.current
+    return when (s) {
+        UsbState.NoDevice -> "No device. Plug phone in BROM mode (1782:4d00) or Arm an action." to MaterialTheme.colorScheme.onSurfaceVariant
+        is UsbState.Multiple -> "Refused: ${s.devices.size} Spreadtrum (1782) devices attached. Unplug all but one." to sem.danger
+        is UsbState.Unsupported -> "Spreadtrum device ${s.device.vidPid} is not in BROM mode (4d00). Not opened." to sem.warning
+        is UsbState.Found -> "Device found — grant USB permission" to sem.info
+        is UsbState.PermissionRequested -> "Permission requested. Answer the system dialog or tap Grant USB to retry." to sem.info
+        is UsbState.Granted -> "Permission granted" to sem.success
+        is UsbState.Denied -> "Permission denied" to sem.danger
+        is UsbState.Opened -> "Connected ${s.device.vidPid} (fd ${s.fd})" to sem.success
+        is UsbState.OpenFailed -> "Open failed: ${s.reason}" to sem.danger
+        is UsbState.Detached -> "Detached" to sem.warning
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun UsbCard(s: UsbState, broker: UsbBroker, engineRunning: Boolean) {
     var showDetails by rememberSaveable { mutableStateOf(false) }
@@ -338,17 +602,23 @@ private fun UsbCard(s: UsbState, broker: UsbBroker, engineRunning: Boolean) {
         } else if (showDetails) {
             s.device?.let { DeviceDetails(it) }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             when (s) {
-                is UsbState.Found, is UsbState.Denied ->
-                    Button(onClick = broker::requestPermission) { Text("Grant USB") }
+                is UsbState.Found, is UsbState.Denied, is UsbState.PermissionRequested ->
+                    Button(onClick = broker::requestPermission) {
+                        Text(if (s is UsbState.PermissionRequested) "Retry Grant USB" else "Grant USB")
+                    }
                 is UsbState.Granted, is UsbState.OpenFailed ->
                     Button(onClick = broker::open) { Text("Open") }
                 is UsbState.Opened ->
                     OutlinedButton(onClick = broker::close, enabled = !engineRunning) { Text("Close") }
                 else -> Unit
             }
-            OutlinedButton(onClick = broker::rescan) { Text("Rescan") }
+            OutlinedButton(onClick = broker::userRescan, enabled = !engineRunning) {
+                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.size(4.dp))
+                Text("Rescan")
+            }
             if (s.device != null && s !is UsbState.Multiple) {
                 TextButton(onClick = { showDetails = !showDetails }) {
                     Text(if (showDetails) "Hide info" else "Info")
@@ -358,27 +628,50 @@ private fun UsbCard(s: UsbState, broker: UsbBroker, engineRunning: Boolean) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SessionProgressCard(
     e: EngineState,
     usb: UsbState,
     core: CoreProbe?,
+    loaders: LoaderState,
+    options: SessionOptions,
     app: SpdhostApp,
     onStart: (List<String>, String?) -> Unit,
     onStop: () -> Unit,
+    onOpenOptions: () -> Unit,
+    onNotify: (String) -> Unit,
 ) {
-    Section("Session") {
+    val sem = LocalSpdhostColors.current
+    Section("Session & Diagnostics") {
         val gate = EngineGate.refusal(core?.caps, BuildConfig.GIT_SHA)
         val (text, color) = when {
-            e.stopping -> "Stopping (SIGINT sent)…" to Color(0xFFEF6C00)
-            e.running -> e.view.notificationText() to Color(0xFF1565C0)
-            e.refusal != null && e.lastRc == null -> "Refused: ${e.refusal}" to Color(0xFFC62828)
-            e.lastRc != null -> "Last run exited rc=${e.lastRc}" to if (e.lastRc == 0) Color(0xFF2E7D32) else Color(0xFFC62828)
-            gate != null -> "Caps gate: $gate" to Color(0xFFC62828)
-            usb !is UsbState.Opened -> "Unplugged — tap any action to Arm & Wait" to Color.Gray
-            else -> "Ready" to Color(0xFF2E7D32)
+            e.stopping -> "Stopping (SIGINT sent)…" to sem.warning
+            e.running -> e.view.notificationText() to sem.info
+            e.refusal != null && e.lastRc == null -> "Refused: ${e.refusal}" to sem.danger
+            e.lastRc != null -> "Last run exited rc=${e.lastRc}" to if (e.lastRc == 0) sem.success else sem.danger
+            gate != null -> "Caps gate: $gate" to sem.danger
+            usb !is UsbState.Opened -> "Unplugged — tap any action to Arm & Wait" to MaterialTheme.colorScheme.onSurfaceVariant
+            else -> "Ready" to sem.success
         }
         Text(text, color = color, fontWeight = FontWeight.Bold)
+
+        options.activeOverridesSummary()?.let { summary ->
+            Surface(
+                color = sem.warningContainer,
+                shape = MaterialTheme.shapes.small,
+                onClick = onOpenOptions,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    "Options active: $summary (tap to edit)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = sem.onWarningContainer,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+            }
+        }
+
         if (e.running) {
             val frac = e.view.progressState?.fraction
             if (frac != null) {
@@ -392,19 +685,47 @@ private fun SessionProgressCard(
         if (fileTotal != null && fileTotal > 0) {
             Text("Files: ${v.files.size} / $fileTotal", style = MaterialTheme.typography.bodySmall)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             val canTrigger = !e.running && gate == null
             Button(
                 onClick = {
-                    val cmds = SessionArgs.hello()
+                    val cmds = SessionArgs.hello(options)
                     if (usb is UsbState.Opened) onStart(cmds, null)
-                    else app.arm.arm("BootROM Hello (ping)", cmds)
+                    else {
+                        app.arm.arm("BootROM Hello (ping)", cmds)
+                        onNotify("Armed BootROM Hello — plug phone now")
+                    }
                 },
                 enabled = canTrigger,
             ) {
+                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.size(4.dp))
                 Text(if (usb is UsbState.Opened) "Hello (ping)" else "Arm Hello")
             }
-            OutlinedButton(onClick = onStop, enabled = e.running && !e.stopping) { Text("Stop") }
+            OutlinedButton(
+                onClick = {
+                    val loaderArgs = runCatching {
+                        SessionArgs.activeLoaders(app.loaders.root.absolutePath, loaders, options)
+                    }.getOrElse { app.engine.refused(it.message ?: "loader error"); return@OutlinedButton }
+                    val cmds = runCatching { SessionArgs.chipUid(loaderArgs, options.ending, options) }
+                        .getOrElse { app.engine.refused(it.message ?: "refused"); return@OutlinedButton }
+                    if (usb is UsbState.Opened) onStart(cmds, null)
+                    else {
+                        app.arm.arm("Read Chip UID", cmds)
+                        onNotify("Armed Chip UID — plug phone now")
+                    }
+                },
+                enabled = canTrigger && loaders.hasActiveLoader,
+            ) {
+                Icon(Icons.Rounded.Fingerprint, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.size(4.dp))
+                Text(if (usb is UsbState.Opened) "Chip UID" else "Arm Chip UID")
+            }
+            OutlinedButton(onClick = onStop, enabled = e.running && !e.stopping) {
+                Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.size(4.dp))
+                Text("Stop")
+            }
         }
         val lines = buildList {
             v.hello?.let { add(it) }
@@ -419,58 +740,227 @@ private fun SessionProgressCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun LoaderCard(s: LoaderState, onImport: () -> Unit, onPick: (LoaderPair) -> Unit) {
+private fun LoaderCard(
+    s: LoaderState,
+    onImport: () -> Unit,
+    onPick: (LoaderPair) -> Unit,
+    onOpenCustom: () -> Unit,
+    onSelectCustom: (Boolean) -> Unit,
+    onNotify: (String) -> Unit,
+) {
     val ctx = LocalContext.current
-    var copied by remember { mutableStateOf(false) }
+    val sem = LocalSpdhostColors.current
+    var showPackInfo by rememberSaveable { mutableStateOf(false) }
     var showModels by rememberSaveable { mutableStateOf(false) }
+    var socFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var modelQuery by rememberSaveable { mutableStateOf("") }
 
-    Section("Loaders (fdl-pack)") {
-        s.message?.let {
-            Text(it, color = if (s.error) Color(0xFFC62828) else Color.Unspecified, fontWeight = FontWeight.Bold)
-        }
-        Text(
-            "Download matching fdl-pack-<sha7>.zip from GitHub Releases:\n" +
-                "https://github.com/Seuj09/Spd_dump_termux/releases",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Mono("pack  ${LoaderPin.PACK_SHA256}\nindex ${LoaderPin.INDEX_SHA256.take(16)}…")
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onImport, enabled = !s.busy) { Text("Import fdl-pack zip…") }
-            TextButton(onClick = {
-                copyToClipboard(ctx, "fdl-pack SHA-256", LoaderPin.PACK_SHA256)
-                copied = true
-            }) {
-                Text(if (copied) "Copied!" else "Copy SHA-256")
+    Section("Loaders (fdl-pack & BYO)") {
+        // Active status banner
+        if (s.useCustom && s.custom != null) {
+            Surface(
+                color = sem.warningContainer,
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Rounded.Warning, contentDescription = null, tint = sem.onWarningContainer, modifier = Modifier.size(18.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Custom loaders (unverified): ${s.custom.label}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = sem.onWarningContainer,
+                        )
+                        Text(
+                            "FDL1 ${s.custom.fdl1Addr} · FDL2 ${s.custom.fdl2Addr}" +
+                                (s.custom.stubAddr?.let { " · stub $it" } ?: " · no stub"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = sem.onWarningContainer,
+                        )
+                    }
+                }
+            }
+        } else if (s.selected != null) {
+            Surface(
+                color = sem.successContainer,
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = sem.onSuccessContainer, modifier = Modifier.size(18.dp))
+                    Text(
+                        "Verified: ${s.selected.soc} · ${s.selected.model}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold,
+                        color = sem.onSuccessContainer,
+                    )
+                }
+            }
+        } else {
+            s.message?.let {
+                Text(
+                    it,
+                    color = if (s.error) sem.danger else MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.Bold,
+                )
             }
         }
-        val ix = s.index ?: return@Section
+
+        if (s.error && (s.selected != null || s.useCustom)) {
+            s.message?.let { Text(it, color = sem.danger, style = MaterialTheme.typography.bodySmall) }
+        }
+
+        // Primary actions: Import fdl-pack + Custom Loaders (BYO)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(onClick = onImport, enabled = !s.busy) {
+                Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.size(6.dp))
+                Text("Import fdl-pack…")
+            }
+            OutlinedButton(onClick = onOpenCustom, enabled = !s.busy) {
+                Icon(Icons.Rounded.Build, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.size(6.dp))
+                Text(if (s.custom != null) "Edit Custom (BYO)" else "Custom Loaders (BYO)")
+            }
+        }
+
+        // Quick switch between Pinned Pack & Custom when both exist
+        if (s.custom != null && s.index != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = !s.useCustom,
+                    onClick = { onSelectCustom(false) },
+                    label = { Text("Pinned pack") },
+                )
+                FilterChip(
+                    selected = s.useCustom,
+                    onClick = { onSelectCustom(true) },
+                    label = { Text("Custom (${s.custom.label})") },
+                )
+            }
+        }
+
+        // Expandable SHA / Release URL (auto-expanded only when pack not installed yet)
+        val detailsOpen = showPackInfo || s.index == null
         Row(
-            Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                s.selected?.let { "Model: ${it.soc} · ${it.model}" } ?: "No model selected (${ix.pairs.size} available)",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
+                if (s.index != null) "Pinned pack details (${s.index.socs.size} SoCs · ${s.index.pairs.size} models)"
+                else "Download matching fdl-pack from GitHub Releases",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            TextButton(onClick = { showModels = !showModels }) {
-                Text(if (showModels || s.selected == null) "Hide" else "Change")
+            if (s.index != null) {
+                TextButton(onClick = { showPackInfo = !showPackInfo }) {
+                    Icon(
+                        if (showPackInfo) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(if (showPackInfo) "Hide SHA" else "Pack SHA")
+                }
             }
         }
-        if (showModels || s.selected == null) {
-            ix.pairs.forEach { p ->
-                val sel = s.selected == p
-                val label = (if (sel) "✓ " else "") + "${p.soc} · ${p.model}"
-                if (sel) {
-                    Button(onClick = { onPick(p); showModels = false }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) {
-                        Text(label)
+        if (detailsOpen) {
+            Text(
+                "https://github.com/Seuj09/Spd_dump_termux/releases",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Mono("pack  ${LoaderPin.PACK_SHA256}\nindex ${LoaderPin.INDEX_SHA256.take(16)}…")
+            TextButton(onClick = {
+                copyToClipboard(ctx, "fdl-pack SHA-256", LoaderPin.PACK_SHA256)
+                onNotify("Pinned fdl-pack SHA-256 copied")
+            }) {
+                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.size(4.dp))
+                Text("Copy pack SHA-256")
+            }
+        }
+
+        // Pack model picker with SoC filter chips & search bar
+        val ix = s.index
+        if (ix != null && !s.useCustom) {
+            HorizontalDivider()
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    s.selected?.let { "Model: ${it.soc} · ${it.model}" } ?: "Select a phone model (${ix.pairs.size} available)",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                )
+                TextButton(onClick = { showModels = !showModels }) {
+                    Text(if (showModels || s.selected == null) "Hide" else "Change")
+                }
+            }
+            if (showModels || s.selected == null) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FilterChip(
+                        selected = socFilter == null,
+                        onClick = { socFilter = null },
+                        label = { Text("All (${ix.pairs.size})") },
+                    )
+                    ix.socs.keys.forEach { soc ->
+                        val count = ix.pairs.count { it.soc == soc }
+                        FilterChip(
+                            selected = socFilter == soc,
+                            onClick = { socFilter = if (socFilter == soc) null else soc },
+                            label = { Text("$soc ($count)") },
+                        )
                     }
+                }
+                OutlinedTextField(
+                    value = modelQuery,
+                    onValueChange = { modelQuery = it },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                    label = { Text("Search brand or model") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                val filteredPairs = ix.pairs.filter { p ->
+                    (socFilter == null || p.soc == socFilter) &&
+                        (modelQuery.isBlank() || p.id.contains(modelQuery, ignoreCase = true))
+                }
+                if (filteredPairs.isEmpty()) {
+                    Text(
+                        "No matching models in pack. Try Custom Loaders (BYO) for unlisted chips.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 } else {
-                    OutlinedButton(onClick = { onPick(p); showModels = false }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) {
-                        Text(label)
+                    filteredPairs.forEach { p ->
+                        val sel = s.selected == p
+                        val label = (if (sel) "✓ " else "") + "${p.soc} · ${p.model}"
+                        if (sel) {
+                            Button(
+                                onClick = { onPick(p); showModels = false },
+                                enabled = !s.busy,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text(label) }
+                        } else {
+                            OutlinedButton(
+                                onClick = { onPick(p); showModels = false },
+                                enabled = !s.busy,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text(label) }
+                        }
                     }
                 }
             }
@@ -490,35 +980,37 @@ private fun DumpCard(
     usb: UsbState,
     core: CoreProbe?,
     loaders: LoaderState,
+    options: SessionOptions,
     onStart: (List<String>, String?) -> Unit,
+    onNotify: (String) -> Unit,
 ) {
-    Section("Partition Table & Dump") {
-        var ending by rememberSaveable { mutableStateOf(SessionArgs.Ending.RESET) }
+    val ending = options.ending
+    Section("Partition Table & Backup") {
         var selectedParts by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
         var showTable by rememberSaveable { mutableStateOf(false) }
         var partFilter by rememberSaveable { mutableStateOf("") }
         var showJson by rememberSaveable { mutableStateOf(false) }
 
         val caps = core?.caps?.caps.orEmpty()
-        val pair = loaders.selected
-        val ix = loaders.index
         val gate = EngineGate.refusal(core?.caps, BuildConfig.GIT_SHA)
         val why = when {
             e.running -> "A session is running"
             gate != null -> "Caps gate: $gate"
-            pair == null || ix == null -> "Pick a model above first"
+            !loaders.hasActiveLoader -> "Pick a model or configure Custom Loaders above first"
             "ops-dump" !in caps -> "This core lacks ops-dump cap"
             else -> null
         }
 
         Text("Active folder: ${d.dir?.name ?: "(created on first run)"}", style = MaterialTheme.typography.bodySmall)
-        why?.let { Text(it, color = Color.Gray, style = MaterialTheme.typography.bodySmall) }
+        why?.let {
+            Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SessionArgs.Ending.entries.forEach { en ->
                 FilterChip(
                     selected = en == ending,
-                    onClick = { ending = en },
+                    onClick = { app.options.update { it.copy(ending = en) } },
                     label = { Text(en.label) },
                 )
             }
@@ -526,47 +1018,64 @@ private fun DumpCard(
 
         fun runOrArm(label: String, build: (List<String>, String) -> List<String>) {
             val dir = app.dumps.dir() ?: return
-            val l = runCatching { SessionArgs.loaders(app.loaders.root.absolutePath, ix!!, pair!!) }
+            val l = runCatching { SessionArgs.activeLoaders(app.loaders.root.absolutePath, loaders, options) }
                 .getOrElse { app.engine.refused(it.message ?: "loader error"); return }
             runCatching { build(l, dir.absolutePath) }
                 .onSuccess { cmds ->
                     if (usb is UsbState.Opened) onStart(cmds, null)
-                    else app.arm.arm(label, cmds)
+                    else {
+                        app.arm.arm(label, cmds)
+                        onNotify("Armed: $label — plug phone in BROM mode")
+                    }
                 }
                 .onFailure { app.engine.refused(it.message ?: "refused") }
         }
 
         val prefix = if (usb is UsbState.Opened) "" else "Arm: "
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Button(
-                onClick = { runOrArm("Read partition table") { l, dir -> SessionArgs.parts(l, dir, ending) } },
+                onClick = { runOrArm("Read partition table") { l, dir -> SessionArgs.parts(l, dir, ending, options) } },
                 enabled = why == null,
             ) { Text("${prefix}Read partition table") }
             OutlinedButton(onClick = { app.dumps.newFolder() }, enabled = !e.running) { Text("New folder") }
         }
 
-        Text("Dump presets:", style = MaterialTheme.typography.labelLarge)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Button(
-                onClick = { runOrArm("Dump all_lite") { l, dir -> SessionArgs.dump(l, dir, SessionArgs.Preset.AllLite, ending) } },
-                enabled = why == null,
-            ) { Text("${prefix}all_lite") }
-            OutlinedButton(
-                onClick = { runOrArm("Dump all") { l, dir -> SessionArgs.dump(l, dir, SessionArgs.Preset.All, ending) } },
-                enabled = why == null,
-            ) { Text("${prefix}all") }
-            OutlinedButton(
-                onClick = { runOrArm("Dump IMEI/NV") { l, dir -> SessionArgs.dump(l, dir, SessionArgs.Preset.Imei, ending) } },
-                enabled = why == null,
-            ) { Text("${prefix}imei") }
-            OutlinedButton(
-                onClick = { runOrArm("Dump modem") { l, dir -> SessionArgs.dump(l, dir, SessionArgs.Preset.Modem, ending) } },
-                enabled = why == null,
-            ) { Text("${prefix}modem") }
-            OutlinedButton(
-                onClick = { runOrArm("Dump resign") { l, dir -> SessionArgs.dump(l, dir, SessionArgs.Preset.Resign, ending) } },
-                enabled = why == null,
-            ) { Text("${prefix}resign") }
+        Text("Backup Presets", style = MaterialTheme.typography.labelLarge)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            DUMP_PRESETS.forEach { p ->
+                Surface(
+                    color = if (p.primary) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                    else MaterialTheme.colorScheme.surfaceVariant,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp).fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(p.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                p.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (p.primary) {
+                            Button(
+                                onClick = { runOrArm(p.armLabel) { l, dir -> SessionArgs.dump(l, dir, p.preset, ending, options) } },
+                                enabled = why == null,
+                            ) { Text("${prefix}Run") }
+                        } else {
+                            OutlinedButton(
+                                onClick = { runOrArm(p.armLabel) { l, dir -> SessionArgs.dump(l, dir, p.preset, ending, options) } },
+                                enabled = why == null,
+                            ) { Text("${prefix}Run") }
+                        }
+                    }
+                }
+            }
         }
 
         val table = d.table
@@ -600,6 +1109,7 @@ private fun DumpCard(
                 OutlinedTextField(
                     value = partFilter,
                     onValueChange = { partFilter = it },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                     label = { Text("Search partitions") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -608,8 +1118,9 @@ private fun DumpCard(
                     !it.name.startsWith("userdata") &&
                         (partFilter.isBlank() || it.name.contains(partFilter, ignoreCase = true))
                 }
+                val visible = if (partFilter.isBlank()) rows.take(DUMP_PART_LIMIT) else rows
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    rows.forEach { r ->
+                    visible.forEach { r ->
                         val allowed = EngineArgv.partNameOk(r.name)
                         val picked = r.name in selectedParts
                         FilterChip(
@@ -622,6 +1133,14 @@ private fun DumpCard(
                         )
                     }
                 }
+                val hiddenCount = rows.size - visible.size
+                if (hiddenCount > 0) {
+                    Text(
+                        "+$hiddenCount more partitions — search to filter",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             if (selectedParts.isNotEmpty()) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -630,7 +1149,7 @@ private fun DumpCard(
                             val preset = if (selectedParts.size == 1) SessionArgs.Preset.One(selectedParts.first())
                             else SessionArgs.Preset.Many(selectedParts)
                             runOrArm("Dump ${selectedParts.size} partition(s)") { l, dir ->
-                                SessionArgs.dump(l, dir, preset, ending)
+                                SessionArgs.dump(l, dir, preset, ending, options)
                             }
                         },
                         enabled = why == null,
@@ -642,39 +1161,6 @@ private fun DumpCard(
             }
         }
     }
-}
-
-@Composable
-private fun LogsDialog(
-    usbLog: List<String>,
-    engine: EngineState,
-    onClear: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Session & USB Logs") },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text("Engine Events", style = MaterialTheme.typography.labelLarge)
-                Mono(if (engine.events.isEmpty()) "—" else engine.events.takeLast(60).joinToString("\n"))
-                HorizontalDivider()
-                Text("Engine Output", style = MaterialTheme.typography.labelLarge)
-                Mono(if (engine.log.isEmpty()) "—" else engine.log.takeLast(80).joinToString("\n"))
-                HorizontalDivider()
-                Text("USB Broker", style = MaterialTheme.typography.labelLarge)
-                Mono(if (usbLog.isEmpty()) "—" else usbLog.joinToString("\n"))
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
-        dismissButton = { TextButton(onClick = onClear) { Text("Clear Engine Log") } },
-    )
 }
 
 @Composable
@@ -702,6 +1188,7 @@ private fun CoreDetails(p: CoreProbe, onRetry: () -> Unit) {
         if (p.present) add("size      ${formatBytes(p.sizeBytes)} (${p.sizeBytes} B)")
         p.sha256?.let { add("sha256    $it") }
         if (caps != null) {
+            caps.version?.let { add("version   $it") }
             add("build_sha ${caps.buildSha ?: "unknown"}")
             val match = when {
                 caps.buildSha == null || BuildConfig.GIT_SHA == "unknown" -> "cannot compare"
@@ -720,27 +1207,9 @@ private fun CoreDetails(p: CoreProbe, onRetry: () -> Unit) {
 }
 
 @Composable
-private fun NoticeScreen(modifier: Modifier) {
-    val ctx = LocalContext.current
-    val text = remember {
-        runCatching { ctx.assets.open("NOTICE.txt").bufferedReader().use { it.readText() } }
-            .getOrElse { "NOTICE.txt missing: ${it.message}" }
-    }
-    Column(modifier.verticalScroll(rememberScrollState()).padding(12.dp)) {
-        Mono(
-            "spdhost ${BuildConfig.VERSION_NAME} (${BuildConfig.APPLICATION_ID})\n" +
-                "commit ${BuildConfig.GIT_SHA}\n" +
-                "source https://github.com/Seuj09/Spd_dump_termux\n"
-        )
-        Spacer(Modifier.height(8.dp))
-        Mono(text)
-    }
-}
-
-@Composable
 internal fun Section(title: String, content: @Composable () -> Unit) {
     Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
             content()
         }

@@ -3,6 +3,7 @@ package io.github.seuj09.spdhost.engine
 import android.content.Context
 import java.io.File
 import java.security.MessageDigest
+import java.util.Locale
 
 /** Outcome of `libspdhost.so caps` on this phone. */
 data class CoreProbe(
@@ -85,6 +86,6 @@ object CoreRunner {
                 md.update(buf, 0, n)
             }
         }
-        return md.digest().joinToString("") { "%02x".format(it) }
+        return md.digest().joinToString("") { "%02x".format(Locale.US, it) }
     }
 }

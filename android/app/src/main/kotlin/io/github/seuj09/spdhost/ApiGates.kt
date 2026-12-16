@@ -23,4 +23,13 @@ object ApiGates {
 
     /** PendingIntent.FLAG_MUTABLE exists (and is needed for UsbManager extras) from 31. */
     fun pendingIntentNeedsMutable(sdk: Int) = sdk >= 31
+
+    /**
+     * Foreground-service type for SAF exports: dataSync (1) on API 29+,
+     * ignored (0) below 29. Keeps multi-GiB exports alive beyond 3 minutes.
+     */
+    fun exportFgsType(sdk: Int): Int = if (sdk >= 29) FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0
+
+    /** ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC (API 29). */
+    const val FOREGROUND_SERVICE_TYPE_DATA_SYNC = 1
 }

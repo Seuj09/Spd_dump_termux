@@ -3,6 +3,7 @@ package io.github.seuj09.spdhost.loader
 import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.zip.ZipInputStream
 
 /** One `pair SOC MODEL FDL1 FDL2` line of fdl/index (paths relative to it). */
@@ -11,8 +12,14 @@ data class LoaderPair(val soc: String, val model: String, val fdl1: String, val 
     val id get() = "$soc/$model"
 }
 
-/** A `soc NAME fdl1=… fdl2=…` line: the load addresses for that chip. */
-data class SocAddrs(val name: String, val fdl1: String, val fdl2: String, val stub: String? = null)
+/** A `soc NAME fdl1=… fdl2=… [stub=…] [stub_alt=…]` line: the load addresses for that chip. */
+data class SocAddrs(
+    val name: String,
+    val fdl1: String,
+    val fdl2: String,
+    val stub: String? = null,
+    val stubAlt: String? = null,
+)
 
 data class LoaderIndex(
     val socs: Map<String, SocAddrs>,
@@ -20,6 +27,8 @@ data class LoaderIndex(
     val pairs: List<LoaderPair>,
     /** soc -> the `file … stub SOC ADDR PATH` whose ADDR is that soc's stub= (P1-5 exec_addr). */
     val stubs: Map<String, String> = emptyMap(),
+    /** soc -> the `file … stub SOC ADDR PATH` whose ADDR is that soc's stub_alt=. */
+    val stubsAlt: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -48,7 +57,7 @@ object LoaderPack {
 
     private val SAFE_REL = Regex("""[A-Za-z0-9._+\-]+(/[A-Za-z0-9._+\-]+)*""")
 
-    fun sha256Hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
+    fun sha256Hex(b: ByteArray) = b.joinToString("") { "%02x".format(Locale.US, it) }
 
     /**
      * Imports [zip] into `[root]/fdl`. Returns the parsed index. The zip
@@ -166,7 +175,13 @@ object LoaderPack {
                 "spdhost-fdl-index" -> { if (t.getOrNull(1) != "1") throw Refused("fdl/index: unknown format ${t.getOrNull(1)}"); header = true }
                 "soc" -> {
                     val kv = t.drop(2).mapNotNull { it.split('=', limit = 2).takeIf { p -> p.size == 2 } }.associate { it[0] to it[1] }
-                    socs[t[1]] = SocAddrs(t[1], kv["fdl1"] ?: throw Refused("soc ${t[1]}: no fdl1"), kv["fdl2"] ?: throw Refused("soc ${t[1]}: no fdl2"), kv["stub"])
+                    socs[t[1]] = SocAddrs(
+                        name = t[1],
+                        fdl1 = kv["fdl1"] ?: throw Refused("soc ${t[1]}: no fdl1"),
+                        fdl2 = kv["fdl2"] ?: throw Refused("soc ${t[1]}: no fdl2"),
+                        stub = kv["stub"],
+                        stubAlt = kv["stub_alt"],
+                    )
                 }
                 "file" -> { if (t.size != 6) throw Refused("fdl/index: bad file line"); files[t[5]] = t[1]; if (t[2] == "stub") stubFiles += Triple(t[3], t[4], t[5]) }
                 "pair" -> { if (t.size != 5) throw Refused("fdl/index: bad pair line"); pairs += LoaderPair(t[1], t[2], t[3], t[4]) }
@@ -180,9 +195,13 @@ object LoaderPack {
             if (p.fdl1 !in files || p.fdl2 !in files) throw Refused("pair ${p.id}: file not indexed")
         }
         val stubs = socs.values.mapNotNull { sa ->
-            val a = sa.stub?.lowercase() ?: return@mapNotNull null
-            stubFiles.firstOrNull { it.first == sa.name && it.second.lowercase() == a }?.let { sa.name to it.third }
+            val a = sa.stub?.lowercase(Locale.US) ?: return@mapNotNull null
+            stubFiles.firstOrNull { it.first == sa.name && it.second.lowercase(Locale.US) == a }?.let { sa.name to it.third }
         }.toMap()
-        return LoaderIndex(socs, files, pairs, stubs)
+        val stubsAlt = socs.values.mapNotNull { sa ->
+            val a = sa.stubAlt?.lowercase(Locale.US) ?: return@mapNotNull null
+            stubFiles.firstOrNull { it.first == sa.name && it.second.lowercase(Locale.US) == a }?.let { sa.name to it.third }
+        }.toMap()
+        return LoaderIndex(socs, files, pairs, stubs, stubsAlt)
     }
 }

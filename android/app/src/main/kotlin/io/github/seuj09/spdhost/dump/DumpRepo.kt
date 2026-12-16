@@ -30,6 +30,9 @@ data class DumpState(
     val table: PartsTable? = null,
     val images: ImagesList? = null,
     val message: String? = null,
+    val verifying: Boolean = false,
+    val verifySummary: String? = null,
+    val verifyOk: Boolean? = null,
     /** NAME.img.partial / NAME.img.unverified left by a cancelled or failed dump. */
     val partials: List<String> = emptyList(),
     /** All saved dump folders under `dumps/`, newest first. */
@@ -76,7 +79,17 @@ class DumpRepo(private val ctx: Context) {
             _state.update { it.copy(message = "cannot create dump folder under ${b.path}") }
             return null
         }
-        _state.update { it.copy(dir = d, table = null, images = null, partials = emptyList(), message = "Folder ${d.name}") }
+        _state.update {
+            it.copy(
+                dir = d,
+                table = null,
+                images = null,
+                partials = emptyList(),
+                verifySummary = null,
+                verifyOk = null,
+                message = "Folder ${d.name}",
+            )
+        }
         worker.execute {
             val list = scanFoldersNow()
             _state.update { it.copy(folders = list) }
@@ -96,6 +109,8 @@ class DumpRepo(private val ctx: Context) {
                     table = null,
                     images = null,
                     partials = emptyList(),
+                    verifySummary = null,
+                    verifyOk = null,
                     message = "Selected ${folder.name}",
                 )
             }
@@ -164,6 +179,46 @@ class DumpRepo(private val ctx: Context) {
         }
     }
 
+    /** Offline SHA-256 verification via `libspdhost.so images list --verify --json DIR`. */
+    fun verifyCurrent() {
+        val d = _state.value.dir ?: return
+        if (_state.value.verifying) return
+        _state.update { it.copy(verifying = true, verifySummary = "Verifying SHA-256…", verifyOk = null) }
+        worker.execute {
+            val (rc, out) = run(
+                listOf(CoreRunner.corePath(ctx).path, "images", "list", d.absolutePath, "--verify", "--json"),
+                timeoutMs = VERIFY_TIMEOUT_MS,
+            )
+            val imgs = if (rc == 0) runCatching { ImagesList.parse(out) }.getOrNull() else null
+            _state.update { s ->
+                if (s.dir != d) {
+                    s.copy(verifying = false)
+                } else if (imgs == null) {
+                    s.copy(
+                        verifying = false,
+                        verifyOk = false,
+                        verifySummary = "Verification failed (rc=${rc ?: "timeout"})",
+                    )
+                } else {
+                    val okCount = imgs.images.count { it.verified == true }
+                    val failCount = imgs.images.count { it.verified == false }
+                    val allGood = imgs.images.isNotEmpty() && failCount == 0 && okCount == imgs.images.size
+                    val summary = when {
+                        imgs.images.isEmpty() -> "No images in folder to verify"
+                        allGood -> "SHA-256 verified: $okCount/${imgs.images.size} OK"
+                        else -> "SHA-256 mismatch/missing: $okCount OK, $failCount failed"
+                    }
+                    s.copy(
+                        verifying = false,
+                        images = imgs,
+                        verifyOk = allGood,
+                        verifySummary = summary,
+                    )
+                }
+            }
+        }
+    }
+
     private fun scanFoldersNow(): List<DumpFolderSummary> {
         val b = base ?: return emptyList()
         return scanFolders(b)
@@ -205,7 +260,7 @@ class DumpRepo(private val ctx: Context) {
     }
 
     // Process.waitFor(timeout) is API 26; minSdk is 24, so wait on a thread.
-    private fun run(argv: List<String>): Pair<Int?, String> = runCatching {
+    private fun run(argv: List<String>, timeoutMs: Long = LIST_TIMEOUT_MS): Pair<Int?, String> = runCatching {
         val pb = ProcessBuilder(argv).redirectErrorStream(false)
         CoreEnv.sanitize(pb.environment())
         val p = pb.start()
@@ -215,9 +270,12 @@ class DumpRepo(private val ctx: Context) {
         Thread { runCatching { p.errorStream.readBytes() } }.apply { isDaemon = true; start() }
         var rc: Int? = null
         val w = Thread { rc = runCatching { p.waitFor() }.getOrNull() }.apply { isDaemon = true; start() }
-        w.join(10_000)
+        w.join(timeoutMs)
         if (w.isAlive) p.destroy()
         r.join(1_000)
         rc to out.toString()
     }.getOrElse { null to "" }
+
+    private val LIST_TIMEOUT_MS = 10_000L
+    private val VERIFY_TIMEOUT_MS = 180_000L
 }

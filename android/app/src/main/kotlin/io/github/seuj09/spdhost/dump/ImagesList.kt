@@ -5,7 +5,14 @@ package io.github.seuj09.spdhost.dump
  * folder. Pickers use this, never the human stderr listing, and then keep only
  * names that are rows of the saved partition table (Debugger #30 leftover 3).
  */
-data class ImageFile(val name: String, val file: String, val bytes: Long, val slot: String?, val sha256: String?)
+data class ImageFile(
+    val name: String,
+    val file: String,
+    val bytes: Long,
+    val slot: String?,
+    val sha256: String?,
+    val verified: Boolean? = null,
+)
 
 data class ImagesList(val dir: String, val layout: String, val images: List<ImageFile>) {
     /** Only images whose name is a row of [table]; no table = nothing offered. */
@@ -26,6 +33,7 @@ data class ImagesList(val dir: String, val layout: String, val images: List<Imag
                     bytes = (o["bytes"] as? Long) ?: -1,
                     slot = o["slot"] as? String,
                     sha256 = o["sha256"] as? String,
+                    verified = o["verified"] as? Boolean,
                 )
             }
             return ImagesList(m["dir"] as? String ?: "", m["layout"] as? String ?: "none", imgs)

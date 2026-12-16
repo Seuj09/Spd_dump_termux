@@ -37,6 +37,7 @@ sealed interface UsbEvent {
     data object UserRequestPermission : UsbEvent
     data object UserOpen : UsbEvent
     data object UserClose : UsbEvent
+    data object UserRescan : UsbEvent
 }
 
 /** Side effects the broker carries out (Android calls), in order. */
@@ -97,9 +98,14 @@ object UsbStateMachine {
             } else Transition(state, listOf(UsbEffect.Rescan))
         }
         UsbEvent.UserRequestPermission -> when (state) {
-            is UsbState.Found, is UsbState.Denied ->
+            is UsbState.Found, is UsbState.Denied, is UsbState.PermissionRequested ->
                 Transition(UsbState.PermissionRequested(state.device!!), listOf(UsbEffect.RequestPermission(state.device!!)))
             else -> Transition(state)
+        }
+        UsbEvent.UserRescan -> when (state) {
+            is UsbState.PermissionRequested ->
+                Transition(UsbState.Found(state.device), listOf(UsbEffect.Rescan))
+            else -> Transition(state, listOf(UsbEffect.Rescan))
         }
         UsbEvent.UserOpen -> when (state) {
             is UsbState.OpenFailed -> Transition(UsbState.Granted(state.device), listOf(UsbEffect.Open(state.device)))

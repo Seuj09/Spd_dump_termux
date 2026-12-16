@@ -23,4 +23,10 @@ class ApiGatesTest {
         assertEquals(listOf(true, true, true, true, true, true), row(34))
         assertEquals(listOf(true, true, true, true, true, true), row(35)) // targetSdk
     }
+
+    @Test fun exportFgsTypeUsesDataSyncFrom29() {
+        for (sdk in 24..28) assertEquals(0, ApiGates.exportFgsType(sdk))
+        for (sdk in 29..35) assertEquals(ApiGates.FOREGROUND_SERVICE_TYPE_DATA_SYNC, ApiGates.exportFgsType(sdk))
+        assertEquals(1, ApiGates.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+    }
 }

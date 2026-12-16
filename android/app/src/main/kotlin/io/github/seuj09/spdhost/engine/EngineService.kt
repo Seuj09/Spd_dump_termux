@@ -18,6 +18,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import io.github.seuj09.spdhost.ApiGates
 import io.github.seuj09.spdhost.MainActivity
+import io.github.seuj09.spdhost.R
 import io.github.seuj09.spdhost.SpdhostApp
 import io.github.seuj09.spdhost.usb.UsbBroker
 import java.io.File
@@ -55,6 +56,10 @@ class EngineService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        if (ApiGates.needsChannel(Build.VERSION.SDK_INT)) {
+            createChannel()
+            createAlertChannel()
+        }
         val isIdle = synchronized(sessionLock) { !starting && app.engine.session == null }
         if (isIdle) {
             val runDir = File(noBackupFilesDir, "run")
@@ -149,6 +154,7 @@ class EngineService : Service() {
                             runCatching { app.broker.releaseFromEngine() }
                             runCatching { releaseWake() }
                             runCatching { NotificationManagerCompat.from(this).cancel(REACQ_NOTIFICATION_ID) }
+                            runCatching { app.plans.onSessionFinished(commands, rc) }
                         } finally {
                             synchronized(sessionLock) {
                                 ctl.session = null
@@ -214,7 +220,7 @@ class EngineService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val b = NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setSmallIcon(R.drawable.ic_stat_spdhost)
             .setContentTitle("spdhost session")
             .setContentText(text)
             .setOngoing(true)
@@ -243,7 +249,7 @@ class EngineService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val n = NotificationCompat.Builder(this, CHANNEL_ALERT)
-            .setSmallIcon(android.R.drawable.stat_sys_warning)
+            .setSmallIcon(R.drawable.ic_stat_spdhost)
             .setContentTitle("USB permission needed")
             .setContentText("Tap Allow on USB permission dialog to continue")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -262,27 +268,24 @@ class EngineService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val n = NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle("spdhost export")
+            .setSmallIcon(R.drawable.ic_stat_spdhost)
+            .setContentTitle("Spdhost export")
             .setContentText(text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(open)
             .build()
-        val type = EngineLaunchPolicy.refusalForegroundType(Build.VERSION.SDK_INT) ?: 0
+        val type = ApiGates.exportFgsType(Build.VERSION.SDK_INT)
         val alreadyRunningSession = synchronized(sessionLock) { starting || app.engine.session != null }
         if (alreadyRunningSession) {
-            exportNotifId = EXPORT_NOTIFICATION_ID
             notifySafely(EXPORT_NOTIFICATION_ID, n)
         } else {
-            exportNotifId = NOTIFICATION_ID
-            runCatching { ServiceCompat.startForeground(this, NOTIFICATION_ID, n, type) }
+            runCatching { ServiceCompat.startForeground(this, EXPORT_NOTIFICATION_ID, n, type) }
         }
     }
 
     private fun finishExportFgs() {
         synchronized(sessionLock) { exportActive = false }
-        exportNotifId = NOTIFICATION_ID
         releaseExportWake()
         runCatching { NotificationManagerCompat.from(this).cancel(EXPORT_NOTIFICATION_ID) }
         stopIfIdle()
@@ -290,6 +293,11 @@ class EngineService : Service() {
 
     /** Android 14+ shortService 3-minute timeout callback: cleanly end export FGS without ANR/crash. */
     override fun onTimeout(startId: Int) {
+        finishExportFgs()
+    }
+
+    /** Android 15+ (API 35) dataSync FGS timeout callback: cleanly end export FGS without calling API 35 super. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
         finishExportFgs()
     }
 
@@ -306,7 +314,7 @@ class EngineService : Service() {
             try {
                 if (ApiGates.needsChannel(Build.VERSION.SDK_INT)) createChannel()
                 val n = NotificationCompat.Builder(this, CHANNEL)
-                    .setSmallIcon(android.R.drawable.stat_notify_error)
+                    .setSmallIcon(R.drawable.ic_stat_spdhost)
                     .setContentTitle("spdhost session refused")
                     .build()
                 ServiceCompat.startForeground(this, NOTIFICATION_ID, n, type)
@@ -320,14 +328,18 @@ class EngineService : Service() {
     private fun createChannel() {
         NotificationManagerCompat.from(this).createNotificationChannel(
             NotificationChannelCompat.Builder(CHANNEL, NotificationManagerCompat.IMPORTANCE_LOW)
-                .setName("Engine session").build()
+                .setName("Engine & Export")
+                .setDescription("Live progress for USB sessions, partition dumps, and SAF exports")
+                .build()
         )
     }
 
     private fun createAlertChannel() {
         NotificationManagerCompat.from(this).createNotificationChannel(
             NotificationChannelCompat.Builder(CHANNEL_ALERT, NotificationManagerCompat.IMPORTANCE_HIGH)
-                .setName("USB permission prompts").build()
+                .setName("USB permission prompts")
+                .setDescription("Alerts when Android requires USB permission during post-FDL re-enumeration")
+                .build()
         )
     }
 
@@ -420,7 +432,6 @@ class EngineService : Service() {
         private const val REQ_REACQ = 11
         private const val REQ_EXPORT = 12
         private const val WAKE_MAX_MS = 3L * 60 * 60 * 1000
-        @Volatile private var exportNotifId = NOTIFICATION_ID
 
         /** Gate + child factory; E8 tests swap in a fake child (EngineLauncher). */
         @androidx.annotation.VisibleForTesting
@@ -442,7 +453,7 @@ class EngineService : Service() {
             ctl.session?.let { ctl.stopping(); it.stop() }
         }
 
-        /** Keeps SAF exports alive through screen sleep via shortService + wake lock. */
+        /** Keeps multi-GiB SAF exports alive through screen sleep via dataSync FGS + wake lock. */
         fun startExportForeground(ctx: Context, label: String) {
             val i = Intent(ctx, EngineService::class.java).setAction(ACTION_EXPORT)
                 .putExtra(EXTRA_EXPORT_TEXT, label)
@@ -458,15 +469,15 @@ class EngineService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
             val n = NotificationCompat.Builder(ctx, CHANNEL)
-                .setSmallIcon(android.R.drawable.stat_sys_upload)
-                .setContentTitle("spdhost export")
+                .setSmallIcon(R.drawable.ic_stat_spdhost)
+                .setContentTitle("Spdhost export")
                 .setContentText(label)
                 .setProgress(1000, (fraction * 1000f).toInt().coerceIn(0, 1000), false)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setContentIntent(open)
                 .build()
-            runCatching { NotificationManagerCompat.from(ctx).notify(exportNotifId, n) }
+            runCatching { NotificationManagerCompat.from(ctx).notify(EXPORT_NOTIFICATION_ID, n) }
         }
 
         fun stopExportForeground(ctx: Context) {

@@ -15,9 +15,9 @@ val gitSha: String = runCatching {
 }.getOrDefault("").let { if (Regex("[0-9a-f]{40}").matches(it)) it else "unknown" }
 
 val spdhostVersionName: String =
-    (findProperty("spdhostVersionName") as? String)?.takeIf { it.isNotBlank() } ?: "0.2.0"
+    (findProperty("spdhostVersionName") as? String)?.takeIf { it.isNotBlank() } ?: "1.0.0"
 val spdhostVersionCode: Int =
-    (findProperty("spdhostVersionCode") as? String)?.toIntOrNull() ?: 2
+    (findProperty("spdhostVersionCode") as? String)?.toIntOrNull() ?: 10000
 
 android {
     namespace = "io.github.seuj09.spdhost"
@@ -60,7 +60,12 @@ android {
             versionNameSuffix = "-debug"
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             if (keystoreFile != null) {
                 signingConfig = signingConfigs.getByName("release")
             }
@@ -109,6 +114,7 @@ dependencies {
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.compose.material.icons.extended)
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     testImplementation(libs.junit)

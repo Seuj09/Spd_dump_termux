@@ -151,7 +151,17 @@ class UsbBroker(context: Context) {
         rescan()
     }
 
-    fun rescan() = dispatch(UsbEvent.Scanned(scan(), permitted()))
+    fun rescan() {
+        if (engineHeld || reacquiring) return
+        dispatch(UsbEvent.Scanned(scan(), permitted()))
+    }
+
+    /** Explicit user tap on Rescan: resets a dismissed PermissionRequested state before scanning. */
+    fun userRescan() {
+        if (engineHeld || reacquiring) return
+        dispatch(UsbEvent.UserRescan)
+    }
+
     fun requestPermission() = dispatch(UsbEvent.UserRequestPermission)
     fun open() = dispatch(UsbEvent.UserOpen)
     fun close() = dispatch(UsbEvent.UserClose)

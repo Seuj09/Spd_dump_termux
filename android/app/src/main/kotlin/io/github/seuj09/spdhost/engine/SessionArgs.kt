@@ -1,14 +1,18 @@
 package io.github.seuj09.spdhost.engine
 
 import io.github.seuj09.spdhost.dump.PartsTable
+import io.github.seuj09.spdhost.loader.CustomLoader
+import io.github.seuj09.spdhost.loader.CustomLoaderConfig
 import io.github.seuj09.spdhost.loader.LoaderIndex
 import io.github.seuj09.spdhost.loader.LoaderPair
+import io.github.seuj09.spdhost.loader.LoaderState
 import java.io.File
 
 /**
  * Builds the P1-5 read-only session commands the way menu.sh's run_session does
- * (E2), plus validated P2 `--confirm-plan` write templates:
- * `--timeout 3000 [--keep-going] --part-xml DIR/meta exec_addr EA STUB fdl F1 A1 fdl F2 A2 …`.
+ * (E2), plus validated P2/V1.0 `--confirm-plan` write templates:
+ * `--timeout 3000 [--no-line-state] [--step N] [--keep-going] --part-xml DIR/meta [keep_charge 0] [exec_addr|exec_addr2 EA STUB] fdl F1 A1 fdl F2 A2 …`.
+ * Default [SessionOptions] preserves E2 golden traces byte-identically.
  * Every result goes through [EngineArgv.validate] or [EngineArgv.validateWriteTemplate].
  */
 object SessionArgs {
@@ -46,26 +50,103 @@ object SessionArgs {
         object Resign : Preset(listOf("preset_resign"))
     }
 
-    fun loaders(root: String, ix: LoaderIndex, pair: LoaderPair): List<String> {
+    fun loaders(
+        root: String,
+        ix: LoaderIndex,
+        pair: LoaderPair,
+        options: SessionOptions = SessionOptions(),
+    ): List<String> {
         val dir = "$root/fdl"
         val soc = ix.socs[pair.soc] ?: throw EngineArgv.Refused("unknown soc ${pair.soc}")
-        val stub = ix.stubs[pair.soc]
-        val ea = if (soc.stub != null && stub != null) listOf("exec_addr", soc.stub, "$dir/$stub") else emptyList()
-        return ea + listOf("fdl", "$dir/${pair.fdl1}", soc.fdl1, "fdl", "$dir/${pair.fdl2}", soc.fdl2)
+        val verb = if (options.execAddr2) "exec_addr2" else "exec_addr"
+        val ea = when (options.hexMode) {
+            HexMode.PRIMARY -> {
+                val stub = ix.stubs[pair.soc]
+                if (soc.stub != null && stub != null) listOf(verb, soc.stub, "$dir/$stub") else emptyList()
+            }
+            HexMode.ALT -> {
+                val stub = ix.stubsAlt[pair.soc]
+                val addr = soc.stubAlt
+                if (addr != null && stub != null) listOf(verb, addr, "$dir/$stub")
+                else throw EngineArgv.Refused("${pair.soc} has no alternate stub (stub_alt) in the pack")
+            }
+            HexMode.NONE -> emptyList()
+        }
+        val kc = if (!options.keepCharge) listOf("keep_charge", "0") else emptyList()
+        return kc + ea + listOf("fdl", "$dir/${pair.fdl1}", soc.fdl1, "fdl", "$dir/${pair.fdl2}", soc.fdl2)
+    }
+
+    /** Builds loader argv for a BYO [CustomLoaderConfig] with [options]. */
+    fun loadersFromCustom(
+        custom: CustomLoaderConfig,
+        options: SessionOptions = SessionOptions(),
+    ): List<String> {
+        val kc = if (!options.keepCharge) listOf("keep_charge", "0") else emptyList()
+        return kc + CustomLoader.toLoaderArgs(custom, options.hexMode, options.execAddr2)
+    }
+
+    /** Resolves loader argv from whichever mode (pinned pack vs BYO custom) is active in [state]. */
+    fun activeLoaders(
+        root: String,
+        state: LoaderState,
+        options: SessionOptions = SessionOptions(),
+    ): List<String> = when {
+        state.useCustom && state.custom != null -> loadersFromCustom(state.custom, options)
+        state.selected != null && state.index != null -> loaders(root, state.index, state.selected, options)
+        else -> throw EngineArgv.Refused("no loader selected")
     }
 
     fun meta(dumpDir: String) = "$dumpDir/meta"
     fun partsFile(dumpDir: String) = "${meta(dumpDir)}/partition_list.txt"
 
-    /** BootROM hello: menu.sh `run_session ping` -> `--timeout 3000 ping` (E2 golden hello). */
-    fun hello(): List<String> = listOf("--timeout", TIMEOUT_MS, "ping").also(EngineArgv::validate)
+    private fun leadingOpts(
+        options: SessionOptions,
+        keepGoing: Boolean = false,
+        partXmlDir: String? = null,
+    ): List<String> = buildList {
+        add("--timeout")
+        add(SessionOptions.clampTimeout(options.timeoutMs).toString())
+        if (options.noLineState) add("--no-line-state")
+        val step = SessionOptions.sanitizeStep(options.stepBytes)
+        if (step > 0) {
+            add("--step")
+            add(step.toString())
+        }
+        if (keepGoing) add("--keep-going")
+        if (partXmlDir != null) {
+            add("--part-xml")
+            add(partXmlDir)
+        }
+    }
 
-    fun parts(loaders: List<String>, dumpDir: String, ending: Ending): List<String> =
-        (listOf("--timeout", TIMEOUT_MS, "--part-xml", meta(dumpDir)) + loaders +
+    /** BootROM hello: menu.sh `run_session ping` -> `--timeout 3000 ping` (E2 golden hello). */
+    fun hello(options: SessionOptions = SessionOptions()): List<String> =
+        (leadingOpts(options) + "ping").also(EngineArgv::validate)
+
+    fun parts(
+        loaders: List<String>,
+        dumpDir: String,
+        ending: Ending,
+        options: SessionOptions = SessionOptions(),
+    ): List<String> =
+        (leadingOpts(options, partXmlDir = meta(dumpDir)) + loaders +
             listOf("parts", partsFile(dumpDir), ending.word)).also(EngineArgv::validate)
 
-    fun dump(loaders: List<String>, dumpDir: String, preset: Preset, ending: Ending): List<String> =
-        (listOf("--timeout", TIMEOUT_MS, "--keep-going", "--part-xml", meta(dumpDir)) + loaders +
+    fun chipUid(
+        loaders: List<String>,
+        ending: Ending,
+        options: SessionOptions = SessionOptions(),
+    ): List<String> =
+        (leadingOpts(options) + loaders + listOf("chip-uid", ending.word)).also(EngineArgv::validate)
+
+    fun dump(
+        loaders: List<String>,
+        dumpDir: String,
+        preset: Preset,
+        ending: Ending,
+        options: SessionOptions = SessionOptions(),
+    ): List<String> =
+        (leadingOpts(options, keepGoing = true, partXmlDir = meta(dumpDir)) + loaders +
             listOf("ops", "dump", dumpDir) + preset.words.flatMap { listOf("--preset", it) } +
             ending.word).also(EngineArgv::validate)
 
@@ -76,7 +157,7 @@ object SessionArgs {
         return "${name}_a" in names && "${name}_b" in names
     }
 
-    // ---- P2 planned-write templates (planned offline via `spdhost plan`, then run with `--confirm-plan SHA`) ----
+    // ---- P2 / V1.0 planned-write templates (planned offline via `spdhost plan`, then run with `--confirm-plan SHA`) ----
 
     fun writePart(
         loaders: List<String>,
@@ -85,13 +166,14 @@ object SessionArgs {
         stagedImagePath: String,
         ending: Ending,
         table: PartsTable? = null,
+        options: SessionOptions = SessionOptions(),
     ): List<String> {
         if (isUnsuffixedAbPair(partitionName, table)) {
             throw EngineArgv.Refused(
                 "'$partitionName' is an A/B pair (${partitionName}_a and ${partitionName}_b); pick an explicit slot",
             )
         }
-        return (listOf("--timeout", TIMEOUT_MS, "--part-xml", meta(dumpDir)) + loaders +
+        return (leadingOpts(options, partXmlDir = meta(dumpDir)) + loaders +
             listOf("parts", partsFile(dumpDir), "write-part", partitionName, stagedImagePath, ending.word))
             .also(EngineArgv::validateWriteTemplate)
     }
@@ -102,17 +184,47 @@ object SessionArgs {
         sourceDumpDir: String,
         mode: WriteSlotMode,
         ending: Ending,
+        options: SessionOptions = SessionOptions(),
     ): List<String> =
-        (listOf("--timeout", TIMEOUT_MS, "--part-xml", meta(partXmlDumpDir)) + loaders +
+        (leadingOpts(options, partXmlDir = meta(partXmlDumpDir)) + loaders +
             listOf("parts", partsFile(partXmlDumpDir), mode.cmd, sourceDumpDir, ending.word))
             .also(EngineArgv::validateWriteTemplate)
+
+    fun writeFiles(
+        loaders: List<String>,
+        partXmlDumpDir: String,
+        stagedBatchDir: String,
+        ending: Ending,
+        options: SessionOptions = SessionOptions(),
+    ): List<String> =
+        (leadingOpts(options, partXmlDir = meta(partXmlDumpDir)) + loaders +
+            listOf("parts", partsFile(partXmlDumpDir), "write-files", stagedBatchDir, ending.word))
+            .also(EngineArgv::validateWriteTemplate)
+
+    fun eraseSafePart(
+        loaders: List<String>,
+        dumpDir: String,
+        partName: String,
+        ending: Ending,
+        options: SessionOptions = SessionOptions(),
+    ): List<String> {
+        if (partName !in EngineArgv.SAFE_ERASE_PARTS) {
+            throw EngineArgv.Refused(
+                "safe erase only allows ${EngineArgv.SAFE_ERASE_PARTS.sorted().joinToString("/")} (refused '$partName')",
+            )
+        }
+        return (leadingOpts(options, partXmlDir = meta(dumpDir)) + loaders +
+            listOf("parts", partsFile(dumpDir), "erase-part", partName, ending.word))
+            .also(EngineArgv::validateWriteTemplate)
+    }
 
     fun miscReboot(
         loaders: List<String>,
         dumpDir: String,
         target: RebootTarget,
+        options: SessionOptions = SessionOptions(),
     ): List<String> =
-        (listOf("--timeout", TIMEOUT_MS, "--part-xml", meta(dumpDir)) + loaders +
+        (leadingOpts(options, partXmlDir = meta(dumpDir)) + loaders +
             listOf("parts", partsFile(dumpDir), "ops", "misc-reboot", target.word, dumpDir))
             .also(EngineArgv::validateWriteTemplate)
 
@@ -122,9 +234,10 @@ object SessionArgs {
         slot: Slot,
         ending: Ending? = Ending.RESET,
         bcb: RebootTarget? = null,
+        options: SessionOptions = SessionOptions(),
     ): List<String> {
         val tail = if (bcb != null) listOf("--bcb", bcb.word) else listOf("--ending", (ending ?: Ending.RESET).word)
-        return (listOf("--timeout", TIMEOUT_MS, "--part-xml", meta(dumpDir)) + loaders +
+        return (leadingOpts(options, partXmlDir = meta(dumpDir)) + loaders +
             listOf("parts", partsFile(dumpDir), "ops", "set-active", slot.word, dumpDir) + tail)
             .also(EngineArgv::validateWriteTemplate)
     }
@@ -135,8 +248,9 @@ object SessionArgs {
         backupDir: String,
         enable: Boolean,
         ending: Ending,
+        options: SessionOptions = SessionOptions(),
     ): List<String> =
-        (listOf("--timeout", TIMEOUT_MS, "--part-xml", meta(dumpDir)) + loaders +
+        (leadingOpts(options, partXmlDir = meta(dumpDir)) + loaders +
             listOf("parts", partsFile(dumpDir), "verity", if (enable) "1" else "0", backupDir, ending.word))
             .also(EngineArgv::validateWriteTemplate)
 
@@ -145,8 +259,9 @@ object SessionArgs {
         dumpDir: String,
         backupFile: String,
         ending: Ending,
+        options: SessionOptions = SessionOptions(),
     ): List<String> =
-        (listOf("--timeout", TIMEOUT_MS, "--part-xml", meta(dumpDir)) + loaders +
+        (leadingOpts(options, partXmlDir = meta(dumpDir)) + loaders +
             listOf("parts", partsFile(dumpDir), "frp-reset", backupFile, ending.word))
             .also(EngineArgv::validateWriteTemplate)
 
@@ -155,8 +270,9 @@ object SessionArgs {
         dumpDir: String,
         stagedXmlPath: String,
         ending: Ending,
+        options: SessionOptions = SessionOptions(),
     ): List<String> =
-        (listOf("--timeout", TIMEOUT_MS, "--part-xml", meta(dumpDir)) + loaders +
+        (leadingOpts(options, partXmlDir = meta(dumpDir)) + loaders +
             listOf("parts", partsFile(dumpDir), "repartition", stagedXmlPath, ending.word))
             .also(EngineArgv::validateWriteTemplate)
 

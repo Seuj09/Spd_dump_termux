@@ -38,6 +38,16 @@ class DumpParsingTest {
         assertNull(l.images[1].sha256)
         assertEquals(listOf("boot_a"), l.filterBy(PartsTable.parse(parts)).map { it.name })
         assertEquals(emptyList<ImageFile>(), l.filterBy(null))
+        assertNull(l.images[0].verified)
+    }
+
+    @Test fun imagesListJsonParsesVerifiedFlag() {
+        val json = """{"v":1,"dir":"/d","layout":"meta","images":[""" +
+            """{"name":"boot_a","file":"boot_a.img","bytes":1024,"slot":"a","sha256":"ab","verified":true},""" +
+            """{"name":"vbmeta_a","file":"vbmeta_a.img","bytes":512,"slot":"a","sha256":"cd","verified":false}]}"""
+        val l = ImagesList.parse(json)
+        assertEquals(true, l.images[0].verified)
+        assertEquals(false, l.images[1].verified)
     }
 
     private fun ev(s: String) = EngineEvent.parse(s)!!

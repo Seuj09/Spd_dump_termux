@@ -145,4 +145,28 @@ class WriteArgvTest {
             CoreEnv.applyPlanEnv(env, st, "boot_a")
         }
     }
+
+    @Test fun v1SafeEraseWriteFilesAndChipUidWorkAndBlockUnsafePartitions() {
+        val chipUid = SessionArgs.chipUid(l, SessionArgs.Ending.RESET)
+        assertEquals(listOf("chip-uid", "reset"), chipUid.takeLast(2))
+
+        for (safePart in listOf("cache", "metadata")) {
+            val tpl = SessionArgs.eraseSafePart(l, dir, safePart, SessionArgs.Ending.RESET)
+            val planArgv = EngineArgv.plan("/lib/libspdhost.so", tpl)
+            assertTrue("erase-part" in planArgv)
+            assertTrue(safePart in planArgv)
+            val confirmed = EngineArgv.withConfirmPlan(tpl, sha)
+            EngineArgv.validate(confirmed)
+        }
+        for (unsafePart in listOf("boot_a", "userdata", "misc", "persist", "frp", "splloader", "system")) {
+            assertThrows(unsafePart, EngineArgv.Refused::class.java) {
+                SessionArgs.eraseSafePart(l, dir, unsafePart, SessionArgs.Ending.RESET)
+            }
+        }
+
+        val batchTpl = SessionArgs.writeFiles(l, dir, "/data/x/write-stage/batch", SessionArgs.Ending.POWER_OFF)
+        val batchPlan = EngineArgv.plan("/lib/libspdhost.so", batchTpl)
+        assertTrue("write-files" in batchPlan)
+        EngineArgv.validate(EngineArgv.withConfirmPlan(batchTpl, sha))
+    }
 }

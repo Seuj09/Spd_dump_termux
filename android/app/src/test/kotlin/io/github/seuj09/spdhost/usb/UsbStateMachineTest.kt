@@ -139,4 +139,20 @@ class UsbStateMachineTest {
         val s = UsbState.Opened(a, 42)
         assertEquals(Transition(s), step(s, scan(a, hub, permitted = setOf(a.name))))
     }
+
+    @Test fun dismissedPermissionDialogCanBeRetriedOrResetByUserRescan() {
+        val req = UsbState.PermissionRequested(a)
+        // Explicit user retry re-issues RequestPermission.
+        val retry = step(req, UsbEvent.UserRequestPermission)
+        assertEquals(UsbState.PermissionRequested(a), retry.state)
+        assertEquals(listOf(UsbEffect.RequestPermission(a)), retry.effects)
+        // Explicit user Rescan resets PermissionRequested -> Found + Rescan.
+        val reset = step(req, UsbEvent.UserRescan)
+        assertEquals(UsbState.Found(a), reset.state)
+        assertEquals(listOf(UsbEffect.Rescan), reset.effects)
+        // Subsequent scan without permission settles in Found (Grant USB visible, no popup spam).
+        val after = step(reset.state, scan(a))
+        assertEquals(UsbState.Found(a), after.state)
+        assertTrue(after.effects.isEmpty())
+    }
 }

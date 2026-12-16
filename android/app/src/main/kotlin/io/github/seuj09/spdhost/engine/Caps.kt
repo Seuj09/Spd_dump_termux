@@ -18,6 +18,7 @@ data class Caps(
     val buildSha: String?,
     val protocol: Int?,
     val caps: Set<String>,
+    val version: String? = null,
 ) {
     fun has(cap: String) = cap in caps
 
@@ -32,6 +33,7 @@ data class Caps(
             if (lines.size < 2 || lines.first() != FORMAT_LINE || lines.last() != "end") return null
             var sha: String? = null
             var protocol: Int? = null
+            var version: String? = null
             val caps = linkedSetOf<String>()
             for (line in lines.subList(1, lines.size - 1)) {
                 if (line == "end") return null // `end` only as the final line
@@ -42,11 +44,12 @@ data class Caps(
                 when (key) {
                     "build_sha" -> sha = value.takeIf { SHA.matches(it) }
                     "protocol" -> protocol = value.toIntOrNull()
+                    "version" -> version = value.takeIf { it.isNotBlank() }
                     "cap" -> if (value.isNotEmpty()) caps += value
                     else -> Unit // unknown key: ignored
                 }
             }
-            return Caps(sha, protocol, caps)
+            return Caps(sha, protocol, caps, version)
         }
     }
 }

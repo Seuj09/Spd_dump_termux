@@ -35,13 +35,18 @@ object EngineArgv {
     const val SUN_PATH_MAX = 108
 
     /** Session verbs allowed in read-only mode. */
-    val READ_ONLY_COMMANDS: Set<String> = setOf("ping", "exec_addr", "fdl", "parts", "ops dump", "reset", "power-off")
+    val READ_ONLY_COMMANDS: Set<String> = setOf(
+        "ping", "keep_charge", "exec_addr", "exec_addr2", "fdl", "parts", "chip-uid", "ops dump", "reset", "power-off",
+    )
 
     /** Standalone `--preset` words for `ops dump` (userdata is never offered). */
     val PRESET_WORDS: Set<String> = setOf("all", "all_lite", "imei", "preset_modem", "preset_resign")
 
     /** Partitions blocked from direct `write-part` in the app. */
     val WRITE_BLOCKED_PARTS: Set<String> = setOf("misc", "splloader", "persist", "frp", "userdata")
+
+    /** Safe non-critical partitions permitted for planned `erase-part` (`--confirm-plan` required). */
+    val SAFE_ERASE_PARTS: Set<String> = setOf("cache", "metadata")
 
     private val PART_NAME = Regex("[A-Za-z0-9_]{1,36}")
     private val HEX = Regex("0x[0-9a-fA-F]{1,16}")
@@ -91,8 +96,8 @@ object EngineArgv {
         var i = 0
         while (i < c.size && c[i].startsWith("--")) {
             i += when (c[i]) {
-                "--timeout", "--part-xml", "--confirm-plan" -> 2
-                "--keep-going" -> 1
+                "--timeout", "--step", "--part-xml", "--confirm-plan" -> 2
+                "--keep-going", "--no-line-state" -> 1
                 else -> throw Refused("option '${c[i]}' is not allowed in this build")
             }
         }
@@ -121,6 +126,14 @@ object EngineArgv {
                     if (at(i + 1, "N").toIntOrNull()?.takeIf { it in 100..600_000 } == null) throw Refused("bad --timeout")
                     i += 2
                 }
+                "--step" -> {
+                    val v = at(i + 1, "BYTES").toIntOrNull()
+                    if (v == null || v <= 0 || !SessionOptions.isValidStep(v)) {
+                        throw Refused("bad --step (must be a multiple of 2048 in 2048..63488)")
+                    }
+                    i += 2
+                }
+                "--no-line-state" -> i++
                 "--keep-going" -> i++
                 "--part-xml" -> { abs(i + 1, "--part-xml DIR"); i += 2 }
                 "--confirm-plan" -> {
@@ -148,15 +161,25 @@ object EngineArgv {
         hex: (Int, String) -> String,
     ) {
         var i = start
-        var fdl = 0; var stub = false; var ended = false; var work = false
+        var fdl = 0; var stub = false; var keepCharge = false; var ended = false; var work = false
         while (i < c.size) {
             val w = c[i]
             if (ended) throw Refused("'$w' after the ending")
             when (w) {
-                "ping" -> { if (fdl > 0 || stub) throw Refused("ping only as a BootROM hello"); i++ }
-                "exec_addr" -> { if (stub || fdl > 0) throw Refused("exec_addr must come once, before fdl"); hex(i + 1, "ADDR"); abs(i + 2, "STUB"); stub = true; i += 3 }
+                "ping" -> { if (fdl > 0 || stub || keepCharge) throw Refused("ping only as a BootROM hello"); i++ }
+                "keep_charge" -> {
+                    if (keepCharge || fdl > 0) throw Refused("keep_charge must come once, before fdl")
+                    val v = at(i + 1, "0|1")
+                    if (v != "0" && v != "1") throw Refused("keep_charge wants 0 or 1")
+                    keepCharge = true; i += 2
+                }
+                "exec_addr", "exec_addr2" -> {
+                    if (stub || fdl > 0) throw Refused("$w must come once, before fdl")
+                    hex(i + 1, "ADDR"); abs(i + 2, "STUB"); stub = true; i += 3
+                }
                 "fdl" -> { if (++fdl > 2) throw Refused("more than two fdl"); abs(i + 1, "FILE"); hex(i + 2, "ADDR"); i += 3 }
                 "parts" -> { if (fdl != 2 || work) throw Refused("parts needs both fdl, once"); abs(i + 1, "FILE"); work = true; i += 2 }
+                "chip-uid" -> { if (fdl != 2 || work) throw Refused("chip-uid needs both fdl, once"); work = true; i++ }
                 "ops" -> {
                     if (at(i + 1, "op") != "dump") throw Refused("ops ${c[i + 1]} requires --confirm-plan")
                     if (fdl != 2 || work) throw Refused("ops dump needs both fdl, once")
@@ -182,13 +205,19 @@ object EngineArgv {
         sha64: (Int, String) -> String,
     ) {
         var i = start
-        var fdl = 0; var stub = false; var haveParts = false; var haveWrite = false; var ended = false
+        var fdl = 0; var stub = false; var keepCharge = false; var haveParts = false; var haveWrite = false; var ended = false
         while (i < c.size) {
             val w = c[i]
             if (ended) throw Refused("'$w' after the ending")
             when (w) {
-                "exec_addr" -> {
-                    if (stub || fdl > 0) throw Refused("exec_addr must come once, before fdl")
+                "keep_charge" -> {
+                    if (keepCharge || fdl > 0) throw Refused("keep_charge must come once, before fdl")
+                    val v = at(i + 1, "0|1")
+                    if (v != "0" && v != "1") throw Refused("keep_charge wants 0 or 1")
+                    keepCharge = true; i += 2
+                }
+                "exec_addr", "exec_addr2" -> {
+                    if (stub || fdl > 0) throw Refused("$w must come once, before fdl")
                     hex(i + 1, "ADDR"); abs(i + 2, "STUB"); stub = true; i += 3
                 }
                 "fdl" -> {
@@ -206,9 +235,17 @@ object EngineArgv {
                     abs(i + 2, "IMAGE")
                     haveWrite = true; i += 3
                 }
-                "write-parts", "write-parts-a", "write-parts-b" -> {
+                "write-parts", "write-parts-a", "write-parts-b", "write-files" -> {
                     if (!haveParts || haveWrite) throw Refused("$w must come once after parts")
                     abs(i + 1, "DIR")
+                    haveWrite = true; i += 2
+                }
+                "erase-part" -> {
+                    if (!haveParts || haveWrite) throw Refused("erase-part must come once after parts")
+                    val part = at(i + 1, "PARTITION")
+                    if (part !in SAFE_ERASE_PARTS) {
+                        throw Refused("erase-part is restricted to ${SAFE_ERASE_PARTS.sorted().joinToString("/")} (refused '$part')")
+                    }
                     haveWrite = true; i += 2
                 }
                 "ops" -> {

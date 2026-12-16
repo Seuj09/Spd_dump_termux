@@ -11,6 +11,6 @@ package io.github.seuj09.spdhost.loader
  * not bump these fails the build. No loader is bundled in the APK.
  */
 object LoaderPin {
-    const val PACK_SHA256 = "a8eb3ec2fe6b81046f7cf4c3bf02a684507b4d5dcc94bd6ffe785493ebb53c12"
-    const val INDEX_SHA256 = "b02222a3b4007e4a2c6e4effdc37e14d7bef2a7648a78ed74d12027bcc739bd9"
+    const val PACK_SHA256 = "24101d878d9314f2abecbc403b628fe8e5c515c2895bda9e6b197c11a35ce142"
+    const val INDEX_SHA256 = "c894c46a9e373d003096931cf514f9fe13cf07757af82fdf95be168e746c7bc4"
 }

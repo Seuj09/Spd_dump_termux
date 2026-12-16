@@ -57,6 +57,8 @@ class EngineController {
 
     fun clearLog() = _state.update { it.copy(log = emptyList(), events = emptyList()) }
 
+    fun clearRefusal() = _state.update { it.copy(refusal = null) }
+
     private fun stamp(s: String) =
         SimpleDateFormat("HH:mm:ss", Locale.US).format(Date()) + " " + s
 }

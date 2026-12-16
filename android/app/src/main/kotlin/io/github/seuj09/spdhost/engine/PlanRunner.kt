@@ -20,6 +20,14 @@ data class StagedFile(
     val sha256: String,
 )
 
+/** Batch of SAF-picked images staged into `write-stage/batch/` for `write-files`. */
+data class StagedBatch(
+    val dir: File,
+    val files: List<StagedFile>,
+) {
+    val totalBytes: Long get() = files.sumOf { it.sizeBytes }
+}
+
 /** Ready-to-review plan paired with its validated `--confirm-plan` command list. */
 data class PendingPlan(
     val title: String,
@@ -34,11 +42,12 @@ data class PlanUiState(
     val error: String? = null,
     val stagedImage: StagedFile? = null,
     val stagedXml: StagedFile? = null,
+    val stagedBatch: StagedBatch? = null,
     val activePlan: PendingPlan? = null,
 )
 
 /**
- * Offline P2 staging and `libspdhost.so plan` runner (never opens USB).
+ * Offline P2/V1.0 staging and `libspdhost.so plan` runner (never opens USB).
  * Held by [io.github.seuj09.spdhost.SpdhostApp] so staged files and pending
  * plan review dialogs survive Activity recreation.
  */
@@ -54,9 +63,56 @@ class PlanRunner(private val ctx: Context) {
 
     fun dismissPlan() = _state.update { it.copy(activePlan = null) }
 
-    fun clearStagedImage() = _state.update { it.copy(stagedImage = null) }
+    fun clearStagedImage() {
+        val prev = _state.value.stagedImage
+        _state.update { it.copy(stagedImage = null) }
+        prev?.file?.let { f -> worker.execute { runCatching { f.delete() } } }
+    }
 
-    fun clearStagedXml() = _state.update { it.copy(stagedXml = null) }
+    fun clearStagedXml() {
+        val prev = _state.value.stagedXml
+        _state.update { it.copy(stagedXml = null) }
+        prev?.file?.let { f -> worker.execute { runCatching { f.delete() } } }
+    }
+
+    fun clearStagedBatch() {
+        val prev = _state.value.stagedBatch
+        _state.update { it.copy(stagedBatch = null) }
+        prev?.dir?.let { d -> worker.execute { runCatching { d.deleteRecursively() } } }
+    }
+
+    /** Prunes orphaned files in `write-stage/` (called on app startup). */
+    fun pruneStaleStaging() {
+        worker.execute {
+            runCatching {
+                val dir = stageDir(ctx)
+                if (dir.isDirectory) {
+                    val cur = _state.value
+                    val keep = buildSet {
+                        cur.stagedImage?.file?.canonicalPath?.let(::add)
+                        cur.stagedXml?.file?.canonicalPath?.let(::add)
+                        cur.stagedBatch?.dir?.canonicalPath?.let(::add)
+                    }
+                    dir.listFiles()?.forEach { f ->
+                        val p = runCatching { f.canonicalPath }.getOrNull()
+                        if (p == null || p !in keep) {
+                            if (f.isDirectory) f.deleteRecursively() else f.delete()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Called when an engine session finishes: frees staged write files on clean completion and prunes stale staging. */
+    fun onSessionFinished(commands: List<String>, rc: Int?) {
+        if (rc == 0 && "--confirm-plan" in commands) {
+            if ("write-part" in commands) clearStagedImage()
+            if ("repartition" in commands) clearStagedXml()
+            if ("write-files" in commands) clearStagedBatch()
+        }
+        pruneStaleStaging()
+    }
 
     /** Copies a SAF-picked image into private write-stage/ while computing SHA-256. */
     fun stageImage(uri: Uri) = stageAsync(uri, isXml = false)
@@ -64,14 +120,56 @@ class PlanRunner(private val ctx: Context) {
     /** Copies a SAF-picked repartition XML into private write-stage/ while computing SHA-256. */
     fun stageXml(uri: Uri) = stageAsync(uri, isXml = true)
 
+    /** Copies multiple SAF-picked `.img`/`.bin` files into `write-stage/batch/` for `write-files`. */
+    fun stageBatchImages(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        _state.update { it.copy(busy = true, status = "Staging ${uris.size} file(s)…", error = null) }
+        worker.execute {
+            runCatching {
+                val batchDir = batchStageDir(ctx)
+                batchDir.deleteRecursively()
+                if (!batchDir.mkdirs()) throw IllegalStateException("cannot create ${batchDir.path}")
+                val staged = ArrayList<StagedFile>(uris.size)
+                val seen = HashSet<String>()
+                uris.forEachIndexed { idx, uri ->
+                    val display = queryDisplayName(ctx, uri) ?: "image_${idx + 1}.img"
+                    val safe = display.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
+                        .ifEmpty { "image_${idx + 1}.img" }
+                    if (!seen.add(safe.lowercase(Locale.US))) {
+                        throw IllegalArgumentException("Duplicate filename selected: $safe")
+                    }
+                    val out = File(batchDir, safe)
+                    val (bytes, sha) = streamUriToFile(ctx, uri, out) { done ->
+                        _state.update {
+                            it.copy(status = "Staging ${idx + 1}/${uris.size}: $safe (${formatBytes(done)})")
+                        }
+                    }
+                    staged += StagedFile(out, safe, bytes, sha)
+                }
+                StagedBatch(batchDir, staged)
+            }.onSuccess { batch ->
+                _state.update { it.copy(busy = false, status = null, error = null, stagedBatch = batch) }
+            }.onFailure { e ->
+                runCatching { batchStageDir(ctx).deleteRecursively() }
+                _state.update {
+                    it.copy(busy = false, status = null, error = "Batch stage failed: ${e.message}", stagedBatch = null)
+                }
+            }
+        }
+    }
+
     private fun stageAsync(uri: Uri, isXml: Boolean) {
         _state.update { it.copy(busy = true, status = "Staging file…", error = null) }
         worker.execute {
+            val prevFile = if (isXml) _state.value.stagedXml?.file else _state.value.stagedImage?.file
             runCatching {
                 stageUri(ctx, uri, if (isXml) "xml" else "img") { bytes ->
                     _state.update { it.copy(status = "Staging… ${formatBytes(bytes)}") }
                 }
             }.onSuccess { staged ->
+                if (prevFile != null && prevFile.absolutePath != staged.file.absolutePath) {
+                    runCatching { prevFile.delete() }
+                }
                 _state.update {
                     if (isXml) it.copy(busy = false, status = null, error = null, stagedXml = staged)
                     else it.copy(busy = false, status = null, error = null, stagedImage = staged)
@@ -110,6 +208,7 @@ class PlanRunner(private val ctx: Context) {
 
         fun stateDir(ctx: Context): File = File(ctx.noBackupFilesDir, "spdhost-state")
         fun stageDir(ctx: Context): File = File(ctx.noBackupFilesDir, "write-stage")
+        fun batchStageDir(ctx: Context): File = File(stageDir(ctx), "batch")
 
         /** Streams [uri] into app-private `noBackupFilesDir/write-stage/` with SHA-256. */
         fun stageUri(
@@ -126,6 +225,16 @@ class PlanRunner(private val ctx: Context) {
             val display = queryDisplayName(ctx, uri) ?: "staged.$extHint"
             val safe = display.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80).ifEmpty { "staged.$extHint" }
             val out = File(dir, "s${System.currentTimeMillis()}-$safe")
+            val (total, sha) = streamUriToFile(ctx, uri, out, onProgress)
+            return StagedFile(out, display, total, sha)
+        }
+
+        private fun streamUriToFile(
+            ctx: Context,
+            uri: Uri,
+            out: File,
+            onProgress: (Long) -> Unit,
+        ): Pair<Long, String> {
             val md = MessageDigest.getInstance("SHA-256")
             var total = 0L
             var lastReport = 0L
@@ -154,7 +263,7 @@ class PlanRunner(private val ctx: Context) {
             }
             onProgress(total)
             val sha = md.digest().joinToString("") { "%02x".format(Locale.US, it) }
-            return StagedFile(out, display, total, sha)
+            return total to sha
         }
 
         /** Offline `libspdhost.so plan` execution (no USB opened, 30s timeout). */

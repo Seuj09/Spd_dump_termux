@@ -79,4 +79,15 @@ class CapsTest {
         assertNull(c.protocol)
         assertNull(Caps.parse("caps_format=1\nbuild_sha=${sha.uppercase()}\nend\n")!!.buildSha)
     }
+
+    @Test fun parsesOptionalVersionField() {
+        val withVer = Caps.parse("caps_format=1\nversion=2.0.0\nbuild_sha=$sha\nprotocol=1\ncap=events\nend\n")!!
+        assertEquals("2.0.0", withVer.version)
+        assertEquals(sha, withVer.buildSha)
+        assertEquals(1, withVer.protocol)
+        // Backward compatible when older core omits version=.
+        val withoutVer = Caps.parse(real)!!
+        assertNull(withoutVer.version)
+        assertNull(Caps.parse("caps_format=1\nversion=\nend\n")!!.version)
+    }
 }
