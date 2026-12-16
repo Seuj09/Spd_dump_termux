@@ -3,6 +3,7 @@
 
 #include "proto_priv.h"
 #include "events.h"
+#include "util.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -62,14 +63,6 @@ static int env_int(const char *name, int def, int lo, int hi)
 	return (int)v;
 }
 
-static long long mono_ms(void)
-{
-	struct timespec ts;
-
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
-}
-
 /* CRC-16/XMODEM, init 0. The BootROM uses this on the unescaped body. */
 static unsigned crc16(const uint8_t *s, unsigned len)
 {
@@ -126,6 +119,16 @@ static int escape(uint8_t *dst, const uint8_t *src, int len)
 	return n;
 }
 
+void spd_set_nand_id(struct spd *io, int id)
+{
+	if (!io)
+		return;
+	io->nand_id = id & 0xff;
+	io->nand_info[0] = 1 << (io->nand_id & 3);
+	io->nand_info[1] = 32 >> ((io->nand_id >> 2) & 3);
+	io->nand_info[2] = 64 << ((io->nand_id >> 4) & 3);
+}
+
 struct spd *spd_new(int verbose, int step)
 {
 	struct spd *io = calloc(1, sizeof(*io));
@@ -142,6 +145,7 @@ struct spd *spd_new(int verbose, int step)
 	/* spd_dump's `int gpt_failed = 1;` (spd_dump.c:144) -- same reasoning: the
 	 * table has not been asked for yet. */
 	io->ptab_state = 1;
+	spd_set_nand_id(io, SPD_DEFAULT_NAND_ID);
 	io->raw = malloc(RAW_CAP);
 	io->enc = malloc(2 + RAW_CAP * 2);
 	io->recv = malloc(RECV_CAP);
@@ -312,7 +316,7 @@ static int dry_table_reply(struct spd *io)
 	return 0;
 }
 
-int spd_recv(struct spd *io, int timeout_ms)
+static int spd_recv_once(struct spd *io, int timeout_ms)
 {
 	int esc, n, head, need, pos, len;
 
@@ -326,8 +330,6 @@ int spd_recv(struct spd *io, int timeout_ms)
 	if (io->dry && dry_table_reply(io))
 		return io->raw_len;
 	if (io->dry) {
-		/* Synthesize the reply the real BootROM/FDL would send, so the
-		 * dry-run walks the same control flow: CHECK_BAUD -> VER, else ACK. */
 		unsigned t = (io->last_type == BSL_CMD_CHECK_BAUD)
 			? BSL_REP_VER : BSL_REP_ACK;
 		(void)timeout_ms;
@@ -361,8 +363,12 @@ restart:
 				io->raw_len = 0;
 				return 0;
 			}
-			if (got < 0)
+			if (got < 0) {
+				io->recv_pos = 0;
+				io->recv_len = 0;
+				io->raw_len = 0;
 				return -1;
+			}
 			if (io->verbose)
 				fprintf(stderr, "recv %d bytes\n", got);
 			pos = 0;
@@ -371,15 +377,6 @@ restart:
 		}
 		a = io->recv[pos++];
 		if (io->flags & SPD_F_TRANSCODE) {
-			/* Outside a frame, every byte is noise. This test has to
-			 * come BEFORE the escape branch: HDLC escaping is
-			 * per-frame, so a 0x7d out here escapes nothing and must
-			 * not set esc, because the next byte is the next frame's
-			 * opening 0x7e -- which would then fail the escaped-byte
-			 * test below and make spd_die() kill the whole session on one
-			 * glitch in the line noise. (Clearing esc after the
-			 * escape branch still missed the stray 0x7d that is
-			 * *immediately* followed by the mark.) */
 			if (!head) {
 				esc = 0;
 				if (a != HDLC_MARK)
@@ -410,6 +407,8 @@ restart:
 					head = 1;
 				continue;
 			}
+			if (!n && a == HDLC_MARK)
+				continue;
 			if (n == need) {
 				if (a != HDLC_MARK)
 					spd_die("frame missing end mark");
@@ -454,6 +453,22 @@ restart:
 	return n;
 }
 
+int spd_recv(struct spd *io, int timeout_ms)
+{
+	int ret = spd_recv_once(io, timeout_ms);
+	/* 1x resend retry on transient timeout in FDL2 (matches spd_dump common.c:571),
+	 * excluding reset/power-off/check-baud so silent resets are not duplicated. */
+	if (ret == 0 && !io->dry && io->fdl_stage >= 2 && !spd_interrupted &&
+		io->enc_len > 0 && io->last_type != BSL_CMD_NORMAL_RESET &&
+		io->last_type != BSL_CMD_POWER_OFF && io->last_type != BSL_CMD_CHECK_BAUD) {
+		if (io->verbose)
+			fprintf(stderr, "fdl2: recv timeout; resending last frame once\n");
+		if (spd_send(io) >= 0)
+			ret = spd_recv_once(io, timeout_ms);
+	}
+	return ret;
+}
+
 unsigned spd_type(struct spd *io)
 {
 	if (io->raw_len < 4)
@@ -474,13 +489,13 @@ const uint8_t *spd_payload(struct spd *io, unsigned *len)
 /* Send the pending frame and read one reply: 0 on ACK. QUIET drops the
  * "unexpected response" line -- check_partition() probes with sizes the device
  * is expected to refuse, and the reference is silent about those refusals. */
-int spd_wait_ack(struct spd *io, int quiet)
+int spd_wait_ack_timeout(struct spd *io, int timeout_ms, int quiet)
 {
 	unsigned t;
 	int n;
 	if (spd_send(io) < 0)
 		return -1;
-	n = spd_recv(io, io->usb.timeout_ms);
+	n = spd_recv(io, timeout_ms);
 	if (n == 0) {
 		if (!quiet)
 			fprintf(stderr, "timeout waiting for ack\n");
@@ -495,6 +510,11 @@ int spd_wait_ack(struct spd *io, int quiet)
 		return -1;
 	}
 	return 0;
+}
+
+int spd_wait_ack(struct spd *io, int quiet)
+{
+	return spd_wait_ack_timeout(io, io->usb.timeout_ms, quiet);
 }
 
 int spd_check_ok(struct spd *io)
@@ -648,7 +668,7 @@ int spd_check_baud(struct spd *io, int nbytes, int tries)
 			}
 			wall_ms = (int)(budget > 120000 ? 120000 : budget < 1000 ? 1000 : budget);
 		}
-		t0 = mono_ms();
+		t0 = spd_mono_ms();
 		/* Always-on short start line (hello_to + wall + tries). */
 		fprintf(stderr, "brom: hello hello_to=%d..%d(x%d) wall=%d%s tries=%d\n",
 			hello_to_min, hello_to, ramp_tries, wall_ms,
@@ -679,7 +699,7 @@ reacq_restart:
 			return -1;
 		}
 		if (brom) {
-			now = mono_ms();
+			now = spd_mono_ms();
 			if (now - t0 >= wall_ms) {
 				fprintf(stderr, "check baud: wall %d ms exceeded after %d of %d tries\n",
 					wall_ms, i, tries);
@@ -697,7 +717,7 @@ reacq_restart:
 			return -1;
 		}
 		if (brom) {
-			now = mono_ms();
+			now = spd_mono_ms();
 			if (now - t0 >= wall_ms) {
 				fprintf(stderr, "check baud: wall %d ms exceeded after %d of %d tries\n",
 					wall_ms, i, tries);
@@ -713,18 +733,16 @@ reacq_restart:
 		io->usb.timeout_ms = saved_to;
 		if (brom && brom_trace)
 			fprintf(stderr, "brom: try %d of %d send rc=%d to=%dms @%lldms\n",
-				i + 1, tries, rc, try_to, mono_ms() - t0);
+				i + 1, tries, rc, try_to, spd_mono_ms() - t0);
 		if (rc < 0) {
 			EV_HELLO(brom ? "brom" : "loader", i + 1, tries, io->usb.gone ? "gone" : rc == -2 ? "send-timeout" : "send-error",
-				brom ? mono_ms() - t0 : -1);
+				brom ? spd_mono_ms() - t0 : -1);
 			if (reopen_if_gone(io) == 0)
 				continue;
-			/* BootROM only: send TIMEOUT (-2, gone unset) is a soft fail —
-			 * same as recv timeout: keep trying within the wall (optional soft A2). */
 			if (brom && rc == -2 && !io->usb.gone) {
 				fprintf(stderr, "brom: try %d of %d send TIMEOUT (soft retry) @%lldms\n",
-					i + 1, tries, mono_ms() - t0);
-				now = mono_ms();
+					i + 1, tries, spd_mono_ms() - t0);
+				now = spd_mono_ms();
 				if (now - t0 >= wall_ms) {
 					fprintf(stderr, "check baud: wall %d ms exceeded after %d of %d tries\n",
 						wall_ms, i + 1, tries);
@@ -739,25 +757,25 @@ reacq_restart:
 		if (brom && brom_trace) {
 			if (n == 0)
 				fprintf(stderr, "brom: try %d of %d recv timeout @%lldms\n",
-					i + 1, tries, mono_ms() - t0);
+					i + 1, tries, spd_mono_ms() - t0);
 			else if (n < 0)
 				fprintf(stderr, "brom: try %d of %d recv disconnect/err @%lldms\n",
-					i + 1, tries, mono_ms() - t0);
+					i + 1, tries, spd_mono_ms() - t0);
 			else
 				fprintf(stderr, "brom: try %d of %d recv n=%d @%lldms\n",
-					i + 1, tries, n, mono_ms() - t0);
+					i + 1, tries, n, spd_mono_ms() - t0);
 		}
 		if (n < 0) {
-			EV_HELLO(brom ? "brom" : "loader", i + 1, tries, io->usb.gone ? "gone" : "recv-error", brom ? mono_ms() - t0 : -1);
+			EV_HELLO(brom ? "brom" : "loader", i + 1, tries, io->usb.gone ? "gone" : "recv-error", brom ? spd_mono_ms() - t0 : -1);
 			if (reopen_if_gone(io) == 0)
 				continue;
 			return -1;
 		}
 		if (n == 0) {
 			fprintf(stderr, "check baud %d/%d: timeout\n", i + 1, tries);
-			EV_HELLO(brom ? "brom" : "loader", i + 1, tries, "timeout", brom ? mono_ms() - t0 : -1);
+			EV_HELLO(brom ? "brom" : "loader", i + 1, tries, "timeout", brom ? spd_mono_ms() - t0 : -1);
 			if (brom) {
-				now = mono_ms();
+				now = spd_mono_ms();
 				if (now - t0 >= wall_ms) {
 					fprintf(stderr, "check baud: wall %d ms exceeded after %d of %d tries\n",
 						wall_ms, i + 1, tries);
@@ -770,15 +788,17 @@ reacq_restart:
 		if (spd_type(io) != BSL_REP_VER) {
 			fprintf(stderr, "check baud %d/%d: response 0x%04x\n",
 				i + 1, tries, spd_type(io));
-			EV_HELLO(brom ? "brom" : "loader", i + 1, tries, "response", brom ? mono_ms() - t0 : -1);
+			EV_HELLO(brom ? "brom" : "loader", i + 1, tries, "response", brom ? spd_mono_ms() - t0 : -1);
 			continue;
 		}
 		{
 			unsigned plen = 0;
 			const uint8_t *payload = spd_payload(io, &plen);
 			fprintf(stderr, "version: %.*s\n", (int)plen, (const char *)payload);
+			if (plen >= 5 && !memcmp(payload, "SPRD4", 5))
+				io->sprd4 = 1;
 		}
-		EV_HELLO(brom ? "brom" : "loader", i + 1, tries, "ver", brom ? mono_ms() - t0 : -1);
+		EV_HELLO(brom ? "brom" : "loader", i + 1, tries, "ver", brom ? spd_mono_ms() - t0 : -1);
 		return 0;
 	}
 
@@ -793,7 +813,7 @@ reacq_restart:
 			fprintf(stderr, "brom: soft reacq: line-state failed; continuing same FD\n");
 		spd_brom_after_line_state(io);
 		reacqs_done++;
-		t0 = mono_ms();
+		t0 = spd_mono_ms();
 		if (brom_trace)
 			fprintf(stderr, "brom: soft reacq %d of %d done; restarting check-baud (fresh wall=%d @0ms)\n",
 				reacqs_done, reacqs_max, wall_ms);
@@ -814,8 +834,16 @@ int spd_check_baud_loader(struct spd *io)
 	for (i = 0; i < 10; i++) {
 		int nbytes = i < 6 ? 1 : 4;
 		int n;
+		if (spd_interrupted) {
+			fprintf(stderr, "interrupted; stopping loader check-baud\n");
+			return -1;
+		}
 		if (i)
 			pause_ms(500);
+		if (spd_interrupted) {
+			fprintf(stderr, "interrupted; stopping loader check-baud\n");
+			return -1;
+		}
 		spd_encode(io, BSL_CMD_CHECK_BAUD, NULL, (size_t)nbytes);
 		if (spd_send(io) < 0) {
 			EV_HELLO("loader", i + 1, 10, io->usb.gone ? "gone" : "send-error", -1);
@@ -844,6 +872,8 @@ int spd_check_baud_loader(struct spd *io)
 			unsigned plen = 0;
 			const uint8_t *p = spd_payload(io, &plen);
 			fprintf(stderr, "version: %.*s\n", (int)plen, (const char *)p);
+			if (plen >= 5 && !memcmp(p, "SPRD4", 5))
+				io->sprd4 = 1;
 		}
 		EV_HELLO("loader", i + 1, 10, "ver", -1);
 		return 0;
@@ -907,28 +937,43 @@ int spd_send_loader(struct spd *io, const char *path, uint32_t addr)
 	uint8_t hdr[8];
 	size_t off;
 	uint64_t ev_last = 0;
-	int step = io->step > 0 && io->step < 528 ? io->step : 528;
+	/* BootROM (fdl_stage == 0) always caps chunks at 528 bytes; FDL2 upload
+	 * (fdl_stage >= 1) honors an explicit --step. */
+	int step = (io->fdl_stage >= 1 && io->step_set && io->step > 0)
+		? io->step : (io->step > 0 && io->step < 528 ? io->step : 528);
+	int end_ms = io->usb.timeout_ms > 15000 ? io->usb.timeout_ms : 15000;
 
 	if (size > 0xffffffffu)
 		spd_die("loader too big");
 	wr32be(hdr, addr);
 	wr32be(hdr + 4, (uint32_t)size);
 	spd_encode(io, BSL_CMD_START_DATA, hdr, 8);
-	if (spd_check_ok(io))
+	if (spd_check_ok(io)) {
+		free(mem);
 		exit(1);
+	}
 	for (off = 0; off < size; ) {
 		size_t n = size - off;
+		if (spd_interrupted) {
+			fprintf(stderr, "interrupted; stopping loader send (%s)\n", path);
+			free(mem);
+			return -1;
+		}
 		if (n > (size_t)step)
 			n = (size_t)step;
 		spd_encode(io, BSL_CMD_MIDST_DATA, mem + off, n);
-		if (spd_check_ok(io))
+		if (spd_check_ok(io)) {
+			free(mem);
 			exit(1);
+		}
 		off += n;
 		SPD_EV_PROGRESS("loader", path, off, size, &ev_last);
 	}
 	spd_encode(io, BSL_CMD_END_DATA, NULL, 0);
-	if (spd_check_ok(io))
+	if (spd_wait_ack_timeout(io, end_ms, 0)) {
+		free(mem);
 		exit(1);
+	}
 	free(mem);
 	fprintf(stderr, "sent %s (%zu bytes) at 0x%08x\n", path, size, addr);
 	return 0;
@@ -1001,13 +1046,20 @@ int spd_send_exec_file(struct spd *io, const char *path, uint32_t addr)
 		exit(1);
 	for (off = 0; off < size; ) {
 		size_t n = size - off;
+		if (spd_interrupted) {
+			fprintf(stderr, "interrupted; stopping exec stub send (%s)\n", path);
+			free(mem);
+			return -1;
+		}
 		if (n > (size_t)step)
 			n = (size_t)step;
 		spd_encode(io, BSL_CMD_MIDST_DATA, mem + off, n);
 		if (off + n >= size)
 			send_final_chunk(io, "exec_addr");
-		else if (spd_check_ok(io))
+		else if (spd_check_ok(io)) {
+			free(mem);
 			exit(1);
+		}
 		off += n;
 	}
 	/* No END_DATA, no EXEC_DATA — exactly like spd_dump's exec_addr path. */
@@ -1029,56 +1081,81 @@ int spd_send_loader_appended(struct spd *io, const char *path, uint32_t addr,
 	int step = 528; /* spd_dump's v2 branch sends every frame at a fixed 528 */
 	uint64_t gap;
 
-	if (size > 0xffffffffu)
-		spd_die("loader too big");
-	if (ssize > 0xffffffffu || ssize == 0)
-		spd_die("exec file too big or empty");
-	/* spd_dump: `int gapsize = exec_addr - addr - execsize;` -- a stub that is
-	 * not past the end of the loader leaves a negative gap, and its loop then
-	 * sends no filler at all. Mirror that instead of underflowing. */
-	gap = (uint64_t)stub_addr > (uint64_t)addr + size
-		? (uint64_t)stub_addr - addr - size : 0;
+	if (size > 0xffffffffu) {
+		fprintf(stderr, "exec_addr2: loader %s too big\n", path);
+		free(mem);
+		free(smem);
+		return -1;
+	}
+	if (ssize == 0 || ssize > 0xffff) {
+		fprintf(stderr, "exec_addr2: stub %s (%zu bytes) is empty or exceeds max frame size (65535)\n",
+			stub, ssize);
+		free(mem);
+		free(smem);
+		return -1;
+	}
+	if ((uint64_t)stub_addr < (uint64_t)addr + size) {
+		fprintf(stderr, "exec_addr2: stub address 0x%08x overlaps FDL1 (0x%08x + %zu bytes); nothing sent\n",
+			stub_addr, addr, size);
+		free(mem);
+		free(smem);
+		return -1;
+	}
+	gap = (uint64_t)stub_addr - (uint64_t)addr - size;
 
 	wr32be(hdr, addr);
 	wr32be(hdr + 4, (uint32_t)size);
 	spd_encode(io, BSL_CMD_START_DATA, hdr, 8);
-	if (spd_check_ok(io))
+	if (spd_check_ok(io)) {
+		free(mem);
+		free(smem);
 		exit(1);
+	}
 	/* FDL1 itself, with NO END_DATA: the download stays open. */
 	for (off = 0; off < size; ) {
 		size_t n = size - off;
+		if (spd_interrupted) {
+			fprintf(stderr, "interrupted; stopping exec_addr2 loader send\n");
+			free(mem);
+			free(smem);
+			return -1;
+		}
 		if (n > (size_t)step)
 			n = (size_t)step;
 		spd_encode(io, BSL_CMD_MIDST_DATA, mem + off, n);
-		if (spd_check_ok(io))
+		if (spd_check_ok(io)) {
+			free(mem);
+			free(smem);
 			exit(1);
+		}
 		off += n;
 	}
-	/* The filler, up to the stub's address. The reference sends an
-	 * uninitialized malloc(528) here; nothing reads it, so zeros are sent. */
+	/* The filler, up to the stub's address. */
 	zeros = calloc(1, (size_t)step);
 	if (!zeros)
 		spd_die("out of memory");
-	if (ssize > 0xffff) {
-		free(zeros);
-		free(mem);
-		free(smem);
-		fprintf(stderr, "exec_addr2: stub %s (%zu bytes) exceeds max frame size\n", stub, ssize);
-		return -1;
-	}
 	for (off = 0; off < (size_t)gap; ) {
 		size_t n = (size_t)gap - off;
+		if (spd_interrupted) {
+			fprintf(stderr, "interrupted; stopping exec_addr2 filler send\n");
+			free(zeros);
+			free(mem);
+			free(smem);
+			return -1;
+		}
 		if (n > (size_t)step)
 			n = (size_t)step;
 		spd_encode(io, BSL_CMD_MIDST_DATA, zeros, n);
-		if (spd_check_ok(io))
+		if (spd_check_ok(io)) {
+			free(zeros);
+			free(mem);
+			free(smem);
 			exit(1);
+		}
 		off += n;
 	}
 	free(zeros);
-	/* The stub: ONE MIDST with the whole file (spd_dump's
-	 * `encode_msg(BSL_CMD_MIDST_DATA, buf, execsize)`), which is also the last
-	 * packet of the download -- so its ack may never come. */
+	/* The stub: ONE MIDST with the whole file (last packet; ack may never come). */
 	spd_encode(io, BSL_CMD_MIDST_DATA, smem, (uint32_t)ssize);
 	send_final_chunk(io, "exec_addr2");
 	free(mem);
@@ -1089,19 +1166,11 @@ int spd_send_loader_appended(struct spd *io, const char *path, uint32_t addr,
 	return 0;
 }
 
-/* spd_dump get_Da_Info() (common.c:1955): the reply to EXEC_DATA on a loader that
- * answers BSL_REP_INCOMPATIBLE_PARTITION carries its Da_Info. Two shapes on the
- * wire: a `newt` key/length/value list, or the DA_INFO_T struct itself
- * (common.h:162, packed). Only two fields change what we do, so only two are
- * read: dwStorageType (BSL: key 6 / offset 16) and bDisableHDLC (key 0 /
- * offset 4). bSupportRawData (key 2 / offset 9) and dwFlushSize are decoded by
- * the reference into a raw-data write protocol this tool does not implement;
- * see the README's divergence list. */
 static void da_info_parse(struct spd *io)
 {
 	unsigned plen = 0;
 	const uint8_t *pl = spd_payload(io, &plen);
-	uint32_t hdlc = 0, storage = 0;
+	uint32_t hdlc = 0, storage = 0, rawdata = 0, flush_kb = 0;
 
 	if (plen > 6 && rd32le(pl) == 0x7477656e) { /* "newt" */
 		size_t off = 4;
@@ -1113,18 +1182,32 @@ static void da_info_parse(struct spd *io)
 				break;
 			if (key == 0 && vlen >= 4)
 				hdlc = rd32le(pl + off);
+			else if (key == 2 && vlen >= 1)
+				rawdata = pl[off];
+			else if (key == 3 && vlen >= 4)
+				flush_kb = rd32le(pl + off);
 			else if (key == 6 && vlen >= 4)
 				storage = rd32le(pl + off);
 			off += vlen;
 		}
-	} else if (plen >= 20) { /* DA_INFO_T: dwVersion, bDisableHDLC, ... dwStorageType */
+	} else if (plen >= 20) { /* DA_INFO_T: dwVersion, bDisableHDLC, bIsOldMemory, bSupportRawData, bReserve[2], dwFlushSize, dwStorageType */
 		hdlc = rd32le(pl + 4);
+		rawdata = pl[9];
+		flush_kb = rd32le(pl + 12);
 		storage = rd32le(pl + 16);
 	}
-	if (storage)
+	if (storage) {
 		io->storage = (int)storage;
+		if (!io->step_set && io->storage == SPD_STORAGE_UFS && io->step != 0xf800)
+			io->step = 0xf800;
+	}
 	if (hdlc)
 		io->hdlc_off_wanted = 1;
+	io->da_rawdata = (int)rawdata;
+	io->da_flush_size = flush_kb;
+	if (io->verbose && (rawdata || flush_kb))
+		fprintf(stderr, "FDL2: Da_Info rawdata=%u flush=%uKiB (opt-in; off by default)\n",
+			rawdata, flush_kb);
 	fprintf(stderr, "FDL2: incompatible partition\n");
 }
 
@@ -1171,19 +1254,24 @@ int spd_exec(struct spd *io, int timeout_ms, int allow_incompatible)
 int spd_flash_info(struct spd *io)
 {
 	unsigned t;
+	int got;
 
 	spd_encode(io, BSL_CMD_READ_FLASH_INFO, NULL, 0);
 	if (spd_send(io) < 0)
 		return -1;
-	if (spd_recv(io, io->usb.timeout_ms) <= 0)
+	got = spd_recv(io, io->usb.timeout_ms);
+	if (got < 0)
 		return -1;
-	t = spd_type(io);
-	if (t == BSL_REP_READ_FLASH_INFO) {
-		io->storage = SPD_STORAGE_NAND;
-		fprintf(stderr, "Storage is nand\n");
-	} else if (t != BSL_REP_ACK) {
-		fprintf(stderr, "unexpected response (0x%04x)\n", t);
+	if (got > 0) {
+		t = spd_type(io);
+		if (t == BSL_REP_READ_FLASH_INFO) {
+			io->storage = SPD_STORAGE_NAND;
+			fprintf(stderr, "Storage is nand\n");
+		} else if (t != BSL_REP_ACK) {
+			fprintf(stderr, "unexpected response (0x%04x)\n", t);
+		}
 	}
+	/* Always honor hdlc_off_wanted even if READ_FLASH_INFO timed out. */
 	if (io->hdlc_off_wanted) {
 		spd_encode(io, BSL_CMD_DISABLE_TRANSCODE, NULL, 0);
 		if (!spd_check_ok(io)) {
@@ -1192,6 +1280,346 @@ int spd_flash_info(struct spd *io)
 				fprintf(stderr, "DISABLE_TRANSCODE\n");
 		}
 	}
+	if (!io->step_set && io->storage == SPD_STORAGE_UFS && io->step != 0xf800)
+		io->step = 0xf800;
+	return got > 0 ? 0 : -1;
+}
+
+int spd_enable_rawdata(struct spd *io, int mode)
+{
+	if (!io || mode < 0 || mode > 2)
+		return -1;
+	if (mode == 0) {
+		io->rawdata_mode = 0;
+		fprintf(stderr, "rawdata: disabled (0)\n");
+		return 0;
+	}
+	if (io->sprd4) {
+		io->rawdata_mode = 0;
+		fprintf(stderr, "rawdata: disabled in SPRD4 mode\n");
+		return 0;
+	}
+	if (!io->da_rawdata) {
+		io->rawdata_mode = 0;
+		fprintf(stderr, "rawdata: loader did not advertise rawdata support; keeping rawdata=0\n");
+		return 0;
+	}
+	if (!io->rawdata_enabled_sent) {
+		spd_encode(io, BSL_CMD_ENABLE_RAW_DATA, NULL, 0);
+		if (spd_check_ok(io)) {
+			io->rawdata_mode = 0;
+			fprintf(stderr, "rawdata: BSL_CMD_ENABLE_RAW_DATA refused; keeping rawdata=0\n");
+			return -1;
+		}
+		io->rawdata_enabled_sent = 1;
+	}
+	io->rawdata_mode = mode;
+	fprintf(stderr, "rawdata: enabled mode %d (loader supports %d, flush %u KiB)\n",
+		io->rawdata_mode, io->da_rawdata, io->da_flush_size);
+	return 0;
+}
+
+/* Read one framed reply and auto-detect CRC-16 vs additive sum16 without
+ * exiting on checksum mismatch. Returns raw_len (>0), 0 on timeout, -1 on
+ * error/bad frame. Sets *is_crc16 = 1 for CRC-16, 0 for sum16. */
+static int recv_autochk(struct spd *io, int timeout_ms, int *is_crc16)
+{
+	int esc = 0, n = 0, head = 0, need = 6;
+	int pos = io->recv_pos, len = io->recv_len;
+	unsigned chk1, chk2, got_chk;
+
+	if (io->dry) {
+		*is_crc16 = (io->flags & SPD_F_CRC16) ? 1 : 0;
+		return spd_recv_once(io, timeout_ms);
+	}
+	for (;;) {
+		int a;
+		if (pos >= len) {
+			int got = spd_usb_bulk_recv(&io->usb, io->recv, RECV_CAP, timeout_ms);
+			if (got <= 0) {
+				io->recv_pos = io->recv_len = io->raw_len = 0;
+				return got;
+			}
+			pos = 0;
+			len = got;
+			continue;
+		}
+		a = io->recv[pos++];
+		if (io->flags & SPD_F_TRANSCODE) {
+			if (!head) {
+				esc = 0;
+				if (a == HDLC_MARK)
+					head = 1;
+				continue;
+			}
+			if (esc && a != (HDLC_MARK ^ 0x20) && a != (HDLC_ESC ^ 0x20))
+				return -1;
+			if (a == HDLC_MARK) {
+				if (!n)
+					continue;
+				if (n < need)
+					return -1;
+				break;
+			}
+			if (a == HDLC_ESC) {
+				esc = 0x20;
+				continue;
+			}
+			if (n >= RAW_CAP)
+				return -1;
+			io->raw[n++] = (uint8_t)(a ^ esc);
+			esc = 0;
+		} else {
+			if (!head) {
+				if (a == HDLC_MARK)
+					head = 1;
+				continue;
+			}
+			if (!n && a == HDLC_MARK)
+				continue;
+			if (n == need) {
+				if (a != HDLC_MARK)
+					return -1;
+				break;
+			}
+			if (n >= RAW_CAP)
+				return -1;
+			io->raw[n++] = (uint8_t)a;
+		}
+		if (n == 4) {
+			need = (int)rd16be(io->raw + 2) + 6;
+			if (need < 6 || need > RAW_CAP)
+				return -1;
+		}
+	}
+	io->recv_pos = pos;
+	io->recv_len = len;
+	io->raw_len = n;
+	if (n != need)
+		return -1;
+	got_chk = rd16be(io->raw + need - 2);
+	chk1 = crc16(io->raw, (unsigned)(need - 2));
+	if (got_chk == chk1) {
+		*is_crc16 = 1;
+		return n;
+	}
+	chk2 = sum16(io->raw, need - 2, CHK_ORIG);
+	if (got_chk == chk2) {
+		*is_crc16 = 0;
+		return n;
+	}
+	return -1;
+}
+
+int spd_probe_stage(struct spd *io, int line, int hint_stage)
+{
+	int tries;
+
+	if (io->dry) {
+		int st = (hint_stage >= 0 && hint_stage <= 2) ? hint_stage : 2;
+		io->fdl_stage = st;
+		io->linked = 1;
+		if (st == 0)
+			io->flags = SPD_F_TRANSCODE | SPD_F_CRC16;
+		else
+			io->flags = SPD_F_TRANSCODE;
+		fprintf(stderr, "stage: dry-run assumed stage %d\n", st);
+		return 0;
+	}
+
+	/* First probe with BSL_CMD_CONNECT (sum16, transcode ON) matching spd_dump --stage.
+	 * Try transcode OFF on attempt 2 in case FDL2 already disabled HDLC. */
+	io->flags = SPD_F_TRANSCODE;
+	for (tries = 0; tries < 5; tries++) {
+		int is_crc = 0, n;
+		unsigned t;
+
+		if (spd_interrupted) {
+			fprintf(stderr, "interrupted; stopping stage reconnect\n");
+			return -1;
+		}
+		if (tries == 2)
+			io->flags &= ~SPD_F_TRANSCODE;
+		else if (tries == 3) {
+			io->flags = SPD_F_TRANSCODE | SPD_F_CRC16;
+			if (line && spd_usb_line_state(&io->usb) == 0)
+				spd_brom_after_line_state(io);
+			spd_encode(io, BSL_CMD_CHECK_BAUD, NULL, 1);
+		} else if (tries == 4) {
+			io->flags = SPD_F_TRANSCODE;
+			spd_encode(io, BSL_CMD_CHECK_BAUD, NULL, 1);
+		}
+		if (tries < 3)
+			spd_encode(io, BSL_CMD_CONNECT, NULL, 0);
+		if (spd_send(io) < 0) {
+			if (reopen_if_gone(io) == 0)
+				continue;
+			return -1;
+		}
+		n = recv_autochk(io, io->usb.timeout_ms, &is_crc);
+		if (n <= 0)
+			continue;
+		if (is_crc)
+			io->flags |= SPD_F_CRC16;
+		else
+			io->flags &= ~SPD_F_CRC16;
+		t = spd_type(io);
+		if (t == BSL_REP_UNSUPPORTED_COMMAND) {
+			/* FDL2 rejects BSL_CMD_CONNECT with UNSUPPORTED_COMMAND (0xFE). */
+			io->flags &= ~SPD_F_CRC16;
+			if (io->flags & SPD_F_TRANSCODE) {
+				spd_encode(io, BSL_CMD_DISABLE_TRANSCODE, NULL, 0);
+				if (!spd_check_ok(io)) {
+					io->flags &= ~SPD_F_TRANSCODE;
+					if (io->verbose)
+						fprintf(stderr, "DISABLE_TRANSCODE\n");
+				}
+			}
+			io->fdl_stage = 2;
+			io->linked = 1;
+			fprintf(stderr, "stage: reconnected in FDL2\n");
+			return 0;
+		}
+		if (t == BSL_REP_VER) {
+			unsigned plen = 0;
+			const uint8_t *p = spd_payload(io, &plen);
+			fprintf(stderr, "version: %.*s\n", (int)plen, (const char *)p);
+			if (plen >= 5 && !memcmp(p, "SPRD4", 5))
+				io->sprd4 = 1;
+			if (spd_connect(io))
+				return -1;
+			io->linked = 1;
+			if (io->sprd4) {
+				io->fdl_stage = 2;
+				fprintf(stderr, "stage: SPRD4 detected (FDL2 ready)\n");
+				spd_flash_info(io);
+			} else if (is_crc) {
+				io->fdl_stage = 0;
+				fprintf(stderr, "stage: reconnected in BootROM\n");
+			} else {
+				io->fdl_stage = 1;
+				fprintf(stderr, "stage: reconnected in FDL1\n");
+			}
+			return 0;
+		}
+		if (t == BSL_REP_VERIFY_ERROR) {
+			/* Checksum mismatch told us the real checksum mode (is_crc). */
+			if (spd_connect(io))
+				return -1;
+			io->linked = 1;
+			io->fdl_stage = is_crc ? 0 : (hint_stage == 2 ? 2 : 1);
+			fprintf(stderr, "stage: reconnected in %s\n",
+				io->fdl_stage == 0 ? "BootROM" : io->fdl_stage == 2 ? "FDL2" : "FDL1");
+			return 0;
+		}
+		if (t == BSL_REP_ACK) {
+			io->linked = 1;
+			if (is_crc)
+				io->fdl_stage = 0;
+			else if (hint_stage == 2 || !(io->flags & SPD_F_TRANSCODE))
+				io->fdl_stage = 2;
+			else
+				io->fdl_stage = 1;
+			fprintf(stderr, "stage: reconnected in %s\n",
+				io->fdl_stage == 0 ? "BootROM" : io->fdl_stage == 2 ? "FDL2" : "FDL1");
+			return 0;
+		}
+	}
+	fprintf(stderr, "stage: could not detect running BROM/FDL1/FDL2 stage\n");
+	return -1;
+}
+
+static int kick_check_bsl_reply(struct spd *io, const uint8_t *buf, int n)
+{
+	unsigned chk1, chk2, got;
+	if (n < 6)
+		return 0;
+	if (buf[2] != BSL_REP_VER && buf[2] != BSL_REP_VERIFY_ERROR &&
+		buf[2] != BSL_REP_UNSUPPORTED_COMMAND)
+		return 0;
+	got = rd16be(buf + n - 3);
+	chk1 = crc16(buf + 1, (unsigned)(n - 4));
+	if (got == chk1) {
+		io->flags |= SPD_F_CRC16;
+		return 1;
+	}
+	chk2 = sum16(buf + 1, n - 4, CHK_ORIG);
+	if (got == chk2) {
+		io->flags &= ~SPD_F_CRC16;
+		io->fdl_stage = 1;
+		return 1;
+	}
+	return 0;
+}
+
+int spd_kick_exchange(struct spd *io, int mode, int at)
+{
+	uint8_t payload[10] = { 0x7e, 0, 0, 0, 0, 8, 0, 0xfe, 0, 0x7e };
+	static const uint8_t hello[10] = {
+		0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e
+	};
+	static const uint8_t autod[34] = {
+		0x7e, 0, 0, 0, 0, 0x20, 0, 0x68, 0,
+		'A', 'T', '+', 'S', 'P', 'R', 'E', 'F', '=', '"',
+		'A', 'U', 'T', 'O', 'D', 'L', 'O', 'A', 'D', 'E', 'R', '"',
+		'\r', '\n', 0x7e
+	};
+	int got;
+
+	if (!at && (mode < 0 || mode >= 0x80)) {
+		fprintf(stderr, "kick: mode %d out of range (0..127)\n", mode);
+		return -1;
+	}
+	if (at)
+		payload[8] = 0x81;
+	else if (mode == 0)
+		payload[8] = 0x82;
+	else
+		payload[8] = (uint8_t)(mode + 0x80);
+
+	if (io->dry) {
+		if (!at && mode == 0)
+			printf("DRY KICK_HELLO len=10\n");
+		printf("DRY KICK mode=%d at=%d byte=0x%02x fnv=%08x\n",
+			mode, at, payload[8], fnv1a(payload, (int)sizeof(payload)));
+		printf("DRY KICK_AUTODLOADER len=34 fnv=%08x\n",
+			fnv1a(autod, (int)sizeof(autod)));
+		fflush(stdout);
+		return 0;
+	}
+
+	if (!at && mode == 0) {
+		if (spd_usb_bulk_send(&io->usb, hello, (int)sizeof(hello)) < 0)
+			return -1;
+		got = spd_usb_bulk_recv(&io->usb, io->recv, RECV_CAP, io->usb.timeout_ms);
+		if (got < 0)
+			return -1;
+		if (got == 0) {
+			fprintf(stderr, "kick: no response from boot mode\n");
+			return -1;
+		}
+		if (kick_check_bsl_reply(io, io->recv, got)) {
+			fprintf(stderr, "kick: device is already in download mode\n");
+			return 1;
+		}
+	}
+
+	if (spd_usb_bulk_send(&io->usb, payload, (int)sizeof(payload)) < 0)
+		return -1;
+	got = spd_usb_bulk_recv(&io->usb, io->recv, RECV_CAP, io->usb.timeout_ms);
+	if (got > 0) {
+		if (kick_check_bsl_reply(io, io->recv, got)) {
+			if (io->recv[2] != BSL_REP_VER || (got > 9 && io->recv[9] < '4')) {
+				fprintf(stderr, "kick: device is already in download mode\n");
+				return 1;
+			}
+		} else if (got >= 3 && io->recv[2] != 0x7e) {
+			pause_ms(500);
+			if (spd_usb_bulk_send(&io->usb, autod, (int)sizeof(autod)) >= 0)
+				(void)spd_usb_bulk_recv(&io->usb, io->recv, RECV_CAP, io->usb.timeout_ms);
+		}
+	}
+	fprintf(stderr, "kick: sent diag kick (0x%02x); waiting for download mode\n", payload[8]);
 	return 0;
 }
 

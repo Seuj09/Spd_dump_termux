@@ -2,6 +2,7 @@
 
 #include "usb.h"
 #include "usb_list.h"
+#include "util.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -97,14 +98,6 @@ static void drop_handle(struct spd_usb *u)
 	}
 }
 
-static long long mono_ms(void)
-{
-	struct timespec ts;
-
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
-}
-
 /* A3/B1 soft breadcrumbs: SPDHOST_BROM_TRACE=1 (Allow→hello timing). */
 static int brom_trace_on(void)
 {
@@ -188,7 +181,7 @@ void spd_usb_clear_halts(struct spd_usb *u)
 	eo = libusb_clear_halt(u->handle, (unsigned char)u->ep_out);
 	if (brom_trace_on())
 		fprintf(stderr, "brom: clear_halt in=%s out=%s @%lldms\n",
-			libusb_error_name(ei), libusb_error_name(eo), mono_ms());
+			libusb_error_name(ei), libusb_error_name(eo), spd_mono_ms());
 	else if (ei < 0 || eo < 0)
 		fprintf(stderr, "brom: clear_halt in=%s out=%s\n",
 			libusb_error_name(ei), libusb_error_name(eo));
@@ -278,7 +271,7 @@ static int claim_bulk(struct spd_usb *u)
 	}
 	if (brom_trace_on()) {
 		trace_device(u);
-		fprintf(stderr, "brom: open/claim done @%lldms\n", mono_ms());
+		fprintf(stderr, "brom: open/claim done @%lldms\n", spd_mono_ms());
 	}
 	return 0;
 }
@@ -411,7 +404,8 @@ static void usb_caps_probe(int fd)
 			" continuation\n");
 }
 
-int spd_usb_open(struct spd_usb *u, int fd, unsigned vid, unsigned pid, int timeout_ms)
+int spd_usb_open_wait(struct spd_usb *u, int fd, unsigned vid, unsigned pid,
+	int timeout_ms, int wait_sec)
 {
 	libusb_device_handle *h = NULL;
 	int err;
@@ -445,21 +439,30 @@ int spd_usb_open(struct spd_usb *u, int fd, unsigned vid, unsigned pid, int time
 				fd, libusb_error_name(err));
 			exit(1);
 		}
-		/* spd_usb_close() closes this fd too (after libusb_close). That is
-		 * safe: under Termux the fd is this process's copy (termux-api keeps
-		 * its own UsbDeviceConnection open), and an app that passes its
-		 * UsbManager fd keeps its own connection the same way. */
 		u->wrapped_fd = fd;
 	} else {
-		h = libusb_open_device_with_vid_pid(u->ctx, (uint16_t)vid, (uint16_t)pid);
-		if (!h) {
-			fprintf(stderr, "no USB device %04x:%04x (permission or cable)\n", vid, pid);
-			exit(1);
+		long long deadline = wait_sec > 0 ? spd_mono_ms() + (long long)wait_sec * 1000LL : 0;
+		int logged = 0;
+		for (;;) {
+			h = libusb_open_device_with_vid_pid(u->ctx, (uint16_t)vid, (uint16_t)pid);
+			if (h)
+				break;
+			if (spd_interrupted) {
+				fprintf(stderr, "interrupted while waiting for USB device %04x:%04x\n", vid, pid);
+				exit(1);
+			}
+			if (wait_sec <= 0 || spd_mono_ms() >= deadline) {
+				fprintf(stderr, "no USB device %04x:%04x (permission or cable)\n", vid, pid);
+				exit(1);
+			}
+			if (!logged) {
+				fprintf(stderr, "waiting for USB device %04x:%04x (up to %ds)...\n",
+					vid, pid, wait_sec);
+				logged = 1;
+			}
+			usleep(200000);
 		}
 	}
-	/* A descriptor the user already chose (termux-usb) may come back as a
-	 * different product id after a loader stage. Scanning still requires
-	 * the requested product id. */
 	usb_caps_probe(fd);
 	if (adopt(u, h, fd < 0))
 		exit(1);
@@ -472,6 +475,11 @@ int spd_usb_open(struct spd_usb *u, int fd, unsigned vid, unsigned pid, int time
 		}
 	}
 	return 0;
+}
+
+int spd_usb_open(struct spd_usb *u, int fd, unsigned vid, unsigned pid, int timeout_ms)
+{
+	return spd_usb_open_wait(u, fd, vid, pid, timeout_ms, 0);
 }
 
 void spd_usb_enable_reacquire(struct spd_usb *u, const char *self_path)
@@ -511,7 +519,7 @@ int spd_usb_line_state(struct spd_usb *u)
 		return -1;
 	}
 	if (brom_trace_on())
-		fprintf(stderr, "brom: line-state done @%lldms\n", mono_ms());
+		fprintf(stderr, "brom: line-state done @%lldms\n", spd_mono_ms());
 	return 0;
 }
 
@@ -542,12 +550,23 @@ int spd_usb_bulk_send(struct spd_usb *u, const uint8_t *buf, int len)
 		fprintf(stderr, "usb send short: %d/%d\n", sent, len);
 		return -2;
 	}
-	/* Match the known-good clients: a zero-length packet only for a
-	 * 512-byte high-speed bulk pipe, and only when the transfer fills it.
-	 * On by default since a6cb72d; SPDHOST_NO_SEND_ZLP=1 turns it off. */
-	if (!extra_off("SPDHOST_NO_SEND_ZLP") && u->out_mps == 512 && len > 0 && (len % 512) == 0) {
+	/* Send a zero-length packet for both Full-Speed (64B) and High-Speed (512B)
+	 * bulk pipes when the transfer is an exact multiple of out_mps.
+	 * SPDHOST_NO_SEND_ZLP=1 turns it off. */
+	if (!extra_off("SPDHOST_NO_SEND_ZLP") &&
+		(u->out_mps == 64 || u->out_mps == 512) &&
+		len > 0 && (len % u->out_mps) == 0) {
 		int dummy = 0;
-		(void)libusb_bulk_transfer(u->handle, u->ep_out, NULL, 0, &dummy, u->timeout_ms);
+		int zerr = libusb_bulk_transfer(u->handle, u->ep_out, NULL, 0, &dummy, u->timeout_ms);
+		if (zerr < 0) {
+			fprintf(stderr, "usb send zlp: %s\n", libusb_error_name(zerr));
+			if (zerr == LIBUSB_ERROR_NO_DEVICE || zerr == LIBUSB_ERROR_IO || zerr == LIBUSB_ERROR_PIPE) {
+				u->gone = 1;
+				u->stalled = zerr == LIBUSB_ERROR_PIPE;
+				return -1;
+			}
+			return -2;
+		}
 	}
 	return sent;
 }
@@ -755,9 +774,9 @@ static int sock_send_line(int sock, const char *line)
 static int sock_wait(int sock, int ms)
 {
 	struct pollfd p;
-	long long end = mono_ms() + ms;
+	long long end = spd_mono_ms() + ms;
 	for (;;) {
-		long long left = end - mono_ms();
+		long long left = end - spd_mono_ms();
 		int r;
 		if (spd_interrupted)
 			return -1;
@@ -1043,15 +1062,21 @@ static int termux_usb_has_e(void)
 	FILE *p = popen("termux-usb -h 2>&1", "r");
 	char buf[4096];
 	size_t n = 0;
-	int found = 0;
+	const char *q;
 
 	if (!p)
 		return 0;
 	n = fread(buf, 1, sizeof(buf) - 1, p);
 	buf[n] = 0;
 	pclose(p);
-	found = strstr(buf, " -E ") != NULL;
-	return found;
+	for (q = buf; (q = strstr(q, "-E")) != NULL; q += 2) {
+		int pre_ok = (q == buf || q[-1] == ' ' || q[-1] == '\t' || q[-1] == '\n' || q[-1] == '[');
+		int post_ok = (q[2] == '\0' || q[2] == ' ' || q[2] == '\t' || q[2] == '\n' ||
+			q[2] == '\r' || q[2] == ']' || q[2] == ',' || q[2] == '|');
+		if (pre_ok && post_ok)
+			return 1;
+	}
+	return 0;
 }
 
 /* P4 post-FDL reconnect SM (deferred — stub/docs only this release):
@@ -1163,10 +1188,28 @@ static int grab_termux(struct spd_usb *u)
 			perror("termux-usb");
 			_exit(127);
 		}
-		pfd.fd = listen_fd;
-		pfd.events = POLLIN;
-		if (poll(&pfd, 1, 8000) > 0)
-			conn = accept(listen_fd, NULL, NULL);
+		{
+			long long end_ms = spd_mono_ms() + 8000;
+			int ready = 0;
+			while (!spd_interrupted) {
+				long long left = end_ms - spd_mono_ms();
+				int pr;
+				if (left <= 0)
+					break;
+				pfd.fd = listen_fd;
+				pfd.events = POLLIN;
+				pfd.revents = 0;
+				pr = poll(&pfd, 1, left > 250 ? 250 : (int)left);
+				if (pr > 0) {
+					ready = 1;
+					break;
+				}
+				if (pr < 0 && errno != EINTR)
+					break;
+			}
+			if (ready)
+				conn = accept(listen_fd, NULL, NULL);
+		}
 		if (conn >= 0)
 			got = recv_fd(conn);
 		if (conn >= 0)

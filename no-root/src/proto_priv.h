@@ -18,6 +18,7 @@
 #define BSL_CMD_ERASE_FLASH 0x0a
 #define BSL_CMD_READ_FLASH_INFO 0x0d
 #define BSL_CMD_DISABLE_TRANSCODE 0x21
+#define BSL_CMD_ENABLE_RAW_DATA 0x28
 #define BSL_CMD_REPARTITION 0x0b
 #define BSL_CMD_KEEP_CHARGE 0x13
 #define BSL_CMD_READ_START 0x10
@@ -26,15 +27,19 @@
 #define BSL_CMD_POWER_OFF 0x17
 #define BSL_CMD_READ_CHIP_UID 0x1a
 #define BSL_CMD_READ_PARTITION 0x2d
+#define BSL_CMD_MIDST_RAW_START 0x31
+#define BSL_CMD_MIDST_RAW_START2 0x33
 #define BSL_CMD_CHECK_BAUD 0x7e
 
 #define BSL_REP_ACK 0x80
 #define BSL_REP_VER 0x81
+#define BSL_REP_VERIFY_ERROR 0x8b
 #define BSL_REP_READ_FLASH 0x93
 #define BSL_REP_INCOMPATIBLE_PARTITION 0x96
 #define BSL_REP_READ_FLASH_INFO 0x9b
 #define BSL_REP_READ_CHIP_UID 0xab
 #define BSL_REP_READ_PARTITION 0xba
+#define BSL_REP_UNSUPPORTED_COMMAND 0xfe
 #define BSL_REP_LOG 0xff
 
 static inline void wr16be(uint8_t *p, unsigned v)
@@ -84,6 +89,7 @@ static inline uint64_t rd64le(const uint8_t *p)
 /* proto.c */
 void spd_die(const char *msg);
 int spd_wait_ack(struct spd *io, int quiet);
+int spd_wait_ack_timeout(struct spd *io, int timeout_ms, int quiet);
 
 /* proto_io.c */
 int spd_put_name(uint8_t *dst, size_t nchars, const char *name);

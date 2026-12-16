@@ -4,8 +4,10 @@
 #include "cli_priv.h"
 #include "events.h"
 #include "sha256.h"
+#include "util.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -50,28 +52,44 @@ static int ensure_misc_backup(struct spd *io);
  * current directory so a bare reboot-* or write-part misc can be restored. */
 static int ensure_misc_backup(struct spd *io)
 {
-	char path[64];
+	char path[96];
 	time_t now;
 	struct tm tm;
+	int k, fd = -1;
 	if (spd_misc_guard_armed())
 		return 0;
 	now = time(NULL);
 	if (!localtime_r(&now, &tm))
 		return -1;
-	snprintf(path, sizeof(path), "misc-before-%04d%02d%02d-%02d%02d%02d.img",
-		tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
-		tm.tm_hour, tm.tm_min, tm.tm_sec);
+	for (k = 0; k < 100; k++) {
+		if (k)
+			snprintf(path, sizeof(path), "misc-before-%04d%02d%02d-%02d%02d%02d-%d.img",
+				tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+				tm.tm_hour, tm.tm_min, tm.tm_sec, k);
+		else
+			snprintf(path, sizeof(path), "misc-before-%04d%02d%02d-%02d%02d%02d.img",
+				tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+				tm.tm_hour, tm.tm_min, tm.tm_sec);
+		fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+		if (fd >= 0 || errno != EEXIST)
+			break;
+	}
+	if (fd < 0) {
+		fprintf(stderr, "misc: cannot create backup file %s: %s\n", path, strerror(errno));
+		return -1;
+	}
+	close(fd);
 	fprintf(stderr, "misc: reading the partition into %s before writing\n", path);
-	return spd_misc_backup(io, path);
+	if (spd_misc_backup(io, path)) {
+		unlink(path);
+		return -1;
+	}
+	return 0;
 }
 
 int spd_have_part(struct spd *io, const char *name)
 {
-	int i;
-	for (i = 0; i < io->nparts; i++)
-		if (strcmp(io->ptab[i].name, name) == 0)
-			return 1;
-	return 0;
+	return spd_find_part(io, name) >= 0;
 }
 
 /* SPDHOST_STATUS_FILE=PATH: one "key=value" line per result the menu reports
@@ -419,19 +437,20 @@ int spd_misc_backup_expect(struct spd *io, const char *out, const char *want)
 {
 	char got[65];
 	size_t n = 0;
-	uint8_t *b;
-	if (strlen(want) != 64 || strspn(want, "0123456789abcdef") != 64) {
+	const uint8_t *b;
+	if (!spd_is_hex64(want)) {
 		fprintf(stderr, "misc-backup-expect: want a 64-digit lowercase sha256\n");
 		return 1;
 	}
 	if (spd_misc_backup(io, out))
 		return -1;
 	spd_status_misc_bytes();
-	b = spd_load_small_file(out, &n, (size_t)spd_misc_size(io));
-	if (!b)
+	/* Hash the already-verified backup buffer directly (avoids a second USB
+	 * size probe on unverified tables and a second disk read). */
+	b = spd_misc_guard_image(&n);
+	if (!b || n == 0)
 		return 1;
 	sha256_hex(b, n, got);
-	free(b);
 	if (strcmp(got, want)) {
 		fprintf(stderr, "misc-backup-expect: misc CHANGED since it was read (now sha256 %s,"
 			" expected %s). Stopping before any write; the backup of the current misc"

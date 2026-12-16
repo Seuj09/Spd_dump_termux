@@ -307,7 +307,9 @@ uint64_t spd_check_partition_ex(struct spd *io, const char *name, int need_size,
 		spd_read_end(io);
 		for (i = 21; i >= end;) {
 			uint64_t n64;
-			if (spd_interrupted || i >= 42)
+			if (spd_interrupted)
+				return 0;
+			if (i >= 42)
 				break;
 			n64 = offset + (1ull << i) - (1ull << end);
 			spd_select_part(io, name, n64, BSL_CMD_READ_START);
@@ -334,12 +336,18 @@ uint64_t spd_check_partition_ex(struct spd *io, const char *name, int need_size,
 			}
 			spd_read_end(io);
 		}
-		offset -= 1ull << end;
+		if (spd_interrupted)
+			return 0;
+		offset = offset >= (1ull << end) ? offset - (1ull << end) : 0;
 	} else {
 		for (i = 21; i >= end;) {
 			uint8_t data[12];
 			uint64_t n64;
-			if (spd_interrupted || i >= 42)
+			if (spd_interrupted) {
+				spd_read_end(io);
+				return 0;
+			}
+			if (i >= 42)
 				break;
 			n64 = offset + (1ull << i) - (1ull << end);
 			wr32le(data, 4);
@@ -367,6 +375,10 @@ uint64_t spd_check_partition_ex(struct spd *io, const char *name, int need_size,
 					offset += 1ull << i;
 				i--;
 			}
+		}
+		if (spd_interrupted) {
+			spd_read_end(io);
+			return 0;
 		}
 	}
 	if (end == 10) {
@@ -586,6 +598,95 @@ int spd_write_part(struct spd *io, const char *name, const char *path)
 		fclose(fi);
 		return -1;
 	}
+	if (io->rawdata_mode > 0 && io->da_rawdata > 0 && !io->sprd4) {
+		size_t raw_step = io->da_flush_size ? ((size_t)io->da_flush_size << 10) : (size_t)step;
+		uint8_t *rawbuf;
+		int use_raw = 1;
+
+		if (raw_step == 0 || raw_step > (16u << 20))
+			raw_step = 0xf800;
+		if (io->rawdata_mode >= 2) {
+			spd_encode(io, BSL_CMD_MIDST_RAW_START2, NULL, 0);
+			if (spd_check_ok(io)) {
+				io->rawdata_mode = 0;
+				use_raw = 0;
+			}
+		}
+		if (use_raw) {
+			rawbuf = malloc(raw_step);
+			if (!rawbuf)
+				spd_die("out of memory");
+			for (off = 0; off < len; ) {
+				uint64_t left = len - off;
+				size_t n = left > (uint64_t)raw_step ? raw_step : (size_t)left;
+				if (spd_interrupted) {
+					free(rawbuf);
+					fclose(fi);
+					fprintf(stderr, "interrupted; stopped write at %llu of %llu bytes into '%s'"
+						" (partition is now incomplete)\n",
+						(unsigned long long)off, (unsigned long long)len, name);
+					spd_encode(io, BSL_CMD_END_DATA, NULL, 0);
+					(void)spd_wait_ack_timeout(io, chunk_ms, 1);
+					return -1;
+				}
+				if (io->rawdata_mode == 1) {
+					uint8_t hdr[12];
+					wr32le(hdr, (uint32_t)off);
+					wr32le(hdr + 4, (uint32_t)(off >> 32));
+					wr32le(hdr + 8, (uint32_t)n);
+					spd_encode(io, BSL_CMD_MIDST_RAW_START, hdr, 12);
+					if (spd_check_ok(io)) {
+						free(rawbuf);
+						if (off == 0) {
+							io->rawdata_mode = 0;
+							goto fallback_write;
+						}
+						fclose(fi);
+						spd_encode(io, BSL_CMD_END_DATA, NULL, 0);
+						(void)spd_wait_ack_timeout(io, chunk_ms, 1);
+						return -1;
+					}
+				}
+				if (fread(rawbuf, 1, n, fi) != n)
+					spd_die("short read");
+				if (src >= 0)
+					spd_src_hooks->update(src, rawbuf, n);
+				if (io->dry) {
+					printf("DRY RAW_DATA len=%zu\n", n);
+					fflush(stdout);
+					io->last_type = BSL_CMD_MIDST_DATA;
+				} else if (spd_usb_bulk_send(&io->usb, rawbuf, (int)n) < 0) {
+					free(rawbuf);
+					spd_die("send failed during rawdata write");
+				}
+				{
+					int got = spd_recv(io, chunk_ms);
+					if (got == 0) {
+						free(rawbuf);
+						spd_die("timeout during write");
+					}
+					if (got < 0) {
+						free(rawbuf);
+						spd_die("device reset during write; this write was not resumed");
+					}
+				}
+				if (spd_type(io) != BSL_REP_ACK) {
+					fprintf(stderr, "write response 0x%04x at offset %llu\n",
+						spd_type(io), (unsigned long long)off);
+					free(rawbuf);
+					fclose(fi);
+					spd_encode(io, BSL_CMD_END_DATA, NULL, 0);
+					(void)spd_wait_ack_timeout(io, chunk_ms, 1);
+					return -1;
+				}
+				off += n;
+				SPD_EV_PROGRESS("write", name, off, len, &ev_last);
+			}
+			free(rawbuf);
+			goto write_end_data;
+		}
+	}
+fallback_write:
 	for (off = 0; off < len; ) {
 		uint64_t left = len - off;
 		size_t n = left > (uint64_t)step ? (size_t)step : (size_t)left;
@@ -594,6 +695,8 @@ int spd_write_part(struct spd *io, const char *name, const char *path)
 			fprintf(stderr, "interrupted; stopped write at %llu of %llu bytes into '%s'"
 				" (partition is now incomplete)\n",
 				(unsigned long long)off, (unsigned long long)len, name);
+			spd_encode(io, BSL_CMD_END_DATA, NULL, 0);
+			(void)spd_wait_ack_timeout(io, chunk_ms, 1);
 			return -1;
 		}
 		if (fread(io->temp, 1, n, fi) != n)
@@ -611,35 +714,27 @@ int spd_write_part(struct spd *io, const char *name, const char *path)
 				spd_die("device reset during write; this write was not resumed");
 		}
 		if (spd_type(io) != BSL_REP_ACK) {
-			/* spd_dump's load_partition breaks out of the loop here
-			 * and still sends END_DATA, so the loader is not left
-			 * mid-transfer waiting for the rest of a partition we
-			 * have abandoned. Match that traffic, then report the
-			 * failure instead of ending the process: the caller
-			 * decides, and the loader is left in a clean state. */
+			/* Break like spd_dump's load_partition, still send END_DATA, then fail. */
 			fprintf(stderr, "write response 0x%04x at offset %llu\n",
 				spd_type(io), (unsigned long long)off);
 			fclose(fi);
 			spd_encode(io, BSL_CMD_END_DATA, NULL, 0);
-			(void)spd_check_ok(io);
+			(void)spd_wait_ack_timeout(io, chunk_ms, 1);
 			return -1;
 		}
 		off += n;
 		SPD_EV_PROGRESS("write", name, off, len, &ev_last);
 	}
+write_end_data:
 	fclose(fi);
 	spd_encode(io, BSL_CMD_END_DATA, NULL, 0);
-	/* P0-4: END_DATA still goes out (the loader is not left mid-transfer),
-	 * but a run whose bytes were not the planned image stops here, before
-	 * any later command or the session's end. */
+	/* END_DATA still goes out (the loader is not left mid-transfer),
+	 * but a run whose bytes were not the planned image stops here. */
 	if (src >= 0 && spd_src_hooks->final(src, name)) {
-		(void)spd_check_ok(io);
+		(void)spd_wait_ack_timeout(io, chunk_ms, 1);
 		return -1;
 	}
-	if (spd_check_ok(io)) {
-		/* spd_dump only omits its "Write Part Done" line here and carries
-		 * on. Report the failure (every byte did get sent, so the caller
-		 * may still want to verify) without killing the process. */
+	if (spd_wait_ack_timeout(io, chunk_ms, 0)) {
 		return -1;
 	}
 	return 0;
@@ -676,6 +771,8 @@ int spd_write_part_buf(struct spd *io, const char *name, const uint8_t *buf, siz
 			fprintf(stderr, "interrupted; stopped write at %llu of %llu bytes into '%s'"
 				" (partition is now incomplete)\n",
 				(unsigned long long)off, (unsigned long long)len, name);
+			spd_encode(io, BSL_CMD_END_DATA, NULL, 0);
+			(void)spd_wait_ack_timeout(io, chunk_ms, 1);
 			return -1;
 		}
 		spd_encode(io, BSL_CMD_MIDST_DATA, buf + off, n);
@@ -689,20 +786,17 @@ int spd_write_part_buf(struct spd *io, const char *name, const uint8_t *buf, siz
 				spd_die("device reset during write; this write was not resumed");
 		}
 		if (spd_type(io) != BSL_REP_ACK) {
-			/* As in spd_write_part: break like spd_dump's
-			 * load_partition, still send END_DATA, then fail. */
 			fprintf(stderr, "write response 0x%04x at offset %llu\n",
 				spd_type(io), (unsigned long long)off);
 			spd_encode(io, BSL_CMD_END_DATA, NULL, 0);
-			(void)spd_check_ok(io);
+			(void)spd_wait_ack_timeout(io, chunk_ms, 1);
 			return -1;
 		}
 		off += n;
 		SPD_EV_PROGRESS("write", name, off, (uint64_t)len, &ev_last);
 	}
 	spd_encode(io, BSL_CMD_END_DATA, NULL, 0);
-	if (spd_check_ok(io)) {
-		/* Same as spd_write_part: fail, but let the caller decide. */
+	if (spd_wait_ack_timeout(io, chunk_ms, 0)) {
 		return -1;
 	}
 	return 0;

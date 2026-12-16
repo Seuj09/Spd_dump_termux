@@ -1,0 +1,358 @@
+#!/usr/bin/env bash
+# Regression suite for spdhost CLI v2.0.0 core fixes, protocol features,
+# ums312 stub disambiguation, --stage/SPRD4, NAND no-table, rawdata, --kick/--kickto.
+# Runs under ASan+UBSan when supported by the host compiler.
+# Usage (from no-root/): tests/v2-core-regressions.sh
+set -uo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d)
+cleanup() {
+	chmod -R u+w "$tmp" 2>/dev/null || true
+	rm -rf "$tmp"
+}
+[[ -n ${KEEP:-} ]] || trap cleanup EXIT
+cd "$tmp" || exit 1
+
+pass=0 fail=0
+ok() { echo "PASS: $*"; pass=$((pass + 1)); }
+bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
+check() { local d=$1; shift; if "$@"; then ok "$d"; else bad "$d"; fi; }
+
+san_flags=()
+if [[ -n ${SPD_TEST_CFLAGS:-} ]]; then
+	# shellcheck disable=SC2206
+	san_flags=($SPD_TEST_CFLAGS)
+elif [[ ${SPD_TEST_ASAN:-1} != 0 ]]; then
+	if "${CC:-cc}" -fsanitize=address,undefined -x c - -o "$tmp/san_probe" <<<'int main(void){return 0;}' 2>/dev/null; then
+		san_flags=(-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer)
+	else
+		san_flags=(-O1 -g)
+	fi
+else
+	san_flags=(-O1 -g)
+fi
+
+# shellcheck source=/dev/null
+source "$root/tests/lib/build.sh"
+build_spdhost_mock "$tmp/sh" "${san_flags[@]}" || exit 1
+sh_bin="$tmp/sh"
+
+export ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=0}"
+export UBSAN_OPTIONS="${UBSAN_OPTIONS:-print_stacktrace=1:halt_on_error=1}"
+
+STUB="$root/fdl/ums9230/custom_exec_no_verify_65015f08.bin"
+FDL1="$root/fdl/ums9230/infinix/fdl1-dl.bin"
+FDL2="$root/fdl/ums9230/infinix/fdl2-dl.bin"
+LOAD=(exec_addr 0x65015f08 "$STUB" fdl "$FDL1" 0x65000800 fdl "$FDL2" 0x9efffe00)
+
+run_mock() {
+	local log=$1; shift
+	MOCK_LOG="$log" "$sh_bin" --usb-fd 7 "$@" 7</dev/null </dev/null
+}
+
+echo "== 1. v2.0.0 identity =="
+ver=$("$sh_bin" --version 2>&1); rc=$?
+check "--version prints 'spdhost 2.0.0' (rc $rc)" bash -c '[ "$1" = 0 ] && [ "$2" = "spdhost 2.0.0" ]' _ "$rc" "$ver"
+caps=$("$sh_bin" caps 2>&1); rc=$?
+check "caps emits version=2.0.0 (rc $rc)" bash -c '[ "$1" = 0 ] && grep -qx "version=2.0.0" <<<"$2"' _ "$rc" "$caps"
+"$sh_bin" --dry-run --events "$tmp/ev.jsonl" ping >/dev/null 2>&1; rc=$?
+check "--events start event emits version=2.0.0 (rc $rc)" \
+	bash -c '[ "$1" = 0 ] && head -n 1 "$2" | grep -q "\"version\":\"2.0.0\""' _ "$rc" "$tmp/ev.jsonl"
+
+echo "== 2. Bug #1: read-parts applies nv1 -> nv2+512 adjustment =="
+printf '%s\n' 'misc 1024' 'l_fixnv1 1024' 'l_fixnv2 1024' 'boot_a 2048' > "$tmp/pt_nv"
+cat > "$tmp/rp_nv.xml" <<'EOF'
+<Partitions>
+	<Partition id="l_fixnv1" size="1"/>
+</Partitions>
+EOF
+mkdir -p "$tmp/rp_out"
+MOCK_PTABLE="$tmp/pt_nv" run_mock "$tmp/nv.seq" "${LOAD[@]}" parts "$tmp/nv.pt" \
+	read-parts "$tmp/rp_nv.xml" "$tmp/rp_out" >"$tmp/nv.log" 2>&1; rc=$?
+nv_want=$(( 1024 * 1024 - 512 ))
+nv_got=$(stat -c%s "$tmp/rp_out/l_fixnv1.bin" 2>/dev/null || echo 0)
+check "read-parts l_fixnv1 reads l_fixnv2 at +512, size-512 (rc $rc, size $nv_got)" \
+	bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ] && grep -q "6c005f006600690078006e0076003200" "$4"' \
+	_ "$rc" "$nv_got" "$nv_want" "$tmp/nv.seq"
+
+echo "== 3. Bug #2: spd_check_partition_ex returns 0 cleanly on spd_interrupted =="
+cat > "$tmp/check_int.c" <<'EOF'
+#include "proto.h"
+#include "usb.h"
+#include <stdio.h>
+volatile sig_atomic_t spd_interrupted = 1;
+int main(void) {
+	struct spd *io = spd_new(0, 4096);
+	int exact = 99;
+	uint64_t sz;
+	spd_usb_open(&io->usb, 0, 0x1782, 0x4d00, 100);
+	io->fdl_stage = 2;
+	sz = spd_check_partition_ex(io, "boot_a", 1, 0, &exact);
+	spd_usb_close(&io->usb);
+	spd_free(io);
+	if (sz != 0 || exact != 0) {
+		fprintf(stderr, "expected sz=0 exact=0 on interrupt, got sz=%llu exact=%d\n",
+			(unsigned long long)sz, exact);
+		return 1;
+	}
+	return 0;
+}
+EOF
+spdhost_load_srcs "$root" || exit 1
+"${CC:-cc}" "${san_flags[@]}" -std=c11 -D_FILE_OFFSET_BITS=64 -I"$root/src" \
+	-o "$tmp/check_int" "$tmp/check_int.c" \
+	"$root/src/proto.c" "$root/src/proto_io.c" "$root/src/proto_ptab.c" \
+	"$root/src/proto_repart.c" "$root/src/usb.c" "$root/src/usb_list.c" \
+	"$root/src/events.c" "$root/src/sha256.c" "$root/src/util.c" \
+	"$root/tests/mock_fdl2.c" 2>"$tmp/check_int.err"
+check "spd_check_partition_ex unit compiles and returns 0 on spd_interrupted" \
+	bash -c '[ -x "$1" ] && MOCK_LOG="$2" "$1"' _ "$tmp/check_int" "$tmp/check_int.seq"
+
+echo "== 4. Bug #3: spd_recv skips repeated leading 0x7e in !TRANSCODE mode =="
+printf '%s\n' 'misc 1024' 'boot_a 1024' > "$tmp/pt_7e"
+MOCK_PTABLE="$tmp/pt_7e" MOCK_DA_RAWDATA=0 MOCK_DOUBLE_7E=1 MOCK_HONOR_NOTRANSCODE=1 \
+	run_mock "$tmp/7e.seq" "${LOAD[@]}" parts "$tmp/7e.pt" \
+	read-part boot_a 0 0x2000 "$tmp/7e_boot.bin" >"$tmp/7e.log" 2>&1; rc=$?
+check "repeated leading 0x7e in !TRANSCODE mode succeeds (rc $rc)" \
+	bash -c '[ "$1" = 0 ] && [ "$(stat -c%s "$2" 2>/dev/null || echo 0)" = 8192 ] && grep -q "^SEQ 21 " "$3"' \
+	_ "$rc" "$tmp/7e_boot.bin" "$tmp/7e.seq"
+
+echo "== 5. Bug #4: spd_send_loader_appended pre-validates stub size and overlap =="
+dd if=/dev/zero of="$tmp/big_stub.bin" bs=1024 count=65 2>/dev/null
+dd if=/dev/zero of="$tmp/small_stub.bin" bs=64 count=1 2>/dev/null
+out=$(run_mock "$tmp/app_big.seq" exec_addr2 0x65015f08 "$tmp/big_stub.bin" \
+	fdl "$FDL1" 0x65000800 2>&1); rc=$?
+check "exec_addr2 refuses stub > 65535B before START_DATA (rc $rc)" \
+	bash -c '[ "$1" != 0 ] && grep -q "exceeds max frame size" <<<"$2" && ! grep -q "^SEQ 01 " "$3"' \
+	_ "$rc" "$out" "$tmp/app_big.seq"
+
+out=$(run_mock "$tmp/app_ovl.seq" exec_addr2 0x65000900 "$tmp/small_stub.bin" \
+	fdl "$FDL1" 0x65000800 2>&1); rc=$?
+check "exec_addr2 refuses overlapping stub_addr before START_DATA (rc $rc)" \
+	bash -c '[ "$1" != 0 ] && grep -q "overlaps" <<<"$2" && ! grep -q "^SEQ 01 " "$3"' \
+	_ "$rc" "$out" "$tmp/app_ovl.seq"
+
+echo "== 6. Bug #5: unpac 64-bit size and non-zero exit on CRC mismatch =="
+mkdir -p "$tmp/pacfx"
+python3 "$root/tests/pac_fixture.py" --suite "$tmp/pacfx" >/dev/null 2>&1
+out=$("$sh_bin" unpac check "$tmp/pacfx/bad.pac" 2>&1); rc=$?
+check "unpac check exits 1 on data_crc mismatch (rc $rc)" \
+	bash -c '[ "$1" = 1 ] && grep -q "expected" <<<"$2"' _ "$rc" "$out"
+out=$("$sh_bin" unpac check "$tmp/pacfx/badheadcrc.pac" 2>&1); rc=$?
+check "unpac check exits 1 on head_crc mismatch (rc $rc)" \
+	bash -c '[ "$1" = 1 ] && grep -q "expected" <<<"$2"' _ "$rc" "$out"
+python3 - "$tmp/pacfx/main.pac" "$tmp/pacfx/hi64.pac" <<'PY'
+import struct, sys
+b = bytearray(open(sys.argv[1], 'rb').read())
+struct.pack_into('<I', b, 0x2c, 1)
+open(sys.argv[2], 'wb').write(b)
+PY
+hi_want=$(( 4294967296 + $(stat -c%s "$tmp/pacfx/main.pac") ))
+out=$("$sh_bin" unpac list "$tmp/pacfx/hi64.pac" 2>&1); rc=$?
+check "unpac list combines 64-bit H_HISIZE|H_LOSIZE ($hi_want, rc $rc)" \
+	bash -c '[ "$1" = 0 ] && grep -q "pac_size: $2" <<<"$3"' _ "$rc" "$hi_want" "$out"
+
+echo "== 7. Bug #6: verity vbmeta_bak unify + write-parts-a/b unsuffixed files =="
+printf '%s\n' 'misc 1024' 'vbmeta 1024' 'vbmeta_bak 1024' > "$tmp/pt_ver_bak"
+mkdir -p "$tmp/vstore" "$tmp/vbak"
+MOCK_PTABLE="$tmp/pt_ver_bak" MOCK_STORE="$tmp/vstore" MOCK_IMAGES="vbmeta" \
+	run_mock "$tmp/ver.seq" --dangerous "${LOAD[@]}" parts "$tmp/ver.pt" \
+	verity 0 "$tmp/vbak" >"$tmp/ver.log" 2>&1; rc=$?
+vb_p=$(python3 -c 'import sys; d=open(sys.argv[1],"rb").read(); print(d[0x7b])' "$tmp/vstore/w_force" 2>/dev/null || echo -1)
+vb_bak=$(python3 -c 'import sys; d=open(sys.argv[1],"rb").read(); print(d[0x7b])' "$tmp/vstore/vbmeta_bak" 2>/dev/null || echo -1)
+check "verity 0 with vbmeta_bak writes w_force(0x7b=1) & vbmeta_bak(0x7b=0) via w_force (rc $rc, p=$vb_p bak=$vb_bak)" \
+	bash -c '[ "$1" = 0 ] && [ "$2" = 1 ] && [ "$3" = 0 ] && grep -q "^SEQ 0b " "$4"' \
+	_ "$rc" "$vb_p" "$vb_bak" "$tmp/ver.seq"
+
+printf '%s\n' 'misc 1024' 'uboot_a 1024' 'uboot_b 1024' 'vbmeta_a 1024' 'vbmeta_b 1024' 'boot_a 1024' 'boot_b 1024' > "$tmp/pt_ver"
+mkdir -p "$tmp/wp_dir" "$tmp/wp_store_a" "$tmp/wp_store_b"
+dd if=/dev/urandom of="$tmp/wp_dir/boot.bin" bs=1024 count=64 2>/dev/null
+dd if=/dev/zero of="$tmp/misc_zero.bin" bs=1024 count=1024 2>/dev/null
+misc_sha=$(sha256sum "$tmp/misc_zero.bin" | awk '{print $1}')
+MOCK_PTABLE="$tmp/pt_ver" MOCK_MISC_IN="$tmp/misc_zero.bin" MOCK_STORE="$tmp/wp_store_a" \
+	run_mock "$tmp/wpa.seq" --yes --confirm-token "$misc_sha" "${LOAD[@]}" parts "$tmp/wpa.pt" \
+	write-parts-a "$tmp/wp_dir" >"$tmp/wpa.log" 2>&1; rc=$?
+check "write-parts-a flashes unsuffixed boot.bin to boot_a (rc $rc)" \
+	bash -c '[ "$1" = 0 ] && cmp -s "$2" "$3"' _ "$rc" "$tmp/wp_dir/boot.bin" "$tmp/wp_store_a/boot_a"
+MOCK_PTABLE="$tmp/pt_ver" MOCK_MISC_IN="$tmp/misc_zero.bin" MOCK_STORE="$tmp/wp_store_b" \
+	run_mock "$tmp/wpb.seq" --yes --confirm-token "$misc_sha" "${LOAD[@]}" parts "$tmp/wpb.pt" \
+	write-parts-b "$tmp/wp_dir" >"$tmp/wpb.log" 2>&1; rc=$?
+check "write-parts-b flashes unsuffixed boot.bin to boot_b (rc $rc)" \
+	bash -c '[ "$1" = 0 ] && cmp -s "$2" "$3"' _ "$rc" "$tmp/wp_dir/boot.bin" "$tmp/wp_store_b/boot_b"
+
+echo "== 8. Bug #7: spd_dump_plan counts metadata beside super & misc probe guard =="
+printf '%s\n' 'misc 1024' 'metadata 1024' 'super 2048' > "$tmp/pt_meta"
+mkdir -p "$tmp/meta_dump"
+MOCK_PTABLE="$tmp/pt_meta" run_mock "$tmp/meta.seq" "${LOAD[@]}" parts "$tmp/meta.pt" \
+	ops dump "$tmp/meta_dump" --preset super >"$tmp/meta.log" 2>&1; rc=$?
+check "ops dump --preset super dumps metadata beside super and plans 2 files (rc $rc)" \
+	bash -c '[ "$1" = 0 ] && [ -f "$2/super.img" ] && [ -f "$2/metadata.img" ] && grep -qx "plan 2 3145728" "$2/meta/dump-manifest.txt" && grep -q "ops dump: plan 2 file(s), 3145728 bytes" "$3"' \
+	_ "$rc" "$tmp/meta_dump" "$tmp/meta.log"
+
+echo "== 9. Bug #8: gpt_probe works in a read-only CWD =="
+printf '%s\n' 'user_partition 65536' 'misc 1024' 'boot_a 4096' 'boot_b 4096' 'userdata 8192' > "$tmp/pt_gpt"
+mkdir -p "$tmp/ro_cwd"
+chmod 555 "$tmp/ro_cwd"
+rc=1
+(
+	cd "$tmp/ro_cwd" || exit 1
+	SPDHOST_PART_XML_DIR="" MOCK_PTABLE="$tmp/pt_gpt" MOCK_GPT=1 \
+		run_mock "$tmp/gpt.seq" "${LOAD[@]}" parts "$tmp/gpt.pt" >"$tmp/gpt.log" 2>&1
+) ; rc=$?
+chmod 755 "$tmp/ro_cwd"
+check "gpt_probe succeeds in read-only CWD without writing pgpt.bin (rc $rc)" \
+	bash -c '[ "$1" = 0 ] && grep -q "boot_a" "$2" && [ ! -e "$3/pgpt.bin" ]' \
+	_ "$rc" "$tmp/gpt.pt" "$tmp/ro_cwd"
+
+echo "== 10. ums312 vs ums512 stub disambiguation & BYO --stub on --soc none =="
+if [[ -f $root/fdl/ums312/universal/fdl1-dl.bin && -f $root/fdl/ums512/custom_exec_no_verify_3ee8.bin ]]; then
+	out=$("$sh_bin" loaders check --index "$root/fdl/index" --soc ums312 \
+		--exec 0x3ee8 --stub "$root/fdl/ums312/custom_exec_no_verify_3ee8.bin" \
+		"$root/fdl/ums312/universal/fdl1-dl.bin" 0x5500 \
+		"$root/fdl/ums312/universal/fdl2-dl.bin" 0x9efffe00 2>&1); rc=$?
+	check "loaders check --soc ums312 with ums312 stub -> verdict=ok (rc $rc)" \
+		bash -c '[ "$1" = 0 ] && grep -qx "verdict=ok" <<<"$2" && grep -qx "soc=ums312" <<<"$2"' _ "$rc" "$out"
+
+	out=$("$sh_bin" loaders check --index "$root/fdl/index" \
+		--exec 0x3ee8 --stub "$root/fdl/ums312/custom_exec_no_verify_3ee8.bin" \
+		"$root/fdl/ums312/universal/fdl1-dl.bin" 0x5500 \
+		"$root/fdl/ums312/universal/fdl2-dl.bin" 0x9efffe00 2>&1); rc=$?
+	check "loaders check (no --soc) resolves ums312 by stub SHA (rc $rc)" \
+		bash -c '[ "$1" = 0 ] && grep -qx "verdict=ok" <<<"$2" && grep -qx "soc=ums312" <<<"$2"' _ "$rc" "$out"
+
+	out=$("$sh_bin" loaders check --index "$root/fdl/index" --soc ums312 \
+		--exec 0x3ee8 --stub "$root/fdl/ums512/custom_exec_no_verify_3ee8.bin" \
+		"$root/fdl/ums312/universal/fdl1-dl.bin" 0x5500 \
+		"$root/fdl/ums312/universal/fdl2-dl.bin" 0x9efffe00 2>&1); rc=$?
+	check "loaders check --soc ums312 refuses ums512 stub mismatch (rc $rc)" \
+		bash -c '[ "$1" != 0 ] && grep -qx "verdict=refuse" <<<"$2" && grep -q "ums512.*not ums312" <<<"$2"' _ "$rc" "$out"
+fi
+dd if=/dev/urandom of="$tmp/byo_fdl1.bin" bs=1024 count=4 2>/dev/null
+dd if=/dev/urandom of="$tmp/byo_fdl2.bin" bs=1024 count=4 2>/dev/null
+dd if=/dev/urandom of="$tmp/byo_stub.bin" bs=128 count=1 2>/dev/null
+out=$("$sh_bin" loaders check --index "$root/fdl/index" --soc none \
+	--exec 0x3ee8 --stub "$tmp/byo_stub.bin" \
+	"$tmp/byo_fdl1.bin" 0x5000 "$tmp/byo_fdl2.bin" 0x9efffe00 2>&1); rc=$?
+check "BYO --stub on --soc none succeeds with warning (no soc_by_stub fdl1 mismatch, rc $rc)" \
+	bash -c '[ "$1" = 0 ] && grep -qx "verdict=ok" <<<"$2" && grep -qx "soc=none" <<<"$2" && grep -q "warning=exec stub" <<<"$2"' _ "$rc" "$out"
+
+echo "== 11. --stage / -r FDL2 reconnect + SPRD4 banner =="
+printf '%s\n' 'misc 1024' 'boot_a 1024' > "$tmp/pt_st"
+MOCK_PTABLE="$tmp/pt_st" MOCK_STAGE_FDL2=1 \
+	run_mock "$tmp/st2.seq" --stage 2 parts "$tmp/st2.pt" >"$tmp/st2.log" 2>&1; rc=$?
+check "--stage 2 reconnects directly in FDL2 and reads parts (rc $rc)" \
+	bash -c '[ "$1" = 0 ] && grep -q "reconnected in FDL2" "$2" && grep -q "boot_a" "$3"' \
+	_ "$rc" "$tmp/st2.log" "$tmp/st2.pt"
+
+MOCK_PTABLE="$tmp/pt_st" MOCK_STAGE_FDL2=1 \
+	run_mock "$tmp/str.seq" -r parts "$tmp/str.pt" >"$tmp/str.log" 2>&1; rc=$?
+check "-r reconnects directly in FDL2 and reads parts (rc $rc)" \
+	bash -c '[ "$1" = 0 ] && grep -q "reconnected in FDL2" "$2" && grep -q "boot_a" "$3"' \
+	_ "$rc" "$tmp/str.log" "$tmp/str.pt"
+
+MOCK_PTABLE="$tmp/pt_st" MOCK_SPRD4=1 \
+	run_mock "$tmp/sprd4.seq" --stage parts "$tmp/sprd4.pt" >"$tmp/sprd4.log" 2>&1; rc=$?
+check "--stage handles SPRD4 banner as FDL2 ready (rc $rc)" \
+	bash -c '[ "$1" = 0 ] && grep -q "SPRD4 detected" "$2" && grep -q "boot_a" "$3"' \
+	_ "$rc" "$tmp/sprd4.log" "$tmp/sprd4.pt"
+
+echo "== 12. FDL2 1x recv resend retry on transient timeout =="
+MOCK_PTABLE="$tmp/pt_st" MOCK_FDL2_DROP_ONCE=1 \
+	run_mock "$tmp/retry.seq" --verbose --timeout 100 "${LOAD[@]}" parts "$tmp/retry.pt" \
+	read-part boot_a 0 0x2000 "$tmp/retry_boot.bin" >"$tmp/retry.log" 2>&1; rc=$?
+check "FDL2 1x resend retry recovers from transient READ_MIDST timeout (rc $rc)" \
+	bash -c '[ "$1" = 0 ] && [ "$(stat -c%s "$2" 2>/dev/null || echo 0)" = 8192 ] && grep -q "resending last frame once" "$3"' \
+	_ "$rc" "$tmp/retry_boot.bin" "$tmp/retry.log"
+
+echo "== 13. NAND / no-table FDL2 reads + nand_id + ubi<N>m =="
+printf '%s\n' 'boot_a 2048' 'misc 1024' > "$tmp/pt_nand"
+mkdir -p "$tmp/nand_dump_dir"
+out=$(MOCK_PTABLE="$tmp/pt_nand" MOCK_NO_PTABLE=1 \
+	run_mock "$tmp/nand.seq" "${LOAD[@]}" \
+	nand_id 0x15 check-part boot_a part-size boot_a \
+	read-part boot_a 0 full "$tmp/nand_full.bin" \
+	read-part boot_a 0 ubi1m "$tmp/nand_ubi.bin" \
+	dump boot_a "$tmp/nand_dump_dir" 2>"$tmp/nand.err"); rc=$?
+ubi_sz=$(stat -c%s "$tmp/nand_ubi.bin" 2>/dev/null || echo 0)
+full_sz=$(stat -c%s "$tmp/nand_full.bin" 2>/dev/null || echo 0)
+dump_sz=$(stat -c%s "$tmp/nand_dump_dir/boot_a.img" 2>/dev/null || echo 0)
+check "NAND no-table check-part/part-size/read-part full/ubi1m/dump succeed (rc $rc, full=$full_sz ubi=$ubi_sz dump=$dump_sz)" \
+	bash -c '[ "$1" = 0 ] && [ "$2" = 2097152 ] && [ "$3" = 2097152 ] && [ "$4" = 1142784 ] && grep -qx "1" <<<"$5" && grep -qx "2097152" <<<"$5"' \
+	_ "$rc" "$full_sz" "$dump_sz" "$ubi_sz" "$out"
+
+echo "== 14. Opt-in rawdata 0|1|2 =="
+printf '%s\n' 'misc 1024' 'boot_a 1024' > "$tmp/pt_raw"
+dd if=/dev/urandom of="$tmp/raw_img.bin" bs=1024 count=96 2>/dev/null
+mkdir -p "$tmp/rs0" "$tmp/rs1" "$tmp/rs2"
+
+MOCK_PTABLE="$tmp/pt_raw" MOCK_DA_RAWDATA=2 MOCK_STORE="$tmp/rs0" \
+	run_mock "$tmp/raw0.seq" --yes "${LOAD[@]}" parts "$tmp/raw0.pt" \
+	write-part boot_a "$tmp/raw_img.bin" >"$tmp/raw0.log" 2>&1; rc=$?
+check "rawdata default is OFF (0): no 0x28/0x31/0x33 sent (rc $rc)" \
+	bash -c '[ "$1" = 0 ] && cmp -s "$2" "$3" && ! grep -qE "^SEQ (28|31|33) |^RAW " "$4"' \
+	_ "$rc" "$tmp/raw_img.bin" "$tmp/rs0/boot_a" "$tmp/raw0.seq"
+
+MOCK_PTABLE="$tmp/pt_raw" MOCK_DA_RAWDATA=2 MOCK_STORE="$tmp/rs1" \
+	run_mock "$tmp/raw1.seq" --yes "${LOAD[@]}" parts "$tmp/raw1.pt" \
+	rawdata 1 write-part boot_a "$tmp/raw_img.bin" >"$tmp/raw1.log" 2>&1; rc=$?
+check "rawdata 1 sends ENABLE_RAW_DATA (0x28) + MIDST_RAW_START (0x31) + raw bytes (rc $rc)" \
+	bash -c '[ "$1" = 0 ] && cmp -s "$2" "$3" && grep -q "^SEQ 28 " "$4" && grep -q "^SEQ 31 " "$4" && grep -q "^RAW mode=1 " "$4"' \
+	_ "$rc" "$tmp/raw_img.bin" "$tmp/rs1/boot_a" "$tmp/raw1.seq"
+
+MOCK_PTABLE="$tmp/pt_raw" MOCK_DA_RAWDATA=2 MOCK_STORE="$tmp/rs2" \
+	run_mock "$tmp/raw2.seq" --yes "${LOAD[@]}" parts "$tmp/raw2.pt" \
+	rawdata 2 write-part boot_a "$tmp/raw_img.bin" >"$tmp/raw2.log" 2>&1; rc=$?
+check "rawdata 2 sends ENABLE_RAW_DATA (0x28) + MIDST_RAW_START2 (0x33) + raw bytes (rc $rc)" \
+	bash -c '[ "$1" = 0 ] && cmp -s "$2" "$3" && grep -q "^SEQ 28 " "$4" && grep -q "^SEQ 33 " "$4" && grep -q "^RAW mode=2 " "$4"' \
+	_ "$rc" "$tmp/raw_img.bin" "$tmp/rs2/boot_a" "$tmp/raw2.seq"
+
+out=$("$sh_bin" --dry-run rawdata 9 2>&1); rc=$?
+check "rawdata 9 rejected with exit 2 (rc $rc)" bash -c '[ "$1" = 2 ] && grep -q "want 0, 1, or 2" <<<"$2"' _ "$rc" "$out"
+
+echo "== 15. --kick and --kickto MODE =="
+MOCK_KICK=1 run_mock "$tmp/kick.seq" --kick ping >"$tmp/kick.log" 2>&1; rc=$?
+check "--kick sends diag mode 0x81 + AUTODLOADER frame (rc $rc)" \
+	bash -c '[ "$1" = 0 ] && grep -q "KICK len=10 cmd=fe mode=81" "$2" && grep -q "KICK len=34 cmd=68" "$2"' \
+	_ "$rc" "$tmp/kick.seq"
+
+MOCK_KICK=1 run_mock "$tmp/kickto.seq" --kickto 2 ping >"$tmp/kickto.log" 2>&1; rc=$?
+check "--kickto 2 sends custom diag mode 0x82 without AUTODLOADER (rc $rc)" \
+	bash -c '[ "$1" = 0 ] && grep -q "KICK len=10 cmd=fe mode=82" "$2" && ! grep -q "KICK len=34" "$2"' \
+	_ "$rc" "$tmp/kickto.seq"
+
+out=$("$sh_bin" --kickto 128 ping 2>&1); rc=$?
+check "--kickto 128 rejected with exit 2 (rc $rc)" bash -c '[ "$1" = 2 ] && grep -q "bad --kickto" <<<"$2"' _ "$rc" "$out"
+
+echo "== 16. CLI validation & edge fixes =="
+for bad_opt in "--vid 0" "--vid 0x10000" "--vid zzz" "--pid 0"; do
+	# shellcheck disable=SC2086
+	out=$("$sh_bin" $bad_opt caps 2>&1); rc=$?
+	check "$bad_opt rejected with exit 2 (rc $rc)" bash -c '[ "$1" = 2 ] && grep -q "bad --" <<<"$2"' _ "$rc" "$out"
+done
+
+out=$("$sh_bin" --dry-run keep_charge 2 2>&1); rc=$?
+check "keep_charge 2 rejected with exit 2 (rc $rc)" bash -c '[ "$1" = 2 ] && grep -q "want 0 or 1" <<<"$2"' _ "$rc" "$out"
+
+out=$("$sh_bin" --dry-run chip-uid 2>&1); rc=$?
+check "chip-uid before FDL1 refused with stage error (rc $rc)" \
+	bash -c '[ "$1" != 0 ] && grep -q "fdl_stage >= 1" <<<"$2"' _ "$rc" "$out"
+
+# Preserve non-zero offset on read-part nv1
+MOCK_PTABLE="$tmp/pt_nv" run_mock "$tmp/nvoff.seq" "${LOAD[@]}" parts "$tmp/nvoff.pt" \
+	read-part l_fixnv1 0x1000 0x1000 "$tmp/nvoff.bin" >"$tmp/nvoff.log" 2>&1; rc=$?
+check "read-part l_fixnv1 with non-zero offset 0x1000 preserves offset & name (rc $rc)" \
+	bash -c '[ "$1" = 0 ] && ! grep -q "l_fixnv1 -> l_fixnv2" "$2" && grep -q "6c005f006600690078006e0076003100" "$3"' \
+	_ "$rc" "$tmp/nvoff.log" "$tmp/nvoff.seq"
+
+# UFS storage auto-step 0xf800 (use FDL1 addr 0x5000 so only UFS Da_Info raises step)
+MOCK_PTABLE="$tmp/pt_st" MOCK_STORAGE_UFS=1 \
+	run_mock "$tmp/ufs.seq" fdl "$FDL1" 0x5000 fdl "$FDL2" 0x9efffe00 parts "$tmp/ufs.pt" \
+	read-part boot_a 0 0x20000 "$tmp/ufs_boot.bin" >"$tmp/ufs.log" 2>&1; rc=$?
+check "UFS Da_Info auto-raises step to 0xf800 on wire (rc $rc)" \
+	bash -c '[ "$1" = 0 ] && [ "$(stat -c%s "$2" 2>/dev/null || echo 0)" = 131072 ] && grep -q "^SEQ 11 len=8 00f80000" "$3"' \
+	_ "$rc" "$tmp/ufs_boot.bin" "$tmp/ufs.seq"
+
+echo
+echo "v2-core-regressions: $pass passed, $fail failed"
+(( fail == 0 ))

@@ -27,6 +27,7 @@
  * not, so a reader can also see the gaps itself. */
 #define _GNU_SOURCE
 #include "events.h"
+#include "util.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -70,13 +71,6 @@ void spd_ev_test_hooks(int noreopen, int failsetfl)
 #define EV_T_NOREOPEN 0
 #define EV_T_FAILSETFL 0
 #endif
-
-static long long ev_ms(void)
-{
-	struct timespec ts;
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
-}
 
 static int all_digits(const char *s)
 {
@@ -144,7 +138,7 @@ static int ev_flush(void)
 static int ev_head(char *b, size_t cap, const char *ev)
 {
 	return snprintf(b, cap, "{\"v\":1,\"seq\":%llu,\"t\":%lld,\"ev\":\"%s\"",
-		++ev_seq, ev_ms() - ev_t0, ev);
+		++ev_seq, spd_mono_ms() - ev_t0, ev);
 }
 
 /* Write LINE (n bytes, ending in '\n') now or drop it. */
@@ -164,7 +158,7 @@ static void ev_put(const char *line, size_t n)
 		 * their gaps are exactly the drops this notice counts. */
 		int k = snprintf(out, sizeof(out),
 			"{\"v\":1,\"t\":%lld,\"ev\":\"dropped\",\"count\":%llu,\"total\":%llu}\n",
-			ev_ms() - ev_t0, ev_dropped_unreported, ev_dropped_total);
+			spd_mono_ms() - ev_t0, ev_dropped_unreported, ev_dropped_total);
 		len = (size_t)k;
 	}
 	memcpy(out + len, line, n);
@@ -218,7 +212,7 @@ void spd_event(const char *ev, const char *fmt, ...)
 	if (k > (int)sizeof(line) - 3) {
 		/* Too long for one line: send a well-formed marker instead. */
 		k = snprintf(line, sizeof(line) - 2, "{\"v\":1,\"seq\":%llu,\"t\":%lld,\"ev\":\"%.64s\",\"truncated\":true",
-			ev_seq, ev_ms() - ev_t0, ev);
+			ev_seq, spd_mono_ms() - ev_t0, ev);
 		if (k < 0)
 			return;
 		if (k > (int)sizeof(line) - 2)
@@ -476,9 +470,13 @@ void spd_ev_open(const char *spec, const char *build_sha, const char *build_dirt
 	}
 	ev_sock = S_ISSOCK(st.st_mode);
 	signal(SIGPIPE, SIG_IGN);
-	ev_t0 = ev_ms();
+	ev_t0 = spd_mono_ms();
 	spd_ev_fd = fd;
 	atexit(ev_atexit);
-	spd_event("start", "\"build_sha\":%s,\"build_dirty\":\"%s\",\"protocol\":%d,\"pid\":%ld",
-		spd_ev_q(build_sha, q, sizeof(q)), build_dirty, protocol, (long)getpid());
+	{
+		char qv[64];
+		spd_event("start", "\"version\":%s,\"build_sha\":%s,\"build_dirty\":\"%s\",\"protocol\":%d,\"pid\":%ld",
+			spd_ev_q(SPDHOST_VERSION, qv, sizeof(qv)),
+			spd_ev_q(build_sha, q, sizeof(q)), build_dirty, protocol, (long)getpid());
+	}
 }

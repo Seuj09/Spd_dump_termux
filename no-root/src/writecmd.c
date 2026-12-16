@@ -13,6 +13,7 @@
 #define _FILE_OFFSET_BITS 64
 #include "writecmd.h"
 #include "dumpcmd.h"
+#include "util.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -24,25 +25,6 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include "sha256.h"
-
-static int file_len(const char *path, uint64_t *out)
-{
-	FILE *f;
-	off_t n;
-	f = fopen(path, "rb");
-	if (!f)
-		return -1;
-	if (fseeko(f, 0, SEEK_END) != 0) {
-		fclose(f);
-		return -1;
-	}
-	n = ftello(f);
-	fclose(f);
-	if (n < 0)
-		return -1;
-	*out = (uint64_t)n;
-	return 0;
-}
 
 /* Dump lookup reports every splloader* name as 256 KiB. A write uses the
  * live row's byte size, and no cap when that row is absent: spd_dump sends
@@ -107,26 +89,40 @@ static int rank_of(const char *name)
 
 /* Index of the table row named RESOLVED, or -1. Exact match: a lookup name is
  * already the row's own spelling by the time either caller asks. */
-static int table_row_of(struct spd *io, const char *resolved)
+static int force_row_write_buf(struct spd *io, int idx, const char *resolved,
+	const uint8_t *buf, size_t len, const char *what)
 {
-	int i;
-	for (i = 0; i < io->nparts; i++)
-		if (!strcmp(io->ptab[i].name, resolved))
-			return i;
-	return -1;
+	int rc;
+
+	rc = spd_repartition_echo(io, idx, "w_force");
+	if (rc == -2) {
+		fprintf(stderr, "%s %s: refused before anything was sent; nothing written"
+			" (the table has a row that is not a whole MiB, listed above)\n",
+			what, resolved);
+		return -1;
+	}
+	if (rc) {
+		fprintf(stderr, "%s %s: the device refused the temporary table; nothing written\n",
+			what, resolved);
+		return -1;
+	}
+	rc = spd_write_part_buf(io, "w_force", buf, len);
+	if (spd_repartition_echo(io, idx, resolved)) {
+		fprintf(stderr, "%s %s: FAILED to put the table back; the device now has a"
+			" 'w_force' row in place of %s. Re-send the table (repartition, or"
+			" partition-list then repartition) before using the phone.\n",
+			what, resolved, resolved);
+		return -1;
+	}
+	if (rc) {
+		fprintf(stderr, "%s %s: the write failed; the table is back to normal\n",
+			what, resolved);
+		return -1;
+	}
+	fprintf(stderr, "%s %s: done, table restored\n", what, resolved);
+	return 0;
 }
 
-/* The rename dance load_partition_force() (common.c 1302) performs: send the
- * live table with row IDX renamed to "w_force", write the image under that
- * name, then send the table back. The loader checks a write against the names
- * it knows, so a name it has never seen is not checked -- that is the whole
- * point, and why the reference uses it for the primary half of every
- * load_partition_unify() that has a NAME_bak row, not only for w_force.
- *
- * WHAT names the caller in the messages ("w-force", "write"). Returns 0 when
- * the write ran and the table was put back, -1 otherwise -- a failed restore is
- * reported as such, because the device is then left holding a table with a
- * "w_force" row where the target used to be. */
 static int force_row_write(struct spd *io, int idx, const char *resolved, const char *path,
 	const char *what)
 {
@@ -411,7 +407,7 @@ int spd_write_named(struct spd *io, const char *name, const char *path, int slot
 		fprintf(stderr, "write calinv: skipped (spd_dump does not restore calinv)\n");
 		return 0;
 	}
-	if (file_len(path, &flen) || flen == 0) {
+	if (spd_file_len(path, &flen) || flen == 0) {
 		fprintf(stderr, "write %s: %s is missing or empty\n", resolved, path);
 		return -1;
 	}
@@ -476,7 +472,7 @@ int spd_write_named(struct spd *io, const char *name, const char *path, int slot
 	 * phone's row for uboot or vbmeta is not the size of the image being
 	 * restored. It runs before the size comparison, as in the reference --
 	 * the rename is not conditional on size0 == size1. */
-	idx = table_row_of(io, resolved);
+	idx = spd_find_part(io, resolved);
 	if (idx < 0) {
 		fprintf(stderr, "write %s: %s is not a table row\n", resolved, resolved);
 		return -1;
@@ -550,7 +546,7 @@ int spd_write_force(struct spd *io, const char *name, const char *path, int slot
 		fprintf(stderr, "w-force %s: not in the live partition table\n", name);
 		return -1;
 	}
-	idx = table_row_of(io, resolved);
+	idx = spd_find_part(io, resolved);
 	if (idx < 0) {
 		fprintf(stderr, "w-force %s: %s is not a table row\n", name, resolved);
 		return -1;
@@ -560,7 +556,7 @@ int spd_write_force(struct spd *io, const char *name, const char *path, int slot
 			" (its own backup path) are never force-written\n", resolved);
 		return -1;
 	}
-	if (file_len(path, &flen) || flen == 0) {
+	if (spd_file_len(path, &flen) || flen == 0) {
 		fprintf(stderr, "w-force %s: %s is missing or empty\n", resolved, path);
 		return -1;
 	}
@@ -604,7 +600,7 @@ struct spd_op *spd_plan_writes(struct spd *io, const char *dir, int force_ab, in
 	struct dirent *de;
 	struct plan_item *items = NULL;
 	struct spd_op *ops;
-	int nitems = 0, cap = 0, i, pass, vab = 0, slot, have_a, super = 0, metadata = 0;
+	int nitems = 0, cap = 0, i, pass, vab = 0, has_unsuffixed = 0, slot, have_a, super = 0, metadata = 0;
 	char misc_path[1024];
 	misc_path[0] = 0;
 	*n = 0;
@@ -659,6 +655,8 @@ struct spd_op *spd_plan_writes(struct spd *io, const char *dir, int force_ab, in
 			vab |= 1;
 		else if (namelen > 2 && !strcmp(name + namelen - 2, "_b"))
 			vab |= 2;
+		else if (strcmp(name, "misc") != 0)
+			has_unsuffixed = 1;
 		if (!strcmp(name, "misc"))
 			snprintf(misc_path, sizeof(misc_path), "%s", path);
 		if (nitems >= cap) {
@@ -683,16 +681,13 @@ struct spd_op *spd_plan_writes(struct spd *io, const char *dir, int force_ab, in
 		free(items);
 		return NULL;
 	}
-	have_a = 0;
-	for (i = 0; i < io->nparts; i++)
-		if (!strcmp(io->ptab[i].name, "uboot_a"))
-			have_a = 1;
+	have_a = spd_find_part(io, "uboot_a") >= 0;
 	slot = spd_active_slot(io);
 	if (flash_each) {
 		fprintf(stderr,
 			"write-files: device slot %s; every named image is written; the slot is not changed\n",
 			slot == 1 ? "a" : slot == 2 ? "b" : "not A/B");
-	} else if (force_ab && (force_ab & vab)) {
+	} else if (force_ab && ((force_ab & vab) || ((have_a || slot > 0) && has_unsuffixed))) {
 		slot = force_ab;
 		fprintf(stderr, "write-parts: forced slot %s\n", slot == 1 ? "a" : "b");
 	} else if (misc_path[0]) {
@@ -755,7 +750,7 @@ struct spd_op *spd_plan_writes(struct spd *io, const char *dir, int force_ab, in
 			 * 1 MiB, so a phone whose misc row is another size refused the
 			 * WHOLE restore here. Skip that one row, loudly, instead: misc
 			 * is left exactly as it is and every other image still goes. */
-			if (!strcmp(resolved, "misc") && !file_len(items[i].path, &flen) &&
+			if (!strcmp(resolved, "misc") && !spd_file_len(items[i].path, &flen) &&
 				flen != 2048 && flen != psz) {
 				fprintf(stderr, "write-parts: skip misc: %s is %llu bytes, and misc takes 2048"
 					" bytes or the whole partition (%llu). misc is NOT written; the rest of"
@@ -763,7 +758,7 @@ struct spd_op *spd_plan_writes(struct spd *io, const char *dir, int force_ab, in
 					(unsigned long long)psz);
 				continue;
 			}
-			if (file_len(items[i].path, &flen) || flen == 0 || (psz && flen > psz)) {
+			if (spd_file_len(items[i].path, &flen) || flen == 0 || (psz && flen > psz)) {
 				fprintf(stderr, "write-parts: %s is empty or larger than the partition (%llu > %llu)\n",
 					resolved, (unsigned long long)flen, (unsigned long long)psz);
 				free(items);
@@ -901,6 +896,52 @@ static int verity_backup(const char *dir, const char *resolved, const uint8_t *b
 	return 0;
 }
 
+/* In-memory equivalent of spd_dump's load_partition_unify() for verity_one:
+ * if RESOLVED has a RESOLVED_bak twin on non-NAND (and either non-A/B or
+ * vbmeta itself), write the primary via w_force and, when live size == _bak
+ * size, write RESOLVED_bak (with byte 0x7b zeroed for vbmeta). */
+static int write_buf_unify(struct spd *io, const char *resolved, uint8_t *buf, size_t len, int slot)
+{
+	char bak[48];
+	uint64_t bsz = 0, live;
+	int idx, failed, rc;
+
+	if ((slot > 0 && strcmp(resolved, "vbmeta")) ||
+		io->storage == SPD_STORAGE_NAND || !strncmp(resolved, "splloader", 9) ||
+		io->nparts <= 0 || strlen(resolved) + 4 >= sizeof(bak))
+		return spd_write_part_buf(io, resolved, buf, len);
+	snprintf(bak, sizeof(bak), "%s_bak", resolved);
+	if (spd_lookup_part(io, bak, 0, bak, sizeof(bak), &bsz) != 0)
+		return spd_write_part_buf(io, resolved, buf, len);
+	if (spd_ptab_mib_unsafe(io, (unsigned)io->nparts, "verity")) {
+		fprintf(stderr, "verity %s: refused; %s has a %s_bak twin (requires temporary"
+			" repartition), and this table cannot be sent back unchanged. Nothing written.\n",
+			resolved, resolved, resolved);
+		return -1;
+	}
+	live = spd_check_partition(io, resolved, 1, slot);
+	idx = spd_find_part(io, resolved);
+	if (idx < 0)
+		return -1;
+	failed = force_row_write_buf(io, idx, resolved, buf, len, "verity") != 0;
+	if (failed)
+		fprintf(stderr, "verity %s: the primary copy failed; writing %s_bak anyway,"
+			" as spd_dump does\n", resolved, resolved);
+	if (live != bsz) {
+		fprintf(stderr, "verity %s_bak: device reports %s as %llu bytes and %s_bak is %llu;"
+			" second copy not written\n", resolved, resolved, (unsigned long long)live,
+			resolved, (unsigned long long)bsz);
+		return failed ? -1 : 0;
+	}
+	if (!strcmp(resolved, "vbmeta") && len > 0x7B) {
+		fprintf(stderr, "verity %s_bak: vbmeta verity byte 0x7b: %02x -> 00 (spd_dump"
+			" load_partition_unify)\n", resolved, buf[0x7B]);
+		buf[0x7B] = 0;
+	}
+	rc = spd_write_part_buf(io, bak, buf, len);
+	return (failed || rc) ? -1 : 0;
+}
+
 /* Whole-partition rewrite of one byte at 0x7B. Returns 0 written, 1 absent,
  * -1 refused or failed (a failed read does not write). */
 static int verity_one(struct spd *io, const char *name, int slot, uint8_t val, int missing_ok,
@@ -917,13 +958,13 @@ static int verity_one(struct spd *io, const char *name, int slot, uint8_t val, i
 			fprintf(stderr, "verity: skip %s (not in the live table)\n", name);
 		return 1;
 	}
-	/* R1: a guessed table unit may have scaled this row; size it by the
-	 * device instead, or do not touch it. G1: a table the probe corrected
-	 * has device-confirmed sizes already. */
+	/* A guessed table unit may have scaled this row; size it by the
+	 * device instead, or do not touch it. */
 	if (!spd_ptab_sizes_verified(io)) {
-		uint64_t probed = spd_check_partition(io, resolved, 1, 0);
-		if (probed && probed < (2ull << 20))
-			probed = 0; /* N2 */
+		int exact = 0;
+		uint64_t probed = spd_check_partition_ex(io, resolved, 1, slot, &exact);
+		if (probed && !exact && probed < (2ull << 20))
+			probed = 0;
 		if (!probed) {
 			fprintf(stderr, "verity: table unit unverified and the device gave no size for %s;"
 				" not written\n", resolved);
@@ -957,8 +998,7 @@ static int verity_one(struct spd *io, const char *name, int slot, uint8_t val, i
 		fprintf(stderr, "verity: read %s failed; that partition was not written\n", resolved);
 		return -1;
 	}
-	/* V1: only a real vbmeta image is patched. A wrong row, an erased one
-	 * or garbage would otherwise get a byte flipped and go back. */
+	/* Only a real vbmeta image is patched. */
 	if (memcmp(buf, "AVB0", 4) != 0) {
 		fprintf(stderr, "verity: %s does not start with the AVB0 magic (got %02x %02x %02x %02x);"
 			" it is not a vbmeta image, so it was not patched or written\n",
@@ -979,7 +1019,7 @@ static int verity_one(struct spd *io, const char *name, int slot, uint8_t val, i
 			resolved, (unsigned)((before) & 0xff), val, (unsigned long long)sz, before, after,
 			(after & 1) ? " [hashtree disabled]" : "");
 	}
-	if (spd_write_part_buf(io, resolved, buf, (size_t)sz)) {
+	if (write_buf_unify(io, resolved, buf, (size_t)sz, slot)) {
 		free(buf);
 		return -1;
 	}

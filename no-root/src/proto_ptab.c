@@ -285,58 +285,43 @@ static void part_dir_path(const struct spd *io, const char *name, char *out, siz
 		out[0] = 0;
 }
 
-/* The `user_partition` read and the GPT parse. 0 = the table came from a
- * standard GPT (io->ptab filled, io->nparts set, pgpt.bin kept, the XML
- * written), -1 = fall back to the SPRD packet (pgpt.bin removed if it was
- * made). Everything it does on -1 is what the reference does on gpt_failed. */
+/* The `user_partition` read and the GPT parse. Reads 32 KiB into RAM so a
+ * read-only CWD never breaks GPT detection; optionally saves pgpt.bin when
+ * io->part_xml_dir is set. 0 = standard GPT parsed, 1 = GPT parsed with 0
+ * entries, -1 = not a GPT (fall back to SPRD packet). */
 static int gpt_probe(struct spd *io)
 {
-	char path[1200];
-	uint8_t sec[GPT_SECTOR_SIZE];
-	uint64_t entry_lba, real_sector;
+	uint8_t *buf;
+	const uint8_t *sec;
+	uint64_t entry_lba, real_sector, off, avail, fits;
 	int sector_index = -1, nent, entsz, n, i, storage;
-	FILE *fi;
 
-	part_dir_path(io, "pgpt.bin", path, sizeof(path));
-	if (!path[0]) {
-		fprintf(stderr, "partition-list: pgpt.bin path is too long; skipped\n");
-		return -1;
-	}
+	buf = malloc(GPT_PROBE_BYTES);
+	if (!buf)
+		spd_die("out of memory");
 	io->step = (int)GPT_PROBE_STEP;
-	if (spd_read_part_q(io, "user_partition", 0, GPT_PROBE_BYTES, path, NULL, 1) != 0) {
-		remove(path);
-		return -1;
-	}
-	/* spd_dump: `if (32 * 1024 == size) gpt_failed = gpt_info(...)`. A short
-	 * read is not a table, and the file it left is not useful either. */
-	fi = fopen(path, "rb");
-	if (!fi) {
-		fprintf(stderr, "partition-list: open %s: %s\n", path, strerror(errno));
+	if (spd_read_part_q(io, "user_partition", 0, GPT_PROBE_BYTES, NULL, buf, 1) != 0) {
+		free(buf);
 		return -1;
 	}
 	for (i = 0; i < (int)GPT_MAX_SECTORS; i++) {
-		if (fread(sec, 1, sizeof(sec), fi) != sizeof(sec))
-			break;
-		if (!memcmp(sec, "EFI PART", 8)) {
+		if (!memcmp(buf + (size_t)i * GPT_SECTOR_SIZE, "EFI PART", 8)) {
 			sector_index = i;
 			break;
 		}
 	}
 	if (sector_index < 0) {
-		fclose(fi);
-		remove(path); /* gpt_failed: the reference removes pgpt.bin too */
+		free(buf);
 		return -1;
 	}
-	/* common.c:1007: the header at LBA 1 means 512-byte sectors and eMMC; found
-	 * anywhere else (a 4 KiB-sector disk puts it at index 8) means UFS. */
+	sec = buf + (size_t)sector_index * GPT_SECTOR_SIZE;
+	/* Header at LBA 1 means 512-byte sectors (eMMC); elsewhere (e.g. LBA 8
+	 * on 4 KiB-sector disks) means UFS. */
 	real_sector = (uint64_t)GPT_SECTOR_SIZE * (uint64_t)sector_index;
 	storage = (sector_index == 1) ? SPD_STORAGE_EMMC : SPD_STORAGE_UFS;
 	if (real_sector == 0) {
-		/* A header at offset 0: the reference divides by it and reads the
-		 * garbage at offset 0 as the entry array. Nothing sane to do with it. */
 		fprintf(stderr, "partition-list: GPT header at sector 0; not a usable table\n");
-		fclose(fi);
-		remove(path);
+		free(buf);
 		return -1;
 	}
 	entry_lba = rd64le(sec + 72);
@@ -345,53 +330,26 @@ static int gpt_probe(struct spd *io)
 	if (nent <= 0 || entsz != (int)GPT_ENTRY_BYTES) {
 		fprintf(stderr, "partition-list: GPT says %d entries of %d bytes; not a usable table\n",
 			nent, entsz);
-		fclose(fi);
-		remove(path);
+		free(buf);
 		return -1;
 	}
 	if ((uint32_t)nent > GPT_ENTRY_CAP)
 		nent = (int)GPT_ENTRY_CAP;
-	/* The reference allocates nent * sizeof(efi_entry) and reads that much,
-	 * then walks whatever the short read left behind. Ours reads only what the
-	 * 32 KiB probe actually holds -- the entry array cannot be longer than the
-	 * buffer it was dumped into. */
-	{
-		uint64_t off = entry_lba > GPT_PROBE_BYTES / real_sector ? GPT_PROBE_BYTES : entry_lba * real_sector;
-		uint64_t avail = off < GPT_PROBE_BYTES ? GPT_PROBE_BYTES - off : 0;
-		uint64_t fits = avail / GPT_ENTRY_BYTES;
-		if ((uint64_t)nent > fits) {
-			fprintf(stderr, "partition-list: GPT entry array is %llu bytes past the %u-byte probe;"
-				" reading %llu entries\n", (unsigned long long)((uint64_t)nent * GPT_ENTRY_BYTES),
-				GPT_PROBE_BYTES, (unsigned long long)fits);
-			nent = (int)fits;
-		}
-		if (nent <= 0) {
-			fclose(fi);
-			remove(path);
-			return -1;
-		}
-		if (fseeko(fi, (off_t)off, SEEK_SET) != 0) {
-			fprintf(stderr, "partition-list: seek %s: %s\n", path, strerror(errno));
-			fclose(fi);
-			remove(path);
-			return -1;
-		}
+	off = entry_lba > GPT_PROBE_BYTES / real_sector ? GPT_PROBE_BYTES : entry_lba * real_sector;
+	avail = off < GPT_PROBE_BYTES ? GPT_PROBE_BYTES - off : 0;
+	fits = avail / GPT_ENTRY_BYTES;
+	if ((uint64_t)nent > fits) {
+		fprintf(stderr, "partition-list: GPT entry array is %llu bytes past the %u-byte probe;"
+			" reading %llu entries\n", (unsigned long long)((uint64_t)nent * GPT_ENTRY_BYTES),
+			GPT_PROBE_BYTES, (unsigned long long)fits);
+		nent = (int)fits;
+	}
+	if (nent <= 0) {
+		free(buf);
+		return -1;
 	}
 	{
-		uint8_t *rec = calloc((size_t)nent, GPT_ENTRY_BYTES);
-		if (!rec)
-			spd_die("out of memory");
-		if (fread(rec, GPT_ENTRY_BYTES, (size_t)nent, fi) != (size_t)nent) {
-			fprintf(stderr, "partition-list: short read of the GPT entry array\n");
-			free(rec);
-			fclose(fi);
-			remove(path);
-			return -1;
-		}
-		/* spd_dump stops at the first entry whose LBA range is empty and calls
-		 * that the count (common.c:1029-1033); a full table with no empty entry
-		 * leaves its n at 0, which reads as "no table". Ours takes all nent
-		 * then, which is the only reading that keeps the rows. */
+		const uint8_t *rec = buf + off;
 		n = nent;
 		for (i = 0; i < nent; i++) {
 			const uint8_t *e = rec + (size_t)i * GPT_ENTRY_BYTES;
@@ -406,13 +364,6 @@ static int gpt_probe(struct spd *io)
 			spd_die("out of memory");
 		io->nparts = n;
 		for (i = 0; i < n; i++) {
-			/* sizeof(efi_entry) == 128: type GUID 0..15, unique GUID 16..31,
-			 * starting_lba 32, ending_lba 40, attributes 48, then the
-			 * partition_name as 36 UTF-16LE wchars at 56 (72 bytes, to the end
-			 * of the record). gpt_info() reads it through
-			 * `entry.partition_name` (common.c:1037); reading it from 0 -- the
-			 * type GUID, which a real table always fills with a nonzero GUID --
-			 * gave every row an empty or mojibake name. */
 			const uint8_t *e = rec + (size_t)i * GPT_ENTRY_BYTES;
 			uint64_t start = rd64le(e + 32), end = rd64le(e + 40);
 			unsigned k;
@@ -424,24 +375,38 @@ static int gpt_probe(struct spd *io)
 			else
 				io->ptab[i].size = 0;
 		}
-		free(rec);
 	}
-	fclose(fi);
 	io->storage = storage;
-	/* Sizes here are bytes already, and the XML is MiB whichever path wrote it
-	 * (xml_body fixes the shift at 20), so the read shift is 20 for the same
-	 * reason the repartition echo's is. */
 	io->ptab_shift = 20;
 	io->ptab_unit_bad = 0;
 	io->ptab_unit_fixed = 0;
 	fprintf(stderr, "parts: %d entries from the standard GPT (%llu-byte sectors)\n",
 		io->nparts, (unsigned long long)real_sector);
 	fprintf(stderr, "Storage is %s\n", storage == SPD_STORAGE_EMMC ? "emmc" : "ufs");
-	/* The reference's partition_list: gpt_info succeeded, but a count of 0
-	 * makes it drop the table and refuse to read the packet either. */
-	if (io->nparts == 0)
+	if (io->nparts == 0) {
+		free(buf);
 		return 1;
-	fprintf(stderr, "partition-list: standard gpt table saved to %s\n", path);
+	}
+	if (io->part_xml_dir && io->part_xml_dir[0]) {
+		char path[1200];
+		part_dir_path(io, "pgpt.bin", path, sizeof(path));
+		if (path[0]) {
+			FILE *fo = fopen(path, "wb");
+			if (fo) {
+				int wbad = fwrite(buf, 1, GPT_PROBE_BYTES, fo) != GPT_PROBE_BYTES;
+				if (fclose(fo) != 0 || wbad) {
+					fprintf(stderr, "partition-list: write %s failed (continuing)\n", path);
+					remove(path);
+				} else {
+					fprintf(stderr, "partition-list: standard gpt table saved to %s\n", path);
+				}
+			} else {
+				fprintf(stderr, "partition-list: create %s failed: %s (continuing)\n",
+					path, strerror(errno));
+			}
+		}
+	}
+	free(buf);
 	fprintf(stderr, "partition-list: skip saving sprd partition list packet\n");
 	part_xml_auto(io, (unsigned)io->nparts);
 	return 0;
@@ -479,6 +444,8 @@ static int fetch_ptab(struct spd *io)
 		io->step = step;
 	}
 	if (gpt == 0) {
+		if (!io->step_set && io->storage == SPD_STORAGE_UFS && io->step != 0xf800)
+			io->step = 0xf800;
 		/* A standard GPT answered. There is no SPRD packet to save, and the
 		 * XML is already written -- both as the reference does it. */
 		if (io->slot_bcb == 0)
@@ -552,6 +519,8 @@ static int fetch_ptab(struct spd *io)
 		 * and w_force look at, so it is recorded even though the sizes here
 		 * do not need it. */
 		io->storage = (divisor == 10) ? SPD_STORAGE_EMMC : SPD_STORAGE_UFS;
+		if (!io->step_set && io->storage == SPD_STORAGE_UFS && io->step != 0xf800)
+			io->step = 0xf800;
 		io->ptab_shift = 20 - divisor;
 		io->ptab_unit_bad = 0;
 		io->ptab_unit_fixed = 0;

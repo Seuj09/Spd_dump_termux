@@ -5,6 +5,7 @@
 #include "events.h"
 #include "plan.h"
 #include "sha256.h"
+#include "util.h"
 #include "writecmd.h"
 
 #include <dirent.h>
@@ -64,8 +65,10 @@ struct pctx {
 	char target[1024];
 	int nloader;
 	uint32_t first_fdl;
+	const char *first_fdl_path;
 	int have_exec;
 	uint32_t exec_addr;
+	const char *exec_file;
 	char exec_sha[65];
 };
 
@@ -265,8 +268,10 @@ static void plan_loader(struct pctx *P, const char *path, uint32_t addr)
 	uint64_t size;
 	if (spd_file_sha(path, sha, &size))
 		plan_refuse("cannot read loader %s: %s", path, strerror(errno));
-	if (!P->nloader)
+	if (!P->nloader) {
 		P->first_fdl = addr;
+		P->first_fdl_path = path;
+	}
 	P->nloader++;
 	snprintf(one, sizeof(one), " loader%d=0x%08x:%s", P->nloader, (unsigned)addr, sha);
 	if (strlen(P->target) + strlen(one) < sizeof(P->target))
@@ -277,30 +282,25 @@ static void plan_exec(struct pctx *P, uint32_t ea, const char *file)
 {
 	uint64_t size;
 	P->have_exec = 0;
+	P->exec_file = NULL;
 	if (!ea || !file)
 		return;
 	if (spd_file_sha(file, P->exec_sha, &size))
 		plan_refuse("cannot read exec stub %s", file);
 	P->have_exec = 1;
 	P->exec_addr = ea;
+	P->exec_file = file;
 }
 
-static uint32_t loadfdl_addr(const char *name)
+static const char *peek_fdl_chip(int argc, char **argv, int from)
 {
-	const char *p, *last = NULL;
-	unsigned long a;
-	for (p = name; (p = strstr(p, "0X")) != NULL; p += 2)
-		last = p;
-	if (!last)
-		for (p = name; (p = strstr(p, "0x")) != NULL; p += 2)
-			last = p;
-	if (!last)
-		plan_refuse("loadfdl: \"0x\" not found in name of %s", name);
-	errno = 0;
-	a = strtoul(last, NULL, 16);
-	if (errno == ERANGE || a > 0xffffffffUL)
-		plan_refuse("loadfdl: address in %s does not fit in 32 bits", last);
-	return (uint32_t)a;
+	int k;
+	for (k = from; k < argc; k++) {
+		const char *c = argv[k];
+		if ((!strcmp(c, "fdl") || !strcmp(c, "loadfdl")) && k + 1 < argc)
+			return spd_exec_chip_from_path(argv[k + 1]);
+	}
+	return NULL;
 }
 
 static int next_arg(int argc, char **argv, int i)
@@ -337,7 +337,8 @@ static void plan_walk(struct pctx *P, int argc, char **argv, int first)
 			i += 2;
 			if (!P->nloader) {
 				if (ea && !file)
-					file = spd_find_exec_file(spd_plan_self_path, (uint32_t)ea);
+					file = spd_find_exec_file_hint(spd_plan_self_path, (uint32_t)ea,
+						peek_fdl_chip(argc, argv, i));
 				if (ea && !file)
 					plan_refuse("exec_addr 0x%x: no stub file", (unsigned)ea);
 				plan_exec(P, (uint32_t)ea, file);
@@ -351,25 +352,26 @@ static void plan_walk(struct pctx *P, int argc, char **argv, int first)
 			plan_loader(P, argv[i + 1], (uint32_t)addr);
 			i += 3;
 		} else if (!strcmp(cmd, "loadfdl")) {
+			uint32_t addr = 0;
+			char err[256] = "";
 			spd_need(argc, i, 1, "loadfdl");
-			plan_loader(P, argv[i + 1], loadfdl_addr(argv[i + 1]));
+			if (spd_parse_loadfdl_addr(argv[i + 1], &addr, err, sizeof(err)))
+				plan_refuse("%s", err[0] ? err : "bad loadfdl address");
+			plan_loader(P, argv[i + 1], addr);
 			i += 2;
 		} else if (!strcmp(cmd, "loadexec") || !strcmp(cmd, "loadexec2")) {
-			const char *base;
-			char straddr[9] = { 0 };
-			uint32_t ea = 0;
+			uint32_t ea;
 			spd_need(argc, i, 1, cmd);
-			base = strrchr(argv[i + 1], '/');
-			base = base ? base + 1 : argv[i + 1];
-			if (sscanf(base, "custom_exec_no_verify_%8[0-9a-fA-F]", straddr) == 1)
-				ea = (uint32_t)strtoul(straddr, NULL, 16);
+			ea = spd_parse_loadexec_addr(argv[i + 1]);
 			if (!P->nloader)
 				plan_exec(P, access(argv[i + 1], R_OK) == 0 ? ea : 0, argv[i + 1]);
 			i += 2;
 		} else if (!strcmp(cmd, "parts") || !strcmp(cmd, "partition-list") ||
 			!strcmp(cmd, "partition_list") || !strcmp(cmd, "path") ||
-			!strcmp(cmd, "keep_charge") || !strcmp(cmd, "keep-charge")) {
-			if (!strcmp(cmd, "parts") && P->parts_at < 0)
+			!strcmp(cmd, "keep_charge") || !strcmp(cmd, "keep-charge") ||
+			!strcmp(cmd, "rawdata") || !strcmp(cmd, "nand_id")) {
+			if ((!strcmp(cmd, "parts") || !strcmp(cmd, "partition-list") ||
+				!strcmp(cmd, "partition_list")) && P->parts_at < 0)
 				P->parts_at = a;
 			i += next_arg(argc, argv, i) ? 2 : 1;
 		} else if (!strcmp(cmd, "read-part")) {
@@ -571,7 +573,7 @@ static void plan_walk(struct pctx *P, int argc, char **argv, int first)
 
 /* The whole plan text up to and including "end\n" (malloc'd). */
 static char *plan_build(int exec, int argc, char **argv, int first, const struct spd_popts *o,
-	const char *nonce, long issued, long expires)
+	const char *nonce, int64_t issued, int64_t expires)
 {
 	struct pctx P;
 	char *body = NULL, *text = NULL, tsha[65];
@@ -611,8 +613,9 @@ static char *plan_build(int exec, int argc, char **argv, int first, const struct
 	if (spd_state_table_sha(tsha))
 		plan_refuse("no saved partition table in the state dir; run a session with `parts` on"
 			" this phone first (it saves %s/table-last)", spd_state_dir() ? spd_state_dir() : "<state>");
-	if (P.have_exec)
-		chip = spd_exec_chip(P.exec_addr);
+	chip = spd_exec_chip_from_path(P.first_fdl_path);
+	if (!chip && P.have_exec)
+		chip = spd_exec_chip_for(P.exec_addr, P.exec_file);
 	if (!chip && P.nloader)
 		chip = P.first_fdl == 0x65000800u ? "ums9230" : P.first_fdl == 0x5500u ? "ums512" :
 			P.first_fdl == 0x5000u ? "sc9863a" : NULL;
@@ -622,7 +625,7 @@ static char *plan_build(int exec, int argc, char **argv, int first, const struct
 		plan_refuse("out of memory");
 	fprintf(f, "spdhost-plan 1\n");
 	fprintf(f, "build_sha=%s\nbuild_dirty=%s\nprotocol=%d\n", spd_build_sha(), spd_build_dirty(), SPDHOST_PROTOCOL);
-	fprintf(f, "nonce=%s\nissued-at=%ld\nexpires-at=%ld\n", nonce, issued, expires);
+	fprintf(f, "nonce=%s\nissued-at=%lld\nexpires-at=%lld\n", nonce, (long long)issued, (long long)expires);
 	if (o->step_set)
 		fprintf(f, "opt step=0x%x\n", (unsigned)o->step);
 	else
@@ -703,7 +706,7 @@ static int random_hex(char *out, size_t bytes)
 int spd_plan_command(int argc, char **argv, int first, const struct spd_popts *o)
 {
 	char nonce[33], sha[65], *text, *full;
-	long issued, expires;
+	int64_t issued, expires;
 	const char *now_env = getenv("SPDHOST_PLAN_NOW");
 	if (first >= argc) {
 		fprintf(stderr, "plan <commands>: the same commands the run will get\n");
@@ -718,7 +721,7 @@ int spd_plan_command(int argc, char **argv, int first, const struct spd_popts *o
 	}
 	/* SPDHOST_PLAN_NOW (tests): the issue time. It cannot make a plan
 	 * outlive the TTL: a later time is refused as future-dated. */
-	issued = now_env && now_env[0] ? strtol(now_env, NULL, 10) : (long)time(NULL);
+	issued = now_env && now_env[0] ? (int64_t)strtoll(now_env, NULL, 10) : (int64_t)time(NULL);
 	expires = issued + plan_ttl();
 	text = plan_build(0, argc, argv, first, o, nonce, issued, expires);
 	sha256_hex((const uint8_t *)text, strlen(text), sha);
@@ -740,13 +743,13 @@ int spd_plan_command(int argc, char **argv, int first, const struct spd_popts *o
 	return fflush(stdout) == 0 && !ferror(stdout) ? 0 : 1;
 }
 
-static long rec_long(const char *t, const char *key)
+static int64_t rec_i64(const char *t, const char *key)
 {
 	size_t kl = strlen(key);
 	const char *p = t;
 	while (p && *p) {
 		if (!strncmp(p, key, kl) && p[kl] == '=')
-			return strtol(p + kl + 1, NULL, 10);
+			return (int64_t)strtoll(p + kl + 1, NULL, 10);
 		p = strchr(p, '\n');
 		if (p)
 			p++;
@@ -799,7 +802,7 @@ static void plan_diff(const char *want, const char *got)
 int spd_plan_execute_start(const char *sha, int argc, char **argv, int first, const struct spd_popts *o)
 {
 	char *rec, *text, got[65], nonce[40];
-	long issued, expires, now = (long)time(NULL);
+	int64_t issued, expires, now = (int64_t)time(NULL);
 	int rc;
 	if (!spd_state_dir())
 		return -1;
@@ -810,8 +813,8 @@ int spd_plan_execute_start(const char *sha, int argc, char **argv, int first, co
 			" or expired); nothing sent\n", sha, spd_state_dir());
 		return -1;
 	}
-	issued = rec_long(rec, "issued-at");
-	expires = rec_long(rec, "expires-at");
+	issued = rec_i64(rec, "issued-at");
+	expires = rec_i64(rec, "expires-at");
 	if (rec_str(rec, "nonce", nonce, sizeof(nonce)) || strlen(nonce) != 32 ||
 		strspn(nonce, "0123456789abcdef") != 32 || issued < 0 || expires < issued) {
 		fprintf(stderr, "confirm-plan: the stored plan %s is malformed; nothing sent\n", sha);
@@ -819,14 +822,14 @@ int spd_plan_execute_start(const char *sha, int argc, char **argv, int first, co
 		return -1;
 	}
 	if (issued > now + 5) {
-		fprintf(stderr, "confirm-plan: refusing a future-dated plan (issued-at %ld, now %ld); nothing sent\n",
-			issued, now);
+		fprintf(stderr, "confirm-plan: refusing a future-dated plan (issued-at %lld, now %lld); nothing sent\n",
+			(long long)issued, (long long)now);
 		free(rec);
 		return -1;
 	}
 	if (now > expires) {
-		fprintf(stderr, "confirm-plan: the plan expired at %ld (now %ld); make a new plan; nothing sent\n",
-			expires, now);
+		fprintf(stderr, "confirm-plan: the plan expired at %lld (now %lld); make a new plan; nothing sent\n",
+			(long long)expires, (long long)now);
 		free(rec);
 		return -1;
 	}

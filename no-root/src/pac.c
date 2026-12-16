@@ -223,14 +223,16 @@ static int selected(const struct pac_ent *e, char **names, int nnames)
 	return nnames == 0;
 }
 
-static void print_head_crc(const uint8_t *hdr, const struct pac_head *h)
+static int print_head_crc(const uint8_t *hdr, const struct pac_head *h)
 {
 	uint16_t calc = crc16_update(0, hdr, H_CRC1);
+	int ok = (h->crc1 == calc);
 
 	printf("head_crc: 0x%04x", h->crc1);
-	if (h->crc1 != calc)
+	if (!ok)
 		printf(" (expected 0x%04x)", calc);
 	printf("\n");
+	return ok ? 0 : -1;
 }
 
 static void print_entry(const uint8_t *ent, const struct pac_ent *e)
@@ -325,6 +327,11 @@ static int check_dir(const uint8_t *hdr, const struct pac_head *h)
 	return 0;
 }
 
+static uint64_t pac_head_size(const uint8_t *hdr)
+{
+	return ((uint64_t)rd32(hdr + H_HISIZE) << 32) | rd32(hdr + H_LOSIZE);
+}
+
 static int pac_list(FILE *f, const uint8_t *hdr, const struct pac_head *h,
 		    char **names, int nnames)
 {
@@ -333,11 +340,11 @@ static int pac_list(FILE *f, const uint8_t *hdr, const struct pac_head *h,
 	uint32_t i;
 
 	printf("pac_version: %s\n", h->version);
-	printf("pac_size: %u\n", rd32(hdr + H_LOSIZE));
+	printf("pac_size: %llu\n", (unsigned long long)pac_head_size(hdr));
 	printf("fw_name: %s\n", h->product);
 	printf("fw_version: %s\n", h->firmware);
 	printf("fw_alias: %s\n", h->alias);
-	print_head_crc(hdr, h);
+	(void)print_head_crc(hdr, h);
 	if (check_dir(hdr, h) != 0)
 		return 1;
 	for (i = 0; i < h->count; i++) {
@@ -355,8 +362,10 @@ static int pac_check(FILE *f, const uint8_t *hdr, const struct pac_head *h)
 	uint64_t total, end, off;
 	uint16_t crc = 0;
 	size_t n;
+	int bad = 0;
 
-	print_head_crc(hdr, h);
+	if (print_head_crc(hdr, h) != 0)
+		bad = 1;
 	/* The vendor tool checks the directory here: head_crc is printed first,
 	 * then a bad directory offset or an out-of-range count stops it before
 	 * the data CRC is computed. */
@@ -366,9 +375,9 @@ static int pac_check(FILE *f, const uint8_t *hdr, const struct pac_head *h)
 		fprintf(stderr, "cannot size the pac\n");
 		return 1;
 	}
-	/* The data CRC covers [2124, dwLoSize). Clamp to the real file size so a
+	/* The data CRC covers [2124, pac_size). Clamp to the real file size so a
 	 * header claiming more than the file holds cannot walk off the end. */
-	end = rd32(hdr + H_LOSIZE);
+	end = pac_head_size(hdr);
 	if (end > total)
 		end = total;
 	if (end < PAC_HEAD_SIZE)
@@ -384,10 +393,12 @@ static int pac_check(FILE *f, const uint8_t *hdr, const struct pac_head *h)
 	/* Stored value first, computed as the expectation -- same shape as
 	 * head_crc above, and what the vendor tool prints. */
 	printf("data_crc: 0x%04x", h->crc2);
-	if (h->crc2 != crc)
+	if (h->crc2 != crc) {
 		printf(" (expected 0x%04x)", crc);
+		bad = 1;
+	}
 	printf("\n");
-	return 0;
+	return bad ? 1 : 0;
 }
 
 static int mkdir_p(const char *dir)

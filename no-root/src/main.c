@@ -12,6 +12,7 @@
 #include "loaders.h"
 #include "ops.h"
 #include "cli_priv.h"
+#include "util.h"
 
 #include <errno.h>
 #include <stdarg.h>
@@ -81,7 +82,14 @@ static void usage(void)
 "  env TERMUX_USB_FD / SPD_USB_FD  same as --usb-fd when unset\n"
 		"  --usb-fd-sock PATH  take the usbfs descriptor from an app's unix socket\n"
 		"                      (same uid only; README \"USB fd socket\")\n"
-		"  --vid/--pid         desktop enumeration (default 1782:4d00)\n"
+		"  --vid/--pid         desktop enumeration, hex 0x0001..0xffff (default 1782:4d00)\n"
+		"  --wait N            wait up to N seconds for desktop USB device arrival\n"
+		"  --stage [N] / -r / --reconnect\n"
+		"                      reconnect to an already-running BROM/FDL1/FDL2 device\n"
+		"                      (auto-detects CRC16/sum16 and SPRD4 banner)\n"
+		"  --kick              send diag-mode kick (AT+SPREF=\"AUTODLOADER\") and wait for 1782:4d00\n"
+		"  --kickto MODE       send diag bootmode kick (0..127) and wait for 1782:4d00\n"
+		"  --version           print version (" SPDHOST_VERSION ") and exit\n"
 		"  --timeout MS        bulk timeout (default 1000)\n"
 		"  --step N            partition chunk size, decimal or 0x hex; clamped to\n"
 		"                      0xf800 and rounded up to 0x800 (spd_dump blk_size)\n"
@@ -130,7 +138,7 @@ static void usage(void)
 		"                               fdl/<soc>/custom_exec_no_verify_<hex>.bin\n"
 		"                               next to spdhost, <soc> being the chip the\n"
 		"                               address belongs to (6501xxxx ums9230,\n"
-		"                               3ee8/3f48 ums512, 4ee8/4f48 sc9863a).\n"
+		"                               3ee8/3f48 ums512/ums312, 4ee8/4f48 sc9863a).\n"
 		"                               A stub whose chip does not match the\n"
 		"                               first fdl's address is refused (0x65000800,\n"
 		"                               0x5500, 0x5000). ADDR 0 disables.\n"
@@ -172,7 +180,7 @@ static void usage(void)
 		"                               slot from misc, splloader 256K in all*,\n"
 		"                               skips blackbox/cache/userdata. Writes\n"
 		"                               DIR/NAME.img (failed: NAME.img.partial),\n"
-		"                               DIR/dump-manifest.txt. Keeps going.\n"
+		"                               DIR/meta/dump-manifest.txt. Keeps going.\n"
 		"  dump preset_modem DIR        spd_dump r preset_modem: every l_* and nr_*\n"
 		"                               row, plus misc when the device is A/B\n"
 		"  dump preset_resign DIR       spd_dump r preset_resign: vbmeta, splloader,\n"
@@ -185,6 +193,19 @@ static void usage(void)
 		"                               sha256 lines to DIR/meta/SHA256SUMS. P: all,\n"
 		"                               all_lite, preset_modem, preset_resign, imei,\n"
 		"                               or partition names (README \"ops dump\").\n"
+		"  ops misc-reboot recovery|fastboot DIR [--expect SHA256]\n"
+		"                               guarded misc backup into DIR/meta/, BCB splice,\n"
+		"                               verify, and reset\n"
+		"  ops set-active a|b DIR [--bcb recovery|fastboot] [--ending reset|power-off]\n"
+		"                         [--expect SHA256]\n"
+		"                               guarded misc backup into DIR/meta/, A/B slot\n"
+		"                               switch, verify, and optional reset/power-off\n"
+		"  keep_charge [0|1]            toggle BSL_CMD_KEEP_CHARGE after FDL1 connect\n"
+		"                               (default 1; takes effect on the next fdl)\n"
+		"  rawdata [0|1|2]              opt-in rawdata write protocol (default 0/off;\n"
+		"                               requires FDL2 Da_Info rawdata support)\n"
+		"  nand_id [ID]                 set 4th NAND ID byte (default 0x15) for ubi<N>m\n"
+		"                               size calculations on NAND devices\n"
 		"  misc-backup FILE             read all of misc to FILE and check it;\n"
 		"                               a later misc write in this session is\n"
 		"                               then read back and verified. Failure\n"
@@ -357,6 +378,45 @@ bad:
 	exit(1);
 }
 
+uint64_t spd_parse_size_ubi(const struct spd *io, const char *str)
+{
+	char *end = NULL;
+	unsigned long long n;
+
+	if (!str || strncmp(str, "ubi", 3) != 0)
+		return spd_parse_size(str);
+	if (str[3] < '0' || str[3] > '9') {
+		fprintf(stderr, "bad size: %s\n", str);
+		exit(1);
+	}
+	errno = 0;
+	n = strtoull(str + 3, &end, 0);
+	if (end == str + 3 || errno) {
+		fprintf(stderr, "bad size: %s\n", str);
+		exit(1);
+	}
+	if (*end == '\0')
+		return (uint64_t)n;
+	if ((end[0] == 'm' || end[0] == 'M') && end[1] == '\0') {
+		int p = io ? io->nand_info[0] : 2;
+		int sp = io ? io->nand_info[1] : 16;
+		int b = io ? io->nand_info[2] : 128;
+		if (b <= 0 || sp <= 0 || b <= 2 * p || b > 1024 || sp > 512) {
+			fprintf(stderr, "bad nand_info for ubi size\n");
+			exit(1);
+		}
+		{
+			uint64_t b_per_mb = 1024u / (uint64_t)b;
+			uint64_t spare_div = 512u / (uint64_t)sp;
+			uint64_t blocks = (uint64_t)n * b_per_mb +
+				(spare_div ? ((uint64_t)n * b_per_mb) / spare_div : 0) + 1;
+			return 1024ull * (uint64_t)(b - 2 * p) * blocks;
+		}
+	}
+	fprintf(stderr, "ubi size: only M suffix is supported; parsing %s as plain size\n", str + 3);
+	return spd_parse_size(str + 3);
+}
+
 
 void spd_need_fdl2(struct spd *io, const char *cmd)
 {
@@ -398,14 +458,37 @@ const char *spd_cmd_alias(const char *s)
 {
 	static const struct { const char *ref, *ours; } tab[] = {
 		{ "read_part", "read-part" },
+		{ "read_parts", "read-parts" },
 		{ "check_part", "check-part" },
+		{ "size_part", "part-size" },
+		{ "part_size", "part-size" },
+		{ "partition_list", "partition-list" },
 		{ "write_part", "write-part" },
+		{ "write_part_plain", "write-part-plain" },
 		{ "write_parts", "write-parts" },
+		{ "write_parts_a", "write-parts-a" },
+		{ "write_parts_b", "write-parts-b" },
+		{ "write_files", "write-files" },
 		{ "erase_part", "erase-part" },
-		/* spd_dump.c:1220 spells the A/B slot switch with an underscore; the
-		 * line above it in its own usage text is `set_active {a,b}`. A command
-		 * line copied out of spd_dump's documentation has to run unchanged. */
+		{ "danger_erase", "danger-erase" },
+		{ "frp_reset", "frp-reset" },
 		{ "set_active", "set-active" },
+		{ "w_force", "w-force" },
+		{ "keep-charge", "keep_charge" },
+		{ "read-flash", "read_flash" },
+		{ "read-mem", "read_mem" },
+		{ "erase-flash", "erase_flash" },
+		{ "chip_uid", "chip-uid" },
+		{ "reboot_recovery", "reboot-recovery" },
+		{ "reboot_fastboot", "reboot-fastboot" },
+		{ "power_off", "power-off" },
+		{ "poweroff", "power-off" },
+		{ "misc_backup", "misc-backup" },
+		{ "misc_backup_expect", "misc-backup-expect" },
+		{ "exec-addr", "exec_addr" },
+		{ "exec-addr2", "exec_addr2" },
+		{ "nand-id", "nand_id" },
+		{ "raw_data", "rawdata" },
 	};
 	size_t k;
 	for (k = 0; k < sizeof(tab) / sizeof(tab[0]); k++)
@@ -424,18 +507,16 @@ int spd_is_command(const char *s)
 		strcmp(s, "exec_addr2") == 0 ||
 		strcmp(s, "loadexec") == 0 || strcmp(s, "loadexec2") == 0 ||
 		strcmp(s, "parts") == 0 || strcmp(s, "read-part") == 0 ||
-		strcmp(s, "read-parts") == 0 || strcmp(s, "read_parts") == 0 ||
+		strcmp(s, "read-parts") == 0 ||
 		strcmp(s, "print") == 0 || strcmp(s, "p") == 0 ||
-		strcmp(s, "partition-list") == 0 || strcmp(s, "partition_list") == 0 ||
-		strcmp(s, "check-part") == 0 ||
-		strcmp(s, "part-size") == 0 || strcmp(s, "size_part") == 0 ||
-		strcmp(s, "part_size") == 0 ||
+		strcmp(s, "partition-list") == 0 ||
+		strcmp(s, "check-part") == 0 || strcmp(s, "part-size") == 0 ||
 		strcmp(s, "write-part") == 0 || strcmp(s, "write-part-plain") == 0 ||
-		strcmp(s, "w-force") == 0 ||
-		strcmp(s, "w_force") == 0 || strcmp(s, "erase-part") == 0 ||
+		strcmp(s, "w-force") == 0 || strcmp(s, "erase-part") == 0 ||
 		strcmp(s, "wof") == 0 || strcmp(s, "wov") == 0 ||
 		strcmp(s, "firstmode") == 0 || strcmp(s, "path") == 0 ||
-		strcmp(s, "keep_charge") == 0 || strcmp(s, "keep-charge") == 0 ||
+		strcmp(s, "keep_charge") == 0 || strcmp(s, "rawdata") == 0 ||
+		strcmp(s, "nand_id") == 0 ||
 		strcmp(s, "read_flash") == 0 || strcmp(s, "read_mem") == 0 ||
 		strcmp(s, "erase_flash") == 0 ||
 		strcmp(s, "verity") == 0 || strcmp(s, "frp-reset") == 0 ||
@@ -449,7 +530,54 @@ int spd_is_command(const char *s)
 		strcmp(s, "reset") == 0 || strcmp(s, "dump") == 0 ||
 		strcmp(s, "ops") == 0 ||
 		strcmp(s, "misc-backup") == 0 || strcmp(s, "misc-backup-expect") == 0 ||
-		strcmp(s, "power-off") == 0 || strcmp(s, "poweroff") == 0;
+		strcmp(s, "power-off") == 0;
+}
+
+/* Number of argv tokens consumed by the command at argv[j] (at least 1). */
+int spd_cmd_arity(int argc, char **argv, int j)
+{
+	const char *c, *al;
+	if (j < 0 || j >= argc)
+		return 1;
+	c = argv[j];
+	al = spd_cmd_alias(c);
+	if (al)
+		c = al;
+	if (!strcmp(c, "ping"))
+		return (j + 1 < argc && !strcmp(argv[j + 1], "--fdl")) ? 2 : 1;
+	if (!strcmp(c, "exec_addr") || !strcmp(c, "exec_addr2"))
+		return (j + 2 < argc && !spd_is_command(argv[j + 2])) ? 3 : 2;
+	if (!strcmp(c, "fdl") || !strcmp(c, "dump") || !strcmp(c, "misc-backup-expect") ||
+		!strcmp(c, "write-part") || !strcmp(c, "write-part-plain") ||
+		!strcmp(c, "w-force") || !strcmp(c, "erase_flash"))
+		return 3;
+	if (!strcmp(c, "loadfdl") || !strcmp(c, "loadexec") || !strcmp(c, "loadexec2") ||
+		!strcmp(c, "check-part") || !strcmp(c, "part-size") ||
+		!strcmp(c, "misc-backup") || !strcmp(c, "firstmode") ||
+		!strcmp(c, "write-parts") || !strcmp(c, "write-parts-a") ||
+		!strcmp(c, "write-parts-b") || !strcmp(c, "write-files") ||
+		!strcmp(c, "repartition") || !strcmp(c, "erase-part") ||
+		!strcmp(c, "frp-reset") || !strcmp(c, "danger-erase"))
+		return 2;
+	if (!strcmp(c, "parts") || !strcmp(c, "partition-list") ||
+		!strcmp(c, "path") || !strcmp(c, "keep_charge") ||
+		!strcmp(c, "rawdata") || !strcmp(c, "nand_id"))
+		return (j + 1 < argc && !spd_is_command(argv[j + 1])) ? 2 : 1;
+	if (!strcmp(c, "read-parts") || !strcmp(c, "verity"))
+		return (j + 2 < argc && !spd_is_command(argv[j + 2])) ? 3 : 2;
+	if (!strcmp(c, "set-active"))
+		return (j + 2 < argc && !strcmp(argv[j + 2], "--bcb")) ? 4 : 2;
+	if (!strcmp(c, "read-part") || !strcmp(c, "read_flash"))
+		return 5;
+	if (!strcmp(c, "wof") || !strcmp(c, "wov") || !strcmp(c, "read_mem"))
+		return 4;
+	if (!strcmp(c, "ops")) {
+		int k = j + 1;
+		while (k < argc && !spd_is_command(argv[k]))
+			k++;
+		return k - j;
+	}
+	return 1;
 }
 
 int spd_need(int argc, int i, int n, const char *what)
@@ -522,7 +650,8 @@ static int print_caps(void)
 	printf("caps_format=%d\n", SPDHOST_CAPS_FORMAT);
 	printf("build_sha=%s\n", spd_build_sha());
 	printf("protocol=%d\n", SPDHOST_PROTOCOL);
-	printf("build_dirty=%s\n", spd_build_dirty()); /* P0-3, additive: after the P0-2 lines */
+	printf("build_dirty=%s\n", spd_build_dirty());
+	printf("version=%s\n", SPDHOST_VERSION);
 	for (k = 0; k < sizeof(spd_caps) / sizeof(spd_caps[0]); k++)
 		printf("cap=%s\n", spd_caps[k]);
 	printf("end\n");
@@ -580,14 +709,76 @@ int main(int argc, char **argv)
 	return rc;
 }
 
+static int parse_usb_id(const char *s, unsigned *out)
+{
+	char *end = NULL;
+	unsigned long v;
+
+	if (!s || !s[0] || s[0] == '-' || s[0] == '+')
+		return -1;
+	errno = 0;
+	v = strtoul(s, &end, 16);
+	if (end == s || *end || errno || v == 0 || v > 0xffffUL)
+		return -1;
+	*out = (unsigned)v;
+	return 0;
+}
+
+static int parse_stage_arg(const char *s, int *out)
+{
+	if (!s || !s[0])
+		return -1;
+	if (!strcmp(s, "0") || !strcmp(s, "brom") || !strcmp(s, "BROM")) {
+		*out = 0;
+		return 0;
+	}
+	if (!strcmp(s, "1") || !strcmp(s, "fdl1") || !strcmp(s, "FDL1")) {
+		*out = 1;
+		return 0;
+	}
+	if (!strcmp(s, "2") || !strcmp(s, "fdl2") || !strcmp(s, "FDL2")) {
+		*out = 2;
+		return 0;
+	}
+	return -1;
+}
+
+static const char *peek_next_fdl_chip(int argc, char **argv, int start)
+{
+	int j;
+	for (j = start; j < argc; ) {
+		const char *a = spd_cmd_alias(argv[j]);
+		const char *c = a ? a : argv[j];
+		if ((strcmp(c, "fdl") == 0 || strcmp(c, "loadfdl") == 0) && j + 1 < argc) {
+			const char *ch = spd_exec_chip_from_path(argv[j + 1]);
+			if (ch)
+				return ch;
+		}
+		j += spd_cmd_arity(argc, argv, j);
+	}
+	return NULL;
+}
+
 static int spdhost_main(int argc, char **argv)
 {
+	enum {
+		OPT_VERSION = 256,
+		OPT_WAIT,
+		OPT_STAGE,
+		OPT_KICK,
+		OPT_KICKTO
+	};
 	static const struct option opts[] = {
 		{"usb-fd", required_argument, NULL, 'f'},
 		{"usb-fd-sock", required_argument, NULL, 'U'},
 		{"vid", required_argument, NULL, 'V'},
 		{"pid", required_argument, NULL, 'P'},
 		{"timeout", required_argument, NULL, 't'},
+		{"wait", required_argument, NULL, OPT_WAIT},
+		{"stage", optional_argument, NULL, OPT_STAGE},
+		{"reconnect", no_argument, NULL, 'r'},
+		{"kick", no_argument, NULL, OPT_KICK},
+		{"kickto", required_argument, NULL, OPT_KICKTO},
 		{"step", required_argument, NULL, 's'},
 		{"keep-going", no_argument, NULL, 'k'},
 		{"verbose", no_argument, NULL, 'v'},
@@ -601,14 +792,19 @@ static int spdhost_main(int argc, char **argv)
 		{"spd-dump-slot", no_argument, NULL, 'S'},
 		{"events", required_argument, NULL, 'E'},
 		{"confirm-plan", required_argument, NULL, 'Q'},
+		{"version", no_argument, NULL, OPT_VERSION},
 		{"help", no_argument, NULL, 'h'},
 		{NULL, 0, NULL, 0}
 	};
 	int fd = -1, verbose = 0, yes = 0, line = 1, selftest = 0, dry = 0, keep_going = 0;
+	int show_version = 0, wait_sec = 0, reconnect = 0, stage_hint = -1;
+	int kick_at = 0, kick_mode = -1;
 	char failed[1024] = "";
 	int step_set = 0;
 	int nfailed = 0;
 	int interrupted_stop = 0;
+	int usb_open = 0;
+	int ret = 0;
 	char self_path[512];
 	int timeout = 1000, step = 4096;
 	unsigned vid = 0x1782, pid = 0x4d00;
@@ -636,7 +832,7 @@ static int spdhost_main(int argc, char **argv)
 
 	install_signal_handlers();
 
-	while ((c = getopt_long(argc, argv, "+h", opts, NULL)) != -1) {
+	while ((c = getopt_long(argc, argv, "+hr", opts, NULL)) != -1) {
 		switch (c) {
 		case 'f': {
 			char *end = NULL;
@@ -651,10 +847,16 @@ static int spdhost_main(int argc, char **argv)
 			break;
 		}
 		case 'V':
-			vid = (unsigned)strtoul(optarg, NULL, 0);
+			if (parse_usb_id(optarg, &vid)) {
+				fprintf(stderr, "bad --vid: %s (need hex 0x0001..0xffff)\n", optarg);
+				return 2;
+			}
 			break;
 		case 'P':
-			pid = (unsigned)strtoul(optarg, NULL, 0);
+			if (parse_usb_id(optarg, &pid)) {
+				fprintf(stderr, "bad --pid: %s (need hex 0x0001..0xffff)\n", optarg);
+				return 2;
+			}
 			break;
 		case 't': {
 			char *end = NULL;
@@ -668,6 +870,56 @@ static int spdhost_main(int argc, char **argv)
 			timeout = (int)v;
 			break;
 		}
+		case OPT_WAIT: {
+			char *end = NULL;
+			long v;
+			errno = 0;
+			v = strtol(optarg, &end, 10);
+			if (end == optarg || *end || errno || v < 0 || v > 86400) {
+				fprintf(stderr, "bad --wait: %s (need 0..86400 seconds)\n", optarg);
+				return 2;
+			}
+			wait_sec = (int)v;
+			break;
+		}
+		case OPT_STAGE:
+			reconnect = 1;
+			if (optarg) {
+				if (parse_stage_arg(optarg, &stage_hint)) {
+					fprintf(stderr, "bad --stage: %s (need 0/1/2 or brom/fdl1/fdl2)\n", optarg);
+					return 2;
+				}
+			} else if (optind < argc && parse_stage_arg(argv[optind], &stage_hint) == 0) {
+				optind++;
+			}
+			break;
+		case 'r':
+			reconnect = 1;
+			break;
+		case OPT_KICK:
+			kick_at = 1;
+			kick_mode = -1;
+			break;
+		case OPT_KICKTO: {
+			char *end = NULL;
+			long v;
+			errno = 0;
+			if (!optarg[0] || optarg[0] == '-' || optarg[0] == '+') {
+				fprintf(stderr, "bad --kickto: %s (need 0..127)\n", optarg);
+				return 2;
+			}
+			v = strtol(optarg, &end, 0);
+			if (end == optarg || *end || errno || v < 0 || v > 127) {
+				fprintf(stderr, "bad --kickto: %s (need 0..127)\n", optarg);
+				return 2;
+			}
+			kick_mode = (int)v;
+			kick_at = 0;
+			break;
+		}
+		case OPT_VERSION:
+			show_version = 1;
+			break;
 		case 's': {
 			char *end = NULL;
 			unsigned long v;
@@ -677,8 +929,7 @@ static int spdhost_main(int argc, char **argv)
 				fprintf(stderr, "bad --step: %s (need a positive size, e.g. 4096 or 0xf800)\n", optarg);
 				return 2;
 			}
-			/* spd_dump blk_size (spd_dump.c:1186-1192): clamp to 0xf800
-			 * and round up to a multiple of 0x800. */
+			/* spd_dump blk_size: clamp to 0xf800 and round up to a multiple of 0x800. */
 			{
 				unsigned long r = v > 0xf800UL ? 0xf800UL : ((v + 0x7ffUL) & ~0x7ffUL);
 				if (r != v)
@@ -702,23 +953,14 @@ static int spdhost_main(int argc, char **argv)
 		case 'G':
 			spd_dangerous_ok = 1;
 			break;
-		case 'C': {
-			size_t k;
-			for (k = 0; optarg[k]; k++)
-				if (!((optarg[k] >= '0' && optarg[k] <= '9') || (optarg[k] >= 'a' && optarg[k] <= 'f')))
-					break;
-			if (k != 64 || optarg[k]) {
+		case 'C':
+			if (!spd_is_hex64(optarg)) {
 				fprintf(stderr, "bad --confirm-token: need 64 lowercase hex (sha256 of the misc bytes)\n");
 				return 2;
 			}
 			spd_confirm_token = optarg;
 			break;
-		}
 		case 'X':
-			/* A folder, not a file: the name carries the timestamp, as
-			 * spd_dump's partition_<unixtime>.xml does. An empty value
-			 * turns the copy off, which is what the env fallback lets a
-			 * caller do. */
 			part_xml_dir = optarg;
 			break;
 		case 'L':
@@ -734,7 +976,7 @@ static int spdhost_main(int argc, char **argv)
 			spd_dump_slot = 1;
 			break;
 		case 'Q':
-			if (strlen(optarg) != 64 || strspn(optarg, "0123456789abcdef") != 64) {
+			if (!spd_is_hex64(optarg)) {
 				fprintf(stderr, "bad --confirm-plan: need the 64 lowercase hex plan-sha256 from `spdhost plan`\n");
 				return 2;
 			}
@@ -759,6 +1001,10 @@ static int spdhost_main(int argc, char **argv)
 			return c == 'h' ? 0 : 2;
 		}
 	}
+	if (show_version) {
+		printf("spdhost %s\n", SPDHOST_VERSION);
+		return 0;
+	}
 	{
 		ssize_t n = readlink("/proc/self/exe", self_path, sizeof(self_path) - 1);
 		if (n < 0)
@@ -768,8 +1014,7 @@ static int spdhost_main(int argc, char **argv)
 	}
 	spd_plan_self_path = self_path;
 	memset(&popts, 0, sizeof(popts));
-	/* P0-5: one descriptor source. --usb-fd-sock is explicit, so it also wins
-	 * over TERMUX_USB_FD/SPD_USB_FD (ignored below); --dry-run opens no USB. */
+	/* One descriptor source: --usb-fd-sock is explicit; --dry-run opens no USB. */
 	if (usb_sock && (fd >= 0 || dry)) {
 		fprintf(stderr, "spdhost: --usb-fd-sock cannot be combined with %s\n",
 			fd >= 0 ? "--usb-fd" : "--dry-run");
@@ -781,7 +1026,7 @@ static int spdhost_main(int argc, char **argv)
 	popts.keep_going = keep_going;
 	popts.part_xml_dir = part_xml_dir;
 	popts.self_path = self_path;
-	/* P0-4: --confirm-plan is the only authorization in its run, and a plan
+	/* --confirm-plan is the only authorization in its run, and a plan
 	 * is never made for, or run with, a blanket one. */
 	if ((confirm_plan || (optind < argc && strcmp(argv[optind], "plan") == 0)) &&
 		(yes || spd_dangerous_ok || spd_confirm_token || (confirm_plan && dry) ||
@@ -800,10 +1045,10 @@ static int spdhost_main(int argc, char **argv)
 		}
 		return print_caps();
 	}
-	/* P0-6: offline like caps -- reads loader files and fdl/index only. */
+	/* Offline like caps -- reads loader files and fdl/index only. */
 	if (optind < argc && strcmp(argv[optind], "loaders") == 0)
 		return spd_loaders_main(argc - optind, argv + optind, self_path);
-	/* P0-7: offline like loaders -- reads one folder, opens no USB. */
+	/* Offline like loaders -- reads one folder, opens no USB. */
 	if (optind < argc && strcmp(argv[optind], "images") == 0)
 		return spd_images_main(argc - optind, argv + optind);
 	if (selftest) {
@@ -835,9 +1080,6 @@ static int spdhost_main(int argc, char **argv)
 				fprintf(stderr, "self-test: set-active slot block differs from spd_dump\n");
 				return 1;
 			}
-			/* M1: switching a valid block keeps the old slot (priority 15 -> 14,
-			 * tries and successful kept); --spd-dump-slot and an invalid block
-			 * give spd_dump's bytes. */
 			{
 				uint8_t bad[32];
 				if (spd_slot_abc_switch(abc, slot_a, 'b', 0) != 1 || abc[1] != 'b' ||
@@ -854,8 +1096,6 @@ static int spdhost_main(int argc, char **argv)
 				}
 			}
 		}
-		/* Pure computation over synthetic buffers: the header math and the
-		 * three patch patterns, and the PAC CRC the extractor reports. */
 		if (spd_dhtb_selftest() || spd_pac_selftest())
 			return 1;
 		return spd_selftest();
@@ -868,10 +1108,7 @@ static int spdhost_main(int argc, char **argv)
 		}
 		return spd_pack_slot_file(argv[optind + 1][0], argv[optind + 2], argv[optind + 3]) ? 1 : 0;
 	}
-	/* Offline image tools. No USB, so they run before a device is required
-	 * (same place as pack-slot above). Each is IN OUT and writes only OUT:
-	 * the release tools remove and rename over their INPUT, so running
-	 * `gen_spl-unlock splloader.bin` destroys the dump it is patching. */
+	/* Offline image tools. No USB, so they run before a device is required. */
 	{
 		static const struct {
 			const char *name;
@@ -905,18 +1142,11 @@ static int spdhost_main(int argc, char **argv)
 		return 2;
 	}
 
-	/* Device sessions and --dry-run only: caps and the offline tools above
-	 * never open the event channel. Events themselves open after the USB fd
-	 * is resolved (see below), so --events can never be the USB fd. */
-
-	/* P0-4: rebuild + match + consume, all before USB is opened. */
+	/* Rebuild + match + consume confirm-plan before USB is opened. */
 	if (confirm_plan && spd_plan_execute_start(confirm_plan, argc, argv, optind, &popts))
 		return 1;
 
 	envfd = getenv("TERMUX_USB_FD");
-	/* SPD_USB_FD aliases TERMUX_USB_FD for non-Termux hosts: it is read only
-	 * when TERMUX_USB_FD is unset or empty. (The old form did the assignment
-	 * inside an if with an empty body, which -Wempty-body flagged.) */
 	if (!envfd || !envfd[0])
 		envfd = getenv("SPD_USB_FD");
 	if (fd < 0 && !usb_sock && envfd && envfd[0]) {
@@ -931,8 +1161,7 @@ static int spdhost_main(int argc, char **argv)
 		fd = (int)v;
 	}
 
-	/* Opened once the USB fd is known, so it can never be the USB fd
-	 * (its flags and its data belong to usbfs). */
+	/* Opened once the USB fd is known, so it can never be the USB fd. */
 	if (events_spec) {
 		if (spd_ev_is_usb_fd(events_spec, fd)) {
 			fprintf(stderr, "bad --events: %s is the USB fd\n", events_spec);
@@ -947,40 +1176,77 @@ static int spdhost_main(int argc, char **argv)
 	}
 
 	io = spd_new(verbose, step);
+	io->step_set = step_set;
 	io->usb.timeout_ms = timeout;
 	io->part_xml_dir = part_xml_dir;
 	spd_plan_io = io;
 	if (dry) {
-		/* No USB at all: spd_send/spd_recv short-circuit on io->dry, and
-		 * line-state / clear_halt (control transfers) are skipped. */
 		io->dry = 1;
 		line = 0;
 		fprintf(stderr, "dry-run: no USB; packet sequence on stdout\n");
+		if (kick_at || kick_mode >= 0) {
+			if (spd_kick_exchange(io, kick_mode, kick_at) < 0) {
+				ret = 1;
+				goto out;
+			}
+		}
 	} else {
 		if (usb_sock) {
 			fd = spd_usb_sock_get_fd(usb_sock, &usb_sock_fd);
-			if (fd < 0)
-				return 1;
+			if (fd < 0) {
+				ret = 1;
+				goto out;
+			}
 		}
-		spd_usb_open(&io->usb, fd, vid, pid, timeout);
+		if ((kick_at || kick_mode >= 0) && fd < 0) {
+			unsigned diag_pid = (pid != 0x4d00) ? pid : 0x4d03;
+			int krc;
+			spd_usb_open_wait(&io->usb, -1, vid, diag_pid, timeout, wait_sec);
+			usb_open = 1;
+			krc = spd_kick_exchange(io, kick_mode, kick_at);
+			if (krc < 0) {
+				ret = 1;
+				goto out;
+			}
+			if (krc == 0) {
+				spd_usb_close(&io->usb);
+				usb_open = 0;
+				spd_usb_open_wait(&io->usb, -1, vid, 0x4d00, timeout,
+					wait_sec > 0 ? wait_sec : 10);
+				usb_open = 1;
+			}
+		} else {
+			spd_usb_open_wait(&io->usb, fd, vid, pid, timeout, wait_sec);
+			usb_open = 1;
+			if (kick_at || kick_mode >= 0) {
+				if (spd_kick_exchange(io, kick_mode, kick_at) < 0) {
+					ret = 1;
+					goto out;
+				}
+			}
+		}
 		spd_usb_enable_reacquire(&io->usb, self_path);
 		if (usb_sock)
 			spd_usb_attach_sock(&io->usb, usb_sock_fd);
 	}
 	SPD_EV("session", "\"usb\":\"%s\"", dry ? "dry" : usb_sock ? "sock" : fd >= 0 ? "fd" : "scan");
+	if (reconnect) {
+		if (spd_probe_stage(io, line, stage_hint)) {
+			ret = 1;
+			goto out;
+		}
+		line = 0;
+		if (io->fdl_stage == 2 && !dry && io->storage != SPD_STORAGE_NAND)
+			(void)spd_parts_ensure(io);
+	}
 
 	for (i = optind; i < argc; ) {
 		const char *cmd = argv[i];
 		{
-			/* spd_dump's underscores, folded to spdhost's hyphens. */
 			const char *a = spd_cmd_alias(cmd);
 			if (a)
 				cmd = a;
 		}
-		/* An interrupt stops the run whether or not --keep-going is set.
-		 * That flag covers a command that failed on its own; an interrupted
-		 * one left the transfer half done, so the next command in the
-		 * sequence would go to a loader still waiting for the rest of it. */
 		if (spd_interrupted) {
 			fprintf(stderr, "interrupted; stopping before '%s'\n", cmd);
 			interrupted_stop = 1;
@@ -1001,9 +1267,6 @@ static int spdhost_main(int argc, char **argv)
 			line = 0;
 			i++;
 		} else if (strcmp(cmd, "exec_addr") == 0 || strcmp(cmd, "exec_addr2") == 0) {
-			/* exec_addr2 (spd_dump.c:819) is exec_addr plus the flag that
-			 * makes the stub ride along in FDL1's own download instead of
-			 * starting a second one. */
 			uint64_t ea;
 			const char *file = NULL;
 			int v2 = cmd[9] == '2';
@@ -1011,7 +1274,8 @@ static int spdhost_main(int argc, char **argv)
 			ea = spd_parse_size(argv[i + 1]);
 			if (ea > 0xffffffffull) {
 				fprintf(stderr, "exec_addr does not fit in 32 bits\n");
-				return 1;
+				ret = 1;
+				goto out;
 			}
 			if (i + 2 < argc && !spd_is_command(argv[i + 2])) {
 				file = argv[i + 2];
@@ -1019,7 +1283,6 @@ static int spdhost_main(int argc, char **argv)
 			}
 			i += 2;
 			if (io->fdl_stage != 0) {
-				/* spd_dump ignores exec_addr once FDL1 is loaded; so do we. */
 				fprintf(stderr, "exec_addr: ignored (only valid before the first fdl)\n");
 				continue;
 			}
@@ -1030,7 +1293,8 @@ static int spdhost_main(int argc, char **argv)
 				continue;
 			}
 			if (!file)
-				file = spd_find_exec_file(self_path, (uint32_t)ea);
+				file = spd_find_exec_file_hint(self_path, (uint32_t)ea,
+					peek_next_fdl_chip(argc, argv, i));
 			if (!file || access(file, R_OK) != 0) {
 				fprintf(stderr,
 					"exec_addr 0x%x: custom_exec_no_verify_%x.bin not found%s%s\n"
@@ -1038,7 +1302,8 @@ static int spdhost_main(int argc, char **argv)
 					"  menu.sh: SPDHOST_EXEC_ADDR=0 disables exec_addr.\n",
 					(unsigned)ea, (unsigned)ea,
 					file ? ": " : "", file ? file : "");
-				return 1;
+				ret = 1;
+				goto out;
 			}
 			io->exec_addr = (uint32_t)ea;
 			io->exec_file = file;
@@ -1051,19 +1316,10 @@ static int spdhost_main(int argc, char **argv)
 				uint64_t addr = spd_parse_size(argv[i + 2]);
 				if (addr > 0xffffffffull) {
 					fprintf(stderr, "fdl address does not fit in 32 bits\n");
-					return 1;
+					ret = 1;
+					goto out;
 				}
 				spd_do_fdl(io, line, argv[i + 1], (uint32_t)addr);
-				/* spd_dump: FDL1 at 0x5500 / 0x65000800 sets highspeed, and
-				 * after FDL2 blk_size = 0xf800 for partition reads/writes.
-				 * Loader sends stay at 528 (spd_send_fdl caps the step).
-				 * G12: sc9863a (FDL1 at 0x5000) deliberately stays at 4096.
-				 * spd_dump never sets highspeed for 0x5000, and on that
-				 * chip's eMMC FDL2 (no raw-data, not UFS) it leaves blk_size
-				 * 0, so its partition reads go at 0x1000 too. Nothing shows
-				 * that FDL2 takes 0xf800 frames, so no default is raised
-				 * here; SPDHOST_STEP=0xf800 in the menu (or --step) is the
-				 * opt-in until it is confirmed on a phone. */
 				if (!step_set && (addr == 0x5500 || addr == 0x65000800) && io->step != 0xf800) {
 					io->step = 0xf800;
 					if (verbose)
@@ -1074,65 +1330,28 @@ static int spdhost_main(int argc, char **argv)
 			line = 0;
 			i += 3;
 		} else if (strcmp(cmd, "loadfdl") == 0) {
-			/* spd_dump loadfdl FILE: `fdl FILE addr` with the address taken
-			 * from the file's own name. It is the LAST "0X" in the name, or
-			 * the last "0x" when there is no upper-case one, and the rest of
-			 * that string is the hex address -- so
-			 * fdl2-dl_0x9efffe00.bin loads at 0x9efffe00. Nothing is
-			 * special-cased: a name with no 0x is refused, as in spd_dump. */
-			const char *p, *last = NULL;
-			uint64_t addr;
+			uint32_t addr = 0;
+			char err[256];
 			spd_need(argc, i, 1, "loadfdl");
-			for (p = argv[i + 1]; (p = strstr(p, "0X")) != NULL; p += 2)
-				last = p;
-			if (!last)
-				for (p = argv[i + 1]; (p = strstr(p, "0x")) != NULL; p += 2)
-					last = p;
-			if (!last) {
-				fprintf(stderr, "loadfdl: \"0x\" not found in name of %s\n", argv[i + 1]);
-				return 1;
+			if (spd_parse_loadfdl_addr(argv[i + 1], &addr, err, sizeof(err))) {
+				fprintf(stderr, "loadfdl: %s\n", err);
+				ret = 1;
+				goto out;
 			}
-			/* spd_dump: `addr = strtoul(last_pos, NULL, 16)`. Base 16
-			 * eats the "0x" itself and stops at the first character
-			 * that is not a hex digit, so fdl2-dl_0x9efffe00.bin and
-			 * fdl2-dl_0x9efffe00 both mean 0x9efffe00 -- a file name
-			 * with an extension is not a special case there, and must
-			 * not be one here. A name whose last 0x has no digits at
-			 * all parses as 0, as it does in the reference. */
-			errno = 0;
-			addr = strtoul(last, NULL, 16);
-			if (errno == ERANGE || addr > 0xffffffffull) {
-				fprintf(stderr, "loadfdl: address in %s does not fit in 32 bits\n", last);
-				return 1;
-			}
-			spd_do_fdl(io, line, argv[i + 1], (uint32_t)addr);
+			spd_do_fdl(io, line, argv[i + 1], addr);
 			if (!step_set && (addr == 0x5500 || addr == 0x65000800) && io->step != 0xf800) {
 				io->step = 0xf800;
 				if (verbose)
-					fprintf(stderr, "step: 0xf800 (FDL1 at 0x%llx, like spd_dump highspeed; --step overrides)\n",
-						(unsigned long long)addr);
+					fprintf(stderr, "step: 0xf800 (FDL1 at 0x%x, like spd_dump highspeed; --step overrides)\n",
+						(unsigned)addr);
 			}
 			line = 0;
 			i += 2;
 		} else if (strcmp(cmd, "loadexec") == 0 || strcmp(cmd, "loadexec2") == 0) {
-			/* spd_dump loadexec FILE: exec_addr with the address read out of
-			 * the file's own name (custom_exec_no_verify_<hex>.bin), and the
-			 * file remembered as the stub. It sends nothing and is BootROM
-			 * stage only, exactly like exec_addr. A name it cannot read an
-			 * address from, or a file that is not there, disables exec_addr
-			 * rather than failing the run -- which is what the reference does
-			 * (it prints "does not exist" and sets exec_addr = 0).
-			 * loadexec2 is the same command plus the same-download flag
-			 * (spd_dump.c:839). */
-			const char *base;
-			char straddr[9] = { 0 };
-			uint32_t ea = 0;
+			uint32_t ea;
 			int v2 = cmd[8] == '2';
 			spd_need(argc, i, 1, "loadexec");
-			base = strrchr(argv[i + 1], '/');
-			base = base ? base + 1 : argv[i + 1];
-			if (sscanf(base, "custom_exec_no_verify_%8[0-9a-fA-F]", straddr) == 1)
-				ea = (uint32_t)strtoul(straddr, NULL, 16);
+			ea = spd_parse_loadexec_addr(argv[i + 1]);
 			i += 2;
 			if (io->fdl_stage != 0) {
 				fprintf(stderr, "loadexec: ignored (only valid before the first fdl); current exec_addr is 0x%x\n",
@@ -1141,6 +1360,8 @@ static int spdhost_main(int argc, char **argv)
 			}
 			io->exec_file = argv[i - 1];
 			if (!ea) {
+				const char *base = strrchr(argv[i - 1], '/');
+				base = base ? base + 1 : argv[i - 1];
 				fprintf(stderr, "loadexec: no custom_exec_no_verify_<hex> address in %s\n", base);
 				ea = 0;
 			} else if (access(argv[i - 1], R_OK) != 0) {
@@ -1157,9 +1378,10 @@ static int spdhost_main(int argc, char **argv)
 				out = argv[i + 1];
 				i++;
 			}
-			if (spd_list_parts(io, out))
-				return 1;
-			/* P0-4: the table a later `plan` binds (state dir table-last). */
+			if (spd_list_parts(io, out)) {
+				ret = 1;
+				goto out;
+			}
 			if (!dry)
 				spd_state_save_table(io);
 			i++;
@@ -1169,29 +1391,14 @@ static int spdhost_main(int argc, char **argv)
 			const char *rname = argv[i + 1];
 			spd_need(argc, i, 4, "read-part");
 			spd_need_fdl2(io, "read-part");
-			/* spd_dump read_part treats size 0xffffffff as "whole partition";
-			 * here `-` and `full` mean the same, plus a numeric 0xffffffff.
-			 * The words are matched first: spd_parse_size() errors on them. */
 			if (!strcmp(argv[i + 3], "-") || !strcmp(argv[i + 3], "full")) {
 				rsize = 0xffffffffu;
 			} else {
-				rsize = spd_parse_size(argv[i + 3]);
+				rsize = spd_parse_size_ubi(io, argv[i + 3]);
 			}
-			/* spd_dump resolves the name through get_partition_info first and
-			 * dumps the result, so `boot` reads `boot_a` on a slot-a phone.
-			 * A name the table does not know still reads with an explicit
-			 * size (spdhost's older behaviour); only a magic size needs it. */
 			if (spd_resolve_part(io, rname, rnamebuf, sizeof(rnamebuf), &rnamesz) == 0) {
 				rname = rnamebuf;
 				if (rsize == 0xffffffffu) {
-					/* spd_dump read_part: `if (0xffffffff == size) size =
-					 * check_partition(io, gPartInfo.name, 1);` -- the
-					 * device sizes it, not the table. splloader is the
-					 * one name where the table has no row to probe with:
-					 * it is a raw offset, so it keeps its fixed 256 KiB
-					 * (documented divergence: the reference refuses the
-					 * name outright). A device that will not answer falls
-					 * back to the row's own size. */
 					uint64_t probed = 0;
 					if (strncmp(rname, "splloader", 9))
 						probed = spd_check_partition(io, rname, 1,
@@ -1199,23 +1406,29 @@ static int spdhost_main(int argc, char **argv)
 					rsize = probed ? probed : rnamesz;
 				}
 			} else if (rsize == 0xffffffffu) {
-				fprintf(stderr, "read-part: no size for '%s' in the live table; "
-					"run parts first or give an explicit size\n", rname);
-				if (!keep_going)
-					return 1;
-				nfailed++;
-				i += 5;
-				continue;
+				uint64_t probed = 0;
+				if (!strncmp(rname, "splloader", 9))
+					probed = 256u * 1024u;
+				else if (io->nparts <= 0)
+					probed = spd_check_partition(io, rname, 1, 0);
+				if (probed) {
+					rsize = probed;
+				} else {
+					fprintf(stderr, "read-part: no size for '%s' in the live table; "
+						"run parts first or give an explicit size\n", rname);
+					if (!keep_going) {
+						ret = 1;
+						goto out;
+					}
+					nfailed++;
+					i += 5;
+					continue;
+				}
 			}
-			/* spd_dump dump_partition's nv rule, which read_part goes
-			 * through too: an `<x>1...` name with "nv1" in it reads its
-			 * `<x>2...` twin starting at 512, size less 512. It overrides
-			 * the offset and size given on the command line, as the
-			 * reference's own dump_partition does -- so the command line's
-			 * offset is kept unless the name was one (spd_nv_read_adjust
-			 * leaves *OFF at 0, and ALT untouched, for every other name). */
+			/* Preserve an explicit non-zero offset on nv1 reads; apply the
+			 * spd_dump nv1 -> nv2+512 adjustment only when offset is 0. */
 			roff = spd_parse_size(argv[i + 2]);
-			{
+			if (roff == 0) {
 				uint64_t nvoff = 0;
 				spd_nv_read_adjust(rname, ralt, sizeof(ralt), &nvoff, &rsize);
 				if (nvoff) {
@@ -1226,19 +1439,17 @@ static int spdhost_main(int argc, char **argv)
 						(unsigned long long)rsize);
 				}
 			}
-			/* spd_dump dump_partition's userdata rule: the read asks first. */
 			if (spd_userdata_declined(rname, yes)) {
 				i += 5;
 				continue;
 			}
-			/* and its super rule: metadata first, sized by the device. */
 			if (!strcmp(rname, "super"))
 				spd_metadata_beside(io, argv[i + 4], spd_active_slot(io));
 			if (spd_read_part(io, rname, roff, rsize, argv[i + 4])) {
-				if (!keep_going)
-					return 1;
-				/* The loop-top check stops the run on the next iteration, so
-				 * promising to continue here would contradict it. */
+				if (!keep_going) {
+					ret = 1;
+					goto out;
+				}
 				if (spd_interrupted)
 					fprintf(stderr, "read-part %s FAILED; interrupted\n", argv[i + 1]);
 				else
@@ -1251,18 +1462,17 @@ static int spdhost_main(int argc, char **argv)
 			}
 			i += 5;
 		} else if (strcmp(cmd, "check-part") == 0) {
-			/* spd_dump check_part prints 0/1 -- "Checks if the specified
-			 * partition exists" (README.md:177, spd_dump.c:925 with
-			 * need_size=0). The byte count is part-size, below. */
 			uint64_t sz;
 			spd_need(argc, i, 1, "check-part");
-			sz = spd_check_part(io, argv[i + 1]);
+			if (io->nparts <= 0)
+				sz = spd_check_partition(io, argv[i + 1], 0, 0);
+			else
+				sz = spd_check_part(io, argv[i + 1]);
 			printf("%d\n", sz ? 1 : 0);
 			if (!sz)
 				fprintf(stderr, "check-part: '%s' is not in the live table\n", argv[i + 1]);
 			i += 2;
-		} else if (strcmp(cmd, "part-size") == 0 || strcmp(cmd, "size_part") == 0 ||
-			strcmp(cmd, "part_size") == 0) {
+		} else if (strcmp(cmd, "part-size") == 0) {
 			uint64_t sz;
 			spd_need(argc, i, 1, cmd);
 			sz = spd_check_part(io, argv[i + 1]);
@@ -1271,9 +1481,6 @@ static int spdhost_main(int argc, char **argv)
 				fprintf(stderr, "%s: '%s' is not in the live table\n", cmd, argv[i + 1]);
 			i += 2;
 		} else if (strcmp(cmd, "print") == 0 || strcmp(cmd, "p") == 0) {
-			/* spd_dump p|print: the table this session already read, in the
-			 * reference's own layout -- splloader first at its fixed
-			 * 256 KiB, then one row per line, MiB to the nearest whole. */
 			int k;
 			if (io->nparts > 0) {
 				printf("  0 %36s     256KB\n", "splloader");
@@ -1282,17 +1489,11 @@ static int spdhost_main(int argc, char **argv)
 						(unsigned long long)(io->ptab[k].size >> 20));
 			}
 			i++;
-		} else if (strcmp(cmd, "read-parts") == 0 || strcmp(cmd, "read_parts") == 0) {
-			/* spd_dump read_parts FILE [DIR]: every partition the XML list
-			 * names, into DIR/NAME.bin. DIR defaults to the `path`
-			 * directory (or the current one). */
+		} else if (strcmp(cmd, "read-parts") == 0) {
 			const char *dir, *xml;
 			int named = 0;
 			spd_need(argc, i, 1, "read-parts");
 			spd_need_fdl2(io, "read-parts");
-			/* The list is argv[i+1] and the optional DIR argv[i+2]; the list
-			 * is taken before I moves, because after it the DIR sits at
-			 * argv[i+1] and would be read as the XML. */
 			xml = argv[i + 1];
 			if (i + 2 < argc && !spd_is_command(argv[i + 2])) {
 				dir = argv[i + 2];
@@ -1300,19 +1501,21 @@ static int spdhost_main(int argc, char **argv)
 				i++;
 			} else {
 				dir = spd_save_dir && spd_save_dir[0] ? spd_save_dir : ".";
-				/* spd_dump's savepath[0] test: `path DIR` counts as named,
-				 * so the dump list is copied into it. */
 				named = spd_save_dir && spd_save_dir[0] ? 1 : 0;
 			}
-			if (spd_read_parts(io, xml, dir, named))
-				return 1;
+			if (spd_read_parts(io, xml, dir, named)) {
+				ret = 1;
+				goto out;
+			}
 			i += 2;
 		} else if (strcmp(cmd, "dump") == 0) {
 			spd_need(argc, i, 2, "dump");
 			spd_need_fdl2(io, "dump");
 			if (spd_dump(io, argv[i + 1], argv[i + 2], yes)) {
-				if (!keep_going)
-					return 1;
+				if (!keep_going) {
+					ret = 1;
+					goto out;
+				}
 				nfailed++;
 				if (strlen(failed) + strlen(argv[i + 1]) + 8 < sizeof(failed)) {
 					strcat(failed, " dump:");
@@ -1323,30 +1526,37 @@ static int spdhost_main(int argc, char **argv)
 		} else if (strcmp(cmd, "ops") == 0 && spd_ops_is_misc(argc, argv, i)) {
 			struct spd_ops_misc_args ma;
 			int nx = spd_ops_misc_args(argc, argv, i, &ma);
-			if (nx < 0)
-				return 2;
+			if (nx < 0) {
+				ret = 2;
+				goto out;
+			}
 			if (yes) {
-				/* P0-8: a misc op is authorized by --confirm-token, a
-				 * --confirm-plan step or the typed confirm; never --yes. */
 				fprintf(stderr, "ops %s: refusing --yes (use --confirm-token, --confirm-plan or the"
 					" typed confirm); nothing sent\n", argv[i + 1]);
-				return 2;
+				ret = 2;
+				goto out;
 			}
 			spd_need_fdl2(io, ma.set_active ? "ops set-active" : "ops misc-reboot");
-			if (spd_run_ops_misc(io, &ma, yes))
-				return 1; /* never --keep-going past a misc op */
+			if (spd_run_ops_misc(io, &ma, yes)) {
+				ret = 1;
+				goto out;
+			}
 			i = nx;
 			if (ma.ending)
-				break; /* it reset / powered off: the session is over */
+				break;
 		} else if (strcmp(cmd, "ops") == 0) {
 			struct spd_ops_dump_args oa;
 			int nx = spd_ops_dump_args(argc, argv, i, &oa);
-			if (nx < 0)
-				return 2;
+			if (nx < 0) {
+				ret = 2;
+				goto out;
+			}
 			spd_need_fdl2(io, "ops dump");
 			if (spd_ops_dump(io, &oa, yes)) {
-				if (!keep_going)
-					return 1;
+				if (!keep_going) {
+					ret = 1;
+					goto out;
+				}
 				nfailed++;
 				if (strlen(failed) + 10 < sizeof(failed))
 					strcat(failed, " ops:dump");
@@ -1355,24 +1565,21 @@ static int spdhost_main(int argc, char **argv)
 		} else if (strcmp(cmd, "misc-backup") == 0) {
 			spd_need(argc, i, 1, "misc-backup");
 			spd_need_fdl2(io, "misc-backup");
-			if (spd_misc_backup(io, argv[i + 1]))
-				return 1; /* never --keep-going past a failed backup */
+			if (spd_misc_backup(io, argv[i + 1])) {
+				ret = 1;
+				goto out;
+			}
 			spd_status_misc_bytes();
 			i += 2;
 		} else if (strcmp(cmd, "misc-backup-expect") == 0) {
-			/* misc-backup, then stop before any write unless misc still
-			 * hashes to SHA256 (misc_backup_expect). */
 			spd_need(argc, i, 2, "misc-backup-expect");
 			spd_need_fdl2(io, "misc-backup-expect");
-			if (spd_misc_backup_expect(io, argv[i + 1], argv[i + 2]))
-				return 1;
+			if (spd_misc_backup_expect(io, argv[i + 1], argv[i + 2])) {
+				ret = 1;
+				goto out;
+			}
 			i += 3;
 		} else if (strcmp(cmd, "write-part") == 0 || strcmp(cmd, "write-part-plain") == 0) {
-			/* G2: write-part-plain is write-part without the NAME_bak twin
-			 * (and its temporary repartition): the same confirm, the same
-			 * size and misc guards. SPDHOST_STATUS_FILE gets one
-			 * write-NAME=ok|failed line per write, so a session that
-			 * writes two images reports them apart. */
 			char key[64];
 			int wrc;
 			spd_need(argc, i, 2, cmd);
@@ -1383,15 +1590,12 @@ static int spdhost_main(int argc, char **argv)
 			wrc = spd_do_write_part(io, yes, argv[i + 1], argv[i + 2]);
 			io->write_no_twin = 0;
 			spd_status_note(key, wrc ? "failed" : "ok");
-			if (wrc)
-				return 1;
+			if (wrc) {
+				ret = 1;
+				goto out;
+			}
 			i += 3;
 		} else if (strcmp(cmd, "wof") == 0 || strcmp(cmd, "wov") == 0) {
-			/* spd_dump wof NAME OFFSET FILE / wov NAME OFFSET VALUE: patch
-			 * a small region of a partition by writing the whole image (the
-			 * phone has no partial write), through the same write confirm as
-			 * write-part. The reference blacklists fixnv/runtimenv/userdata
-			 * inside w_mem_to_part_offset(), which is where we do it too. */
 			char img[1200];
 			uint8_t val[4];
 			const uint8_t *mem;
@@ -1410,11 +1614,9 @@ static int spdhost_main(int argc, char **argv)
 					? strtoull(argv[i + 3], &end, 0) : 0;
 				if (!end || end == argv[i + 3] || *end || errno || v > 0xffffffffull) {
 					fprintf(stderr, "wov: value %s is not a 32-bit number\n", argv[i + 3]);
-					return 1;
+					ret = 1;
+					goto out;
 				}
-				/* spd_dump memcpy()s the host uint32_t, so the file gets
-				 * the value little-endian; spelled out here rather than
-				 * copied so it does not depend on the host. */
 				val[0] = (uint8_t)v;
 				val[1] = (uint8_t)(v >> 8);
 				val[2] = (uint8_t)(v >> 16);
@@ -1423,20 +1625,23 @@ static int spdhost_main(int argc, char **argv)
 				len = 4;
 			} else {
 				FILE *f;
-				if (spd_file_size(argv[i + 3], &flen)) {
+				if (spd_file_len(argv[i + 3], &flen)) {
 					fprintf(stderr, "%s: cannot read %s\n", cmd, argv[i + 3]);
-					return 1;
+					ret = 1;
+					goto out;
 				}
 				if (flen > 256ull * 1024 * 1024) {
 					fprintf(stderr, "%s: %s is %llu bytes; over the 256 MB"
 						" in-memory patch limit\n", cmd, argv[i + 3],
 						(unsigned long long)flen);
-					return 1;
+					ret = 1;
+					goto out;
 				}
 				mem = malloc(flen ? (size_t)flen : 1);
 				if (!mem) {
 					fprintf(stderr, "%s: out of memory for %s\n", cmd, argv[i + 3]);
-					return 1;
+					ret = 1;
+					goto out;
 				}
 				f = fopen(argv[i + 3], "rb");
 				if (!f || (flen && fread((void *)mem, 1, (size_t)flen, f) != flen)) {
@@ -1444,12 +1649,14 @@ static int spdhost_main(int argc, char **argv)
 					if (f)
 						fclose(f);
 					free((void *)mem);
-					return 1;
+					ret = 1;
+					goto out;
 				}
 				fclose(f);
 				if (SPD_SRC_CHECK(argv[i + 3], mem, (size_t)flen, cmd)) {
 					free((void *)mem);
-					return 1;
+					ret = 1;
+					goto out;
 				}
 				len = (size_t)flen;
 			}
@@ -1458,21 +1665,21 @@ static int spdhost_main(int argc, char **argv)
 				    img, sizeof(img))) {
 				if (!wov)
 					free((void *)mem);
-				return 1;
+				ret = 1;
+				goto out;
 			}
 			if (!wov)
 				free((void *)mem);
-			/* P0-4: the image this run built itself is what it may write. */
-			if (spd_plan_mode && spd_plan_register_file(img))
-				return 1;
-			if (spd_do_write_part(io, yes, argv[i + 1], img))
-				return 1;
+			if (spd_plan_mode && spd_plan_register_file(img)) {
+				ret = 1;
+				goto out;
+			}
+			if (spd_do_write_part(io, yes, argv[i + 1], img)) {
+				ret = 1;
+				goto out;
+			}
 			i += 4;
 		} else if (strcmp(cmd, "firstmode") == 0) {
-			/* spd_dump firstmode mode_id: 4 bytes at miscdata+0x2420,
-			 * the mode the device boots into (mode_id + 0x53464D00).
-			 * The reference drives the whole thing at its 0x1000 step,
-			 * whatever blk_size says. */
 			char img[1200];
 			uint8_t modebuf[4];
 			uint64_t mode;
@@ -1484,7 +1691,8 @@ static int spdhost_main(int argc, char **argv)
 				uint64_t raw = spd_parse_size(argv[i + 1]);
 				if (raw > 0xffffffffull - 0x53464D00ull) {
 					fprintf(stderr, "firstmode: mode_id + 0x53464D00 does not fit in 32 bits\n");
-					return 1;
+					ret = 1;
+					goto out;
 				}
 				mode = raw + 0x53464D00ull;
 			}
@@ -1501,45 +1709,86 @@ static int spdhost_main(int argc, char **argv)
 			if (!rc)
 				rc = spd_do_write_part(io, yes, "miscdata", img);
 			io->step = saved;
-			if (rc)
-				return 1;
+			if (rc) {
+				ret = 1;
+				goto out;
+			}
 			i += 2;
 		} else if (strcmp(cmd, "path") == 0) {
-			/* spd_dump path [save_location]: where a command that names
-			 * its own output file puts it. Ours is the image wof / wov /
-			 * firstmode build; an explicit output path (read-part, dump,
-			 * read_flash, read_mem) is used exactly as given, because
-			 * the menu passes absolute paths and the reference's my_fopen
-			 * would silently replace the directory with savepath. */
 			if (i + 1 < argc && !spd_is_command(argv[i + 1])) {
 				spd_save_dir = argv[i + 1];
 				i++;
 			}
 			fprintf(stderr, "save dir is %s\n", spd_save_dir ? spd_save_dir : ".");
 			i++;
-		} else if (strcmp(cmd, "keep_charge") == 0 || strcmp(cmd, "keep-charge") == 0) {
-			/* spd_dump keep_charge {0,1} (spd_dump.c:1285). Takes effect
-			 * on the next fdl, which is where the reference sends it. */
+		} else if (strcmp(cmd, "keep_charge") == 0) {
 			if (i + 1 >= argc || spd_is_command(argv[i + 1])) {
 				fprintf(stderr, "keep_charge is %d\n", spd_keep_charge_on());
+			} else if (strcmp(argv[i + 1], "0") == 0 || strcmp(argv[i + 1], "1") == 0) {
+				spd_keep_charge_opt = argv[i + 1][0] - '0';
+				i++;
 			} else {
-				spd_keep_charge_opt = atoi(argv[i + 1]) ? 1 : 0;
+				fprintf(stderr, "keep_charge: want 0 or 1 (got '%s')\n", argv[i + 1]);
+				ret = 2;
+				goto out;
+			}
+			i++;
+		} else if (strcmp(cmd, "rawdata") == 0) {
+			if (i + 1 >= argc || spd_is_command(argv[i + 1])) {
+				fprintf(stderr, "rawdata is %d (loader supports %d, flush %u KiB)\n",
+					io->rawdata_mode, io->da_rawdata, io->da_flush_size);
+			} else if (strcmp(argv[i + 1], "0") == 0 || strcmp(argv[i + 1], "1") == 0 ||
+				strcmp(argv[i + 1], "2") == 0) {
+				int rmode = argv[i + 1][0] - '0';
+				if (rmode > 0)
+					spd_need_fdl2(io, "rawdata");
+				if (spd_enable_rawdata(io, rmode)) {
+					ret = 1;
+					goto out;
+				}
+				i++;
+			} else {
+				fprintf(stderr, "rawdata: want 0, 1, or 2 (got '%s')\n", argv[i + 1]);
+				ret = 2;
+				goto out;
+			}
+			i++;
+		} else if (strcmp(cmd, "nand_id") == 0) {
+			if (i + 1 >= argc || spd_is_command(argv[i + 1])) {
+				fprintf(stderr, "nand_id is 0x%x (info %u/%u/%u)\n",
+					io->nand_id, io->nand_info[0], io->nand_info[1], io->nand_info[2]);
+			} else {
+				char *end = NULL;
+				long v;
+				errno = 0;
+				if (!argv[i + 1][0] || argv[i + 1][0] == '-' || argv[i + 1][0] == '+') {
+					fprintf(stderr, "nand_id: bad id '%s' (need 0..0xff)\n", argv[i + 1]);
+					ret = 2;
+					goto out;
+				}
+				v = strtol(argv[i + 1], &end, 0);
+				if (end == argv[i + 1] || *end || errno || v < 0 || v > 0xff) {
+					fprintf(stderr, "nand_id: bad id '%s' (need 0..0xff)\n", argv[i + 1]);
+					ret = 2;
+					goto out;
+				}
+				spd_set_nand_id(io, (int)v);
+				fprintf(stderr, "nand_id set to 0x%x (info %u/%u/%u)\n",
+					io->nand_id, io->nand_info[0], io->nand_info[1], io->nand_info[2]);
 				i++;
 			}
 			i++;
-		} else if (strcmp(cmd, "w-force") == 0 || strcmp(cmd, "w_force") == 0) {
+		} else if (strcmp(cmd, "w-force") == 0) {
 			int part_slot;
 			spd_need(argc, i, 2, "w-force");
 			spd_need_fdl2(io, "w-force");
-			/* Same write confirm as write-part: this is still a write. It
-			 * is not in the menu (the reference menu has no w_force option
-			 * either); it is the CLI escape hatch for a write the loader
-			 * refuses by name. */
 			spd_authorize_write(yes, "w-force", argv[i + 1], NULL, 0);
 			part_slot = io->nparts > 0 ? spd_active_slot(io) : 0;
 			if (spd_write_force(io, argv[i + 1], argv[i + 2], part_slot) ||
-				spd_plan_readback(io, argv[i + 1], part_slot, argv[i + 2]))
-				return 1;
+				spd_plan_readback(io, argv[i + 1], part_slot, argv[i + 2])) {
+				ret = 1;
+				goto out;
+			}
 			i += 3;
 		} else if (strcmp(cmd, "write-parts") == 0 || strcmp(cmd, "write-parts-a") == 0 ||
 			strcmp(cmd, "write-parts-b") == 0 || strcmp(cmd, "write-files") == 0) {
@@ -1552,26 +1801,25 @@ static int spdhost_main(int argc, char **argv)
 				force = 1;
 			else if (!strcmp(cmd, "write-parts-b"))
 				force = 2;
-			if (spd_run_write_plan(io, yes, argv[i + 1], force, flash))
-				return 1;
+			if (spd_run_write_plan(io, yes, argv[i + 1], force, flash)) {
+				ret = 1;
+				goto out;
+			}
 			i += 2;
 		} else if (strcmp(cmd, "repartition") == 0) {
 			spd_need(argc, i, 1, "repartition");
 			spd_need_fdl2(io, "repartition");
 			if (access(argv[i + 1], R_OK) != 0) {
 				fprintf(stderr, "repartition: file does not exist: %s\n", argv[i + 1]);
-				return 1;
+				ret = 1;
+				goto out;
 			}
-			/* R2: the diff and every refusal come before the question, so
-			 * the answer is given to what will actually be sent. */
 			{
 				int moved = 0;
-				if (spd_repartition_preview(io, argv[i + 1], &moved))
-					return 1;
-				/* A row that moves takes its data with it (prodnv, persist, l_fixnv*:
-				 * IMEI and calibration), the same loss danger-erase asks the typed word
-				 * for, so --yes does not cover it. A plan cannot know that before the
-				 * live table is read, so a planned repartition is a dangerous step. */
+				if (spd_repartition_preview(io, argv[i + 1], &moved)) {
+					ret = 1;
+					goto out;
+				}
 				if (moved || spd_plan_mode) {
 					char what[96], rkey[48];
 					if (moved)
@@ -1583,42 +1831,52 @@ static int spdhost_main(int argc, char **argv)
 				} else
 					spd_confirm(yes, "repartition from", argv[i + 1]);
 			}
-			if (spd_repartition_xml(io, argv[i + 1]))
-				return 1;
+			if (spd_repartition_xml(io, argv[i + 1])) {
+				ret = 1;
+				goto out;
+			}
 			i += 2;
-		} else if (strcmp(cmd, "partition-list") == 0 || strcmp(cmd, "partition_list") == 0) {
+		} else if (strcmp(cmd, "partition-list") == 0) {
 			const char *out = NULL;
 			spd_need_fdl2(io, "partition-list");
 			if (i + 1 < argc && !spd_is_command(argv[i + 1])) {
 				out = argv[i + 1];
 				i++;
 			}
-			if (spd_part_xml(io, out))
-				return 1;
+			if (spd_part_xml(io, out)) {
+				ret = 1;
+				goto out;
+			}
+			if (!dry)
+				spd_state_save_table(io);
 			i++;
 		} else if (strcmp(cmd, "set-active") == 0) {
 			spd_need(argc, i, 1, "set-active");
 			spd_need_fdl2(io, "set-active");
 			if ((argv[i + 1][0] != 'a' && argv[i + 1][0] != 'b') || argv[i + 1][1]) {
 				fprintf(stderr, "set-active: want a or b\n");
-				return 1;
+				ret = 1;
+				goto out;
 			}
 			{
 				int bcb_kind = -1;
 				if (i + 2 < argc && !strcmp(argv[i + 2], "--bcb")) {
 					if (i + 3 >= argc || (strcmp(argv[i + 3], "recovery") && strcmp(argv[i + 3], "fastboot"))) {
 						fprintf(stderr, "set-active: --bcb wants recovery or fastboot\n");
-						return 1;
+						ret = 1;
+						goto out;
 					}
 					bcb_kind = !strcmp(argv[i + 3], "fastboot");
 				}
-				if (spd_set_active_slot(io, yes, argv[i + 1][0], 1, bcb_kind))
-					return 1;
+				if (spd_set_active_slot(io, yes, argv[i + 1][0], 1, bcb_kind)) {
+					ret = 1;
+					goto out;
+				}
 				if (bcb_kind >= 0) {
-					/* The BCB is on misc and verified; the reset is its own
-					 * result (H1), so the menu can report both. */
-					if (spd_end_session(io, 0x05))
-						return 1;
+					if (spd_end_session(io, 0x05)) {
+						ret = 1;
+						goto out;
+					}
 					i += 4;
 					break;
 				}
@@ -1630,67 +1888,60 @@ static int spdhost_main(int argc, char **argv)
 			int lk;
 			spd_need(argc, i, 1, "erase-part");
 			spd_need_fdl2(io, "erase-part");
-			if (spd_erase_refused(argv[i + 1]))
-				return 1;
-			/* spd_dump erase_partition resolves the name through
-			 * get_partition_info (common.c:1592) before it sends
-			 * anything, so `e boot` erases boot_a on a slot-a phone
-			 * and `e 0` is splloader. Do the same, run the refusal
-			 * list on the RESOLVED name (boot -> boot_a, 0 ->
-			 * splloader), and send that name. A name the live table
-			 * does not know is refused rather than sent literally. */
+			if (spd_erase_refused(argv[i + 1])) {
+				ret = 1;
+				goto out;
+			}
 			lk = spd_resolve_part(io, argv[i + 1], ename, sizeof(ename), &esz);
 			if (lk == -2) {
 				fprintf(stderr, "erase-part: no partition table in this session; run parts"
 					" first. Nothing erased.\n");
-				return 1;
+				ret = 1;
+				goto out;
 			}
 			if (lk != 0) {
 				fprintf(stderr, "erase-part: '%s' is not in the live partition table"
 					" (also tried the active slot's _a/_b row). Nothing erased.\n",
 					argv[i + 1]);
-				return 1;
+				ret = 1;
+				goto out;
 			}
 			if (strcmp(ename, argv[i + 1]))
 				fprintf(stderr, "erase-part: %s -> %s\n", argv[i + 1], ename);
-			if (spd_erase_refused(ename))
-				return 1;
+			if (spd_erase_refused(ename)) {
+				ret = 1;
+				goto out;
+			}
 			if (!strcmp(ename, "userdata") || !strcmp(ename, "userdata_a") || !strcmp(ename, "userdata_b")) {
 				fprintf(stderr,
 					"erase-part: refusing '%s'. Erasing userdata directly leaves recovery nothing to format\n"
 					"  (spd_dump's `e userdata` writes the wipe BCB to misc and erases persist instead).\n"
 					"  For a factory reset use menu [10] -> [1], or: write-part misc misc/misc-wipe.bin reset\n"
 					"  Nothing erased.\n", ename);
-				return 1;
+				ret = 1;
+				goto out;
 			}
 			spd_confirm(yes, "erase", ename);
-			if (spd_erase_part(io, ename))
-				return 1;
+			if (spd_erase_part(io, ename)) {
+				ret = 1;
+				goto out;
+			}
 			i += 2;
 		} else if (strcmp(cmd, "read_flash") == 0) {
-			/* spd_dump read_flash addr offset size FILE: a raw read by
-			 * address, for areas the partition table does not name.
-			 * 32-bit fields, hence the limit message from proto.c. */
 			int saved = io->step, rc;
 			spd_need(argc, i, 4, "read_flash");
 			spd_need_fdl2(io, "read_flash");
-			/* spd_dump calls dump_flash with `blk_size ? blk_size : 1024`
-			 * -- a different default from dump_partition's 0x1000, so
-			 * an unset --step must put the same 1024-byte requests on
-			 * the wire (the same temporary override exec_addr makes for
-			 * its 0x1000 stub chunks). */
 			if (!step_set)
 				io->step = 1024;
 			rc = spd_dump_flash(io, spd_parse_size(argv[i + 1]), spd_parse_size(argv[i + 2]),
 				spd_parse_size(argv[i + 3]), argv[i + 4]);
 			io->step = saved;
-			if (rc)
-				return 1;
+			if (rc) {
+				ret = 1;
+				goto out;
+			}
 			i += 5;
 		} else if (strcmp(cmd, "read_mem") == 0) {
-			/* The same opcode with the address put in the offset field
-			 * and a zero address (spd_dump dump_mem), and the same 1024
-			 * default step. */
 			int saved = io->step, rc;
 			spd_need(argc, i, 3, "read_mem");
 			spd_need_fdl2(io, "read_mem");
@@ -1698,20 +1949,19 @@ static int spdhost_main(int argc, char **argv)
 				io->step = 1024;
 			rc = spd_dump_mem(io, spd_parse_size(argv[i + 1]), spd_parse_size(argv[i + 2]), argv[i + 3]);
 			io->step = saved;
-			if (rc)
-				return 1;
+			if (rc) {
+				ret = 1;
+				goto out;
+			}
 			i += 4;
 		} else if (strcmp(cmd, "erase_flash") == 0) {
-			/* Raw erase by address. The reference asks check_confirm
-			 * ("erase flash") unless skip_confirm is on; --yes is our
-			 * equivalent of that flag and nothing more. It cannot name
-			 * persist or splloader -- it does not know about partitions
-			 * at all -- so the erase-part blacklist does not apply. */
 			spd_need(argc, i, 2, "erase_flash");
 			spd_need_fdl2(io, "erase_flash");
 			spd_confirm(yes, "erase flash at", argv[i + 1]);
-			if (spd_erase_flash(io, spd_parse_size(argv[i + 1]), spd_parse_size(argv[i + 2])))
-				return 1;
+			if (spd_erase_flash(io, spd_parse_size(argv[i + 1]), spd_parse_size(argv[i + 2]))) {
+				ret = 1;
+				goto out;
+			}
 			i += 3;
 		} else if (strcmp(cmd, "verity") == 0) {
 			char what[64], vkey[16];
@@ -1719,13 +1969,12 @@ static int spdhost_main(int argc, char **argv)
 			spd_need_fdl2(io, "verity");
 			if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) {
 				fprintf(stderr, "verity: want 0 (disable) or 1 (enable)\n");
-				return 1;
+				ret = 1;
+				goto out;
 			}
 			snprintf(what, sizeof(what), "%s verity (vbmeta byte 0x7b)",
 				argv[i + 1][0] == '0' ? "disable" : "enable");
 			{
-				/* Optional DIR for the original vbmeta; else the
-				 * --part-xml folder (the menu's dump folder), else ".". */
 				const char *bdir = io->part_xml_dir;
 				int extra = 0;
 				if (i + 2 < argc && !spd_is_command(argv[i + 2])) {
@@ -1738,8 +1987,10 @@ static int spdhost_main(int argc, char **argv)
 						" refuses it. `verity 1` (or the saved original) is the undo.\n");
 				snprintf(vkey, sizeof(vkey), "verity %s", argv[i + 1]);
 				spd_confirm_dangerous(what, vkey);
-				if (spd_verity(io, argv[i + 1][0] == '1', bdir))
-					return 1;
+				if (spd_verity(io, argv[i + 1][0] == '1', bdir)) {
+					ret = 1;
+					goto out;
+				}
 				i += 2 + extra;
 			}
 		} else if (strcmp(cmd, "frp-reset") == 0) {
@@ -1749,57 +2000,73 @@ static int spdhost_main(int argc, char **argv)
 			spd_need_fdl2(io, "frp-reset");
 			fb = spd_frp_base(io);
 			if (!fb) {
-				/* C7: refuse before the confirm; nothing is read or erased. */
 				spd_frp_base_refused();
-				return 1;
+				ret = 1;
+				goto out;
 			}
 			snprintf(frpwhat, sizeof(frpwhat), "reset FRP (backup %s, then erase it)", fb);
 			spd_confirm_dangerous(frpwhat, "frp-reset");
-			if (spd_frp_reset(io, argv[i + 1]))
-				return 1;
+			if (spd_frp_reset(io, argv[i + 1])) {
+				ret = 1;
+				goto out;
+			}
 			i += 2;
 		} else if (strcmp(cmd, "danger-erase") == 0) {
 			char what[80];
+			char dkey[96];
 			spd_need(argc, i, 1, "danger-erase");
 			spd_need_fdl2(io, "danger-erase");
-			char dkey[96];
 			snprintf(what, sizeof(what), "erase %s", argv[i + 1]);
 			snprintf(dkey, sizeof(dkey), "danger-erase %s", argv[i + 1]);
 			spd_confirm_dangerous(what, dkey);
-			if (spd_danger_erase(io, argv[i + 1]))
-				return 1;
+			if (spd_danger_erase(io, argv[i + 1])) {
+				ret = 1;
+				goto out;
+			}
 			i += 2;
 		} else if (strcmp(cmd, "chip-uid") == 0) {
-			if (spd_chip_uid(io))
-				return 1;
+			spd_need_fdl1(io, "chip-uid");
+			if (spd_chip_uid(io)) {
+				ret = 1;
+				goto out;
+			}
 			i++;
 		} else if (strcmp(cmd, "reboot-recovery") == 0) {
 			spd_need_fdl2(io, "reboot-recovery");
-			if (spd_do_reboot_bcb(io, yes, 0))
-				return 1;
+			if (spd_do_reboot_bcb(io, yes, 0)) {
+				ret = 1;
+				goto out;
+			}
 			i++;
 			break;
 		} else if (strcmp(cmd, "reboot-fastboot") == 0) {
 			spd_need_fdl2(io, "reboot-fastboot");
-			if (spd_do_reboot_bcb(io, yes, 1))
-				return 1;
+			if (spd_do_reboot_bcb(io, yes, 1)) {
+				ret = 1;
+				goto out;
+			}
 			i++;
 			break;
 		} else if (strcmp(cmd, "reset") == 0) {
 			spd_need_fdl1(io, "reset");
-			if (spd_end_session(io, 0x05))
-				return 1;
+			if (spd_end_session(io, 0x05)) {
+				ret = 1;
+				goto out;
+			}
 			i++;
-			break; /* spd_dump: `if (!send_and_check(io)) break;` */
+			break;
 		} else if (strcmp(cmd, "power-off") == 0 || strcmp(cmd, "poweroff") == 0) {
 			spd_need_fdl1(io, "power-off");
-			if (spd_end_session(io, 0x17))
-				return 1;
+			if (spd_end_session(io, 0x17)) {
+				ret = 1;
+				goto out;
+			}
 			i++;
 			break;
 		} else {
 			fprintf(stderr, "unknown command: %s\n", cmd);
-			return 2;
+			ret = 2;
+			goto out;
 		}
 	}
 	if (i < argc && !interrupted_stop)
@@ -1808,15 +2075,16 @@ static int spdhost_main(int argc, char **argv)
 		spd_ev_stage(io);
 		ev_cmd_close(!interrupted_stop && nfailed == ev_cmd_nfailed);
 	}
+	if (interrupted_stop)
+		ret = 1;
+	else if (nfailed) {
+		fprintf(stderr, "commands failed (%d):%s\n", nfailed, failed);
+		ret = 1;
+	}
 
-	if (!dry)
+out:
+	if (usb_open)
 		spd_usb_close(&io->usb);
 	spd_free(io);
-	if (interrupted_stop)
-		return 1;
-	if (nfailed) {
-		fprintf(stderr, "read-part failed (%d):%s\n", nfailed, failed);
-		return 1;
-	}
-	return 0;
+	return ret;
 }

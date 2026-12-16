@@ -11,6 +11,7 @@
 #define _FILE_OFFSET_BITS 64
 #include "proto.h"
 #include "dumpcmd.h"
+#include "util.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,7 +27,7 @@
 #define SLOT_ABC_LEN 32u
 
 /* spd_slot_from_bytes() (the bootloader_control parse) and spd_slot_from_table()
- * (the "_a row means slot A" walk) live in proto.c: select_ab() needs both of
+ * (the "_a row means slot A" walk) live in proto_ptab.c: select_ab() needs both of
  * them at the FDL2 stage, before any table is loaded here. */
 
 static uint32_t crc32_le(const uint8_t *p, int n)
@@ -193,15 +194,6 @@ void spd_nv_read_adjust(const char *name, char *alt, size_t cap,
 		name, alt, (unsigned long long)*n);
 }
 
-static int find_part(struct spd *io, const char *name)
-{
-	int i;
-	for (i = 0; i < io->nparts; i++)
-		if (strcmp(io->ptab[i].name, name) == 0)
-			return i;
-	return -1;
-}
-
 int spd_lookup_part(struct spd *io, const char *name, int slot,
 	char *out, size_t cap, uint64_t *size)
 {
@@ -252,10 +244,10 @@ int spd_lookup_part(struct spd *io, const char *name, int slot,
 		*size = 0;
 		return -2;
 	}
-	i = find_part(io, name);
+	i = spd_find_part(io, name);
 	if (i < 0 && slot > 0) {
 		snprintf(alt, sizeof(alt), "%s_%c", name, slot == 1 ? 'a' : 'b');
-		i = find_part(io, alt);
+		i = spd_find_part(io, alt);
 	}
 	if (i < 0)
 		return -1;
@@ -305,7 +297,7 @@ int spd_active_slot(struct spd *io)
 		spd_slot_set(io, slot);
 		return slot;
 	}
-	if (find_part(io, "misc") < 0) {
+	if (spd_find_part(io, "misc") < 0) {
 		spd_slot_set(io, spd_slot_from_table(io));
 		return io->slot;
 	}
@@ -316,7 +308,7 @@ int spd_active_slot(struct spd *io)
 	}
 	if (slot_copy_path && write_file(slot_copy_path, abc, SLOT_ABC_LEN))
 		fprintf(stderr, "slot: could not save %s\n", slot_copy_path);
-	have_a = find_part(io, "uboot_a") >= 0;
+	have_a = spd_find_part(io, "uboot_a") >= 0;
 	slot = spd_slot_from_bytes(abc, have_a);
 	if (slot == 0)
 		slot = spd_slot_from_table(io);
@@ -531,33 +523,26 @@ static const char *const preset_resign[] = {
  * NAME_b for the live slot (so `boot` finds `boot_a` on a slot-a phone). OUT
  * (>= 40 bytes) gets the canonical table name, *SIZE the byte size.
  * 0 = found, -1 = not in the table, -2 = no table yet.
- * The slot is read from misc on every call, as the reference does. Caching it
- * per connection was wrong as soon as anything in the same process rewrote
- * misc -- `parts set-active b check-part boot` answered with the old slot's
- * row -- and there is nothing to save: read-part and check-part each resolve
- * once, so no caller resolves in a loop. */
+ * Uses io->slot (cached per session; invalidated by spd_slot_forget() on any
+ * misc write/erase or table reload). */
 int spd_resolve_part(struct spd *io, const char *name, char *out, size_t cap, uint64_t *size)
 {
 	return spd_lookup_part(io, name, spd_active_slot(io), out, cap, size);
 }
 
 /* NAME's byte size in the live table, resolved through the active slot; 0 when
- * the name is not in the table (a size-0 row reads as absent). One lookup feeds
- * both commands: check-part prints 0/1 like spd_dump check_part, part-size
- * prints the byte count like spd_dump size_part / part_size.
- *
- * spd_dump's check_part does not read the table at all -- it probes the device
- * with a 0x8 READ_START and reports whether the loader answered (common.c:1505,
- * used with need_size=0 at spd_dump.c:925) -- so it also works before a
- * partition_list. Ours is a table read and therefore needs `parts` first, which
- * is also why it can report a byte count the probe path cannot. */
+ * absent. When no partition table is loaded (e.g. NAND/no-table FDL2), falls
+ * back to probing the device via spd_check_partition(). */
 uint64_t spd_check_part(struct spd *io, const char *name)
 {
 	char out[40];
 	uint64_t size = 0;
-	if (spd_resolve_part(io, name, out, sizeof(out), &size) != 0)
-		return 0;
-	return size;
+	int lk = spd_resolve_part(io, name, out, sizeof(out), &size);
+	if (lk == 0)
+		return size;
+	if (lk == -2 && io && io->nparts <= 0)
+		return spd_check_partition(io, name, 1, 0);
+	return 0;
 }
 
 /* spd_dump read_parts FILE (common.c dump_partitions, spd_dump.c:1021): read
@@ -623,8 +608,16 @@ int spd_read_parts(struct spd *io, const char *xml_path, const char *dir, int co
 		/* spd_dump dump_partition: `super` also reads `metadata`, before it. */
 		if (!strcmp(resolved, "super"))
 			spd_metadata_beside(io, out, slot);
-		if (spd_read_part(io, resolved, 0, size, out))
-			nfail++;
+		{
+			char alt[40];
+			uint64_t nv_off = 0, nv_sz = size;
+			const char *src = resolved;
+			spd_nv_read_adjust(resolved, alt, sizeof(alt), &nv_off, &nv_sz);
+			if (nv_off)
+				src = alt;
+			if (spd_read_part(io, src, nv_off, nv_sz, out))
+				nfail++;
+		}
 	}
 	/* spd_dump: `if (selected_ab > 0) { "saving slot info"; dump misc 1 MiB }`.
 	 * G8: the live misc row's size instead (spd_misc_size; 1 MiB only when the
@@ -729,18 +722,18 @@ static uint64_t plan_row_bytes(const char *name, uint64_t size)
  * sizes the real read). 0 = planned, -1 = a single name not in the table. */
 int spd_dump_plan(struct spd *io, const char *target, int slot, uint64_t *bytes, int *files)
 {
-	int i, mode, meta = find_part(io, "metadata");
+	int i, mode, meta = spd_find_part(io, "metadata");
 	uint64_t meta_bytes = meta >= 0 ? io->ptab[meta].size : 0;
 	*bytes = 0;
 	*files = 0;
 #define PLAN_ROW(idx) do { \
 		plan_add(bytes, files, plan_row_bytes(io->ptab[idx].name, io->ptab[idx].size)); \
 		if (!strcmp(io->ptab[idx].name, "super") && meta_bytes) \
-			*bytes += meta_bytes; \
+			plan_add(bytes, files, meta_bytes); \
 	} while (0)
 	if (!strcmp(target, "all") || !strcmp(target, "all_lite")) {
 		mode = strcmp(target, "all_lite") ? DUMP_ALL : DUMP_ALL_LITE;
-		if (find_part(io, "splloader") < 0)
+		if (spd_find_part(io, "splloader") < 0)
 			plan_add(bytes, files, SPLLOADER_BYTES);
 		for (i = 0; i < io->nparts; i++) {
 			if (io->ptab[i].size == 0 || skip_bulk(io->ptab[i].name, mode, slot))
@@ -758,24 +751,24 @@ int spd_dump_plan(struct spd *io, const char *target, int slot, uint64_t *bytes,
 			const char *n = preset_resign[i];
 			int idx;
 			if (!strcmp(n, "splloader")) {
-				idx = find_part(io, n);
+				idx = spd_find_part(io, n);
 				if (idx >= 0)
 					PLAN_ROW(idx);
 				else
 					plan_add(bytes, files, SPLLOADER_BYTES);
 				continue;
 			}
-			idx = find_part(io, n);
+			idx = spd_find_part(io, n);
 			if (idx < 0 && slot > 0) {
 				char nm[40];
 				snprintf(nm, sizeof(nm), "%s_%c", n, slot == 1 ? 'a' : 'b');
-				idx = find_part(io, nm);
+				idx = spd_find_part(io, nm);
 			}
 			if (idx >= 0)
 				PLAN_ROW(idx);
 		}
 	} else {
-		int idx = find_part(io, target);
+		int idx = spd_find_part(io, target);
 		if (idx < 0 && !strcmp(target, "splloader")) {
 			plan_add(bytes, files, SPLLOADER_BYTES);
 			return 0;
@@ -783,7 +776,7 @@ int spd_dump_plan(struct spd *io, const char *target, int slot, uint64_t *bytes,
 		if (idx < 0 && slot > 0) {
 			char nm[40];
 			snprintf(nm, sizeof(nm), "%s_%c", target, slot == 1 ? 'a' : 'b');
-			idx = find_part(io, nm);
+			idx = spd_find_part(io, nm);
 		}
 		if (idx < 0)
 			return -1;
@@ -806,9 +799,42 @@ int spd_dump(struct spd *io, const char *target, const char *outdir, int yes)
 	/* One spdhost process can dump several names (the imei set). The first
 	 * dump creates the manifest; a later dump in that process appends. */
 	static int manifest_started;
-	if (io->nparts <= 0) {
+	int bulk = !strcmp(target, "all") || !strcmp(target, "all_lite") ||
+		!strcmp(target, "preset_modem") || !strcmp(target, "preset_resign");
+	if (io->nparts <= 0 && bulk) {
 		fprintf(stderr, "dump: no partition table (run `parts` first)\n");
 		return -1;
+	}
+	if (io->nparts <= 0) {
+		uint64_t probed = !strcmp(target, "splloader")
+			? SPLLOADER_BYTES : spd_check_partition(io, target, 1, 0);
+		if (!probed) {
+			fprintf(stderr, "dump: no partition table and device did not size '%s'\n", target);
+			return -1;
+		}
+		{
+			char meta[1050], mp[1100];
+			int n = snprintf(meta, sizeof(meta), "%s/meta", outdir);
+			if (n <= 0 || (size_t)n >= sizeof(meta)) {
+				fprintf(stderr, "dump: outdir/meta path is too long\n");
+				return -1;
+			}
+			if (mkdir(meta, 0755) != 0 && errno != EEXIST) {
+				fprintf(stderr, "dump: mkdir %s: %s\n", meta, strerror(errno));
+				return -1;
+			}
+			snprintf(mp, sizeof(mp), "%s/dump-manifest.txt", meta);
+			manifest = fopen(mp, manifest_started ? "a" : "w");
+			if (!manifest) {
+				fprintf(stderr, "dump: cannot write %s: %s\n", mp, strerror(errno));
+				return -1;
+			}
+			manifest_started = 1;
+			fprintf(manifest, "slot none\n");
+			fflush(manifest);
+		}
+		dump_one(io, target, probed, outdir, failed, sizeof(failed), &nfail, 0, yes);
+		goto done;
 	}
 	{
 		char meta[1050], mp[1100], sp[1100];
@@ -847,7 +873,7 @@ int spd_dump(struct spd *io, const char *target, const char *outdir, int yes)
 
 	if (!strcmp(target, "all") || !strcmp(target, "all_lite")) {
 		mode = strcmp(target, "all_lite") ? DUMP_ALL : DUMP_ALL_LITE;
-		if (find_part(io, "splloader") < 0)
+		if (spd_find_part(io, "splloader") < 0)
 			dump_one(io, "splloader", SPLLOADER_BYTES, outdir, failed, sizeof(failed), &nfail, slot, yes);
 		for (i = 0; i < io->nparts; i++) {
 			if (io->ptab[i].size == 0)
@@ -859,11 +885,6 @@ int spd_dump(struct spd *io, const char *target, const char *outdir, int yes)
 			dump_one(io, io->ptab[i].name, io->ptab[i].size, outdir, failed, sizeof(failed), &nfail, slot, yes);
 		}
 	} else if (!strcmp(target, "preset_modem")) {
-		/* spd_dump r preset_modem: l_* and nr_* rows, then misc when A/B.
-		 * spd_dump reads misc at a fixed 0..1048576 here; L4: this reads
-		 * the live row's size (spd_misc_size, 1 MiB only without a table),
-		 * so the saved misc.img is a whole-partition image that write-parts
-		 * can restore on a phone whose misc is not 1 MiB. */
 		if (slot > 0)
 			dump_one(io, "misc", spd_misc_size(io), outdir, failed, sizeof(failed), &nfail, slot, yes);
 		for (i = 0; i < io->nparts; i++) {
@@ -876,17 +897,17 @@ int spd_dump(struct spd *io, const char *target, const char *outdir, int yes)
 		for (i = PRESET_RESIGN_N - 1; i >= 0; i--) {
 			const char *n = preset_resign[i];
 			if (!strcmp(n, "splloader")) {
-				int idx = find_part(io, n);
+				int idx = spd_find_part(io, n);
 				uint64_t sz = (idx >= 0 && io->ptab[idx].size) ? io->ptab[idx].size : SPLLOADER_BYTES;
 				dump_one(io, n, sz, outdir, failed, sizeof(failed), &nfail, slot, yes);
 				continue;
 			}
 			{
-				int idx = find_part(io, n);
+				int idx = spd_find_part(io, n);
 				if (idx < 0 && slot > 0) {
 					char nm[40];
 					snprintf(nm, sizeof(nm), "%s_%c", n, slot == 1 ? 'a' : 'b');
-					idx = find_part(io, nm);
+					idx = spd_find_part(io, nm);
 				}
 				if (idx < 0)
 					continue; /* spd_dump falls through to the next name */
@@ -895,7 +916,7 @@ int spd_dump(struct spd *io, const char *target, const char *outdir, int yes)
 		}
 	} else {
 		/* single name: exact, else slot-suffixed, like spd_dump get_partition_info */
-		int idx = find_part(io, target);
+		int idx = spd_find_part(io, target);
 		if (idx < 0 && !strcmp(target, "splloader")) {
 			dump_one(io, "splloader", SPLLOADER_BYTES, outdir, failed, sizeof(failed), &nfail, slot, yes);
 			goto done;
@@ -903,7 +924,7 @@ int spd_dump(struct spd *io, const char *target, const char *outdir, int yes)
 		if (idx < 0 && slot > 0) {
 			char nm[40];
 			snprintf(nm, sizeof(nm), "%s_%c", target, slot == 1 ? 'a' : 'b');
-			idx = find_part(io, nm);
+			idx = spd_find_part(io, nm);
 		}
 		if (idx < 0) {
 			fprintf(stderr, "dump: no partition '%s' in the live table\n", target);
@@ -934,13 +955,16 @@ uint64_t spd_misc_size(struct spd *io)
 	uint64_t table;
 	if (!io)
 		return MISC_SLOT_BYTES;
-	i = find_part(io, "misc");
+	i = spd_find_part(io, "misc");
 	table = i >= 0 && io->ptab[i].size ? io->ptab[i].size : MISC_SLOT_BYTES;
-	/* N5: on an unverified table the row alone may be a 2 MiB guess that fails
-	 * the read. Probe (answers under 2 MiB are "not sized" per N2); fall back
-	 * to the safe 1 MiB slot size when the probe does not answer. */
+	/* On an unverified table the row alone may be a 2 MiB guess that fails
+	 * the read. Probe (binary-search answers under 2 MiB are "not sized");
+	 * fall back to the safe 1 MiB slot size when the probe does not answer. */
 	if (!spd_ptab_sizes_verified(io) && i >= 0) {
-		uint64_t probed = spd_check_partition(io, "misc", 1, 0);
+		int exact = 0;
+		uint64_t probed = spd_check_partition_ex(io, "misc", 1, 0, &exact);
+		if (probed && !exact && probed < (2ull << 20))
+			probed = 0;
 		if (probed)
 			return probed;
 		fprintf(stderr, "misc: table unit unverified and the device did not size"

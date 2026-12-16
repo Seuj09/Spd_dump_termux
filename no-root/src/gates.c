@@ -173,8 +173,11 @@ static void danger_remember(const char *key)
 static int danger_step_at(int j, char *key, size_t ksz, char *label, size_t lsz)
 {
 	const char *c = spd_g_argv[j];
+	const char *al = spd_cmd_alias(c);
 	const char *a = j + 1 < spd_g_argc ? spd_g_argv[j + 1] : NULL;
 
+	if (al)
+		c = al;
 	if (!a)
 		return 0;
 	if (!strcmp(c, "danger-erase")) {
@@ -219,20 +222,27 @@ void spd_confirm_dangerous(const char *what, const char *key)
 		return;
 	}
 	fprintf(stderr, "spdhost: DANGEROUS: %s. --yes does not authorize this.\n", what);
-	/* Every other dangerous step still ahead in argv goes on the same prompt. */
-	for (j = spd_cur_argi + 1; spd_cur_argi >= 0 && j < spd_g_argc && npend < DANGER_MAX; j++) {
-		char sk[96], sl[96];
-		int dup = 0;
-		if (!danger_step_at(j, sk, sizeof(sk), sl, sizeof(sl)) || !strcmp(sk, key))
-			continue;
-		for (k = 0; k < npend; k++)
-			if (!strcmp(pkey[k], sk))
-				dup = 1;
-		if (dup)
-			continue;
-		memcpy(pkey[npend], sk, sizeof(sk));
-		memcpy(plabel[npend], sl, sizeof(sl));
-		npend++;
+	/* Every other dangerous step still ahead in argv goes on the same prompt.
+	 * Step command-by-command via spd_cmd_arity() so argument tokens are never
+	 * mistaken for dangerous verbs. */
+	if (spd_cur_argi >= 0 && spd_cur_argi < spd_g_argc) {
+		j = spd_cur_argi + spd_cmd_arity(spd_g_argc, spd_g_argv, spd_cur_argi);
+		while (j < spd_g_argc && npend < DANGER_MAX) {
+			char sk[96], sl[96];
+			int dup = 0;
+			int step = spd_cmd_arity(spd_g_argc, spd_g_argv, j);
+			if (danger_step_at(j, sk, sizeof(sk), sl, sizeof(sl)) && strcmp(sk, key) != 0) {
+				for (k = 0; k < npend; k++)
+					if (!strcmp(pkey[k], sk))
+						dup = 1;
+				if (!dup) {
+					memcpy(pkey[npend], sk, sizeof(sk));
+					memcpy(plabel[npend], sl, sizeof(sl));
+					npend++;
+				}
+			}
+			j += step > 0 ? step : 1;
+		}
 	}
 	tty = open("/dev/tty", O_RDWR | O_NOCTTY | O_CLOEXEC);
 	if (isatty(STDIN_FILENO))

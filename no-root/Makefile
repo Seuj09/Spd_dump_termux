@@ -10,6 +10,7 @@ include src/sources.mk
 SRCS = $(SPDHOST_SRCS)
 HDRS = $(SPDHOST_HDRS)
 BIN = spdhost
+SPDHOST_VERSION ?= 2.0.0
 ARCH := $(shell uname -m)
 # P0-2: `spdhost caps` reports the commit it was built from. The stamp file
 # is rewritten only when HEAD (or build_dirty) changes, so a new commit relinks the binary and
@@ -28,7 +29,8 @@ $(SHA_STAMP): FORCE
 
 $(BIN): $(SRCS) $(HDRS) $(SHA_STAMP)
 	@echo "spdhost: compiling for $(ARCH)"
-	$(CC) $(CFLAGS) $(CPPFLAGS) -DSPDHOST_BUILD_SHA='"$(BUILD_SHA)"' \
+	$(CC) $(CFLAGS) $(CPPFLAGS) -DSPDHOST_VERSION='"$(SPDHOST_VERSION)"' \
+		-DSPDHOST_BUILD_SHA='"$(BUILD_SHA)"' \
 		-DSPDHOST_BUILD_DIRTY='"$(BUILD_DIRTY)"' -o $@ $(SRCS) $(LDLIBS)
 
 clean:

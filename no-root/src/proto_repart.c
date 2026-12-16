@@ -154,13 +154,14 @@ int spd_write_nv(struct spd *io, const char *name, const char *path)
 		free(mem);
 		return -1;
 	}
+	int nv_ms = io->usb.timeout_ms > 15000 ? io->usb.timeout_ms : 15000;
 	for (off = 0; off < len; ) {
 		size_t n = len - off;
 		if (spd_interrupted) {
 			fprintf(stderr, "interrupted; stopped NV write at %zu of %zu bytes\n", off, len);
 			free(mem);
 			spd_encode(io, BSL_CMD_END_DATA, NULL, 0);
-			(void)spd_wait_ack(io, 1);
+			(void)spd_wait_ack_timeout(io, nv_ms, 1);
 			return -1;
 		}
 		if (n > (size_t)step)
@@ -169,27 +170,24 @@ int spd_write_nv(struct spd *io, const char *name, const char *path)
 		if (spd_send(io) < 0)
 			spd_die("send failed during write");
 		{
-			int got = spd_recv(io, io->usb.timeout_ms > 15000 ? io->usb.timeout_ms : 15000);
+			int got = spd_recv(io, nv_ms);
 			if (got == 0)
 				spd_die("timeout during write");
 			if (got < 0)
 				spd_die("device reset during write; this write was not resumed");
 		}
 		if (spd_type(io) != BSL_REP_ACK) {
-			/* spd_dump's load_nv_partition breaks and still sends
-			 * END_DATA after a non-ACK; returning here without it
-			 * left the loader mid-transfer for the next command. */
 			fprintf(stderr, "write nv response 0x%04x at offset %zu\n", spd_type(io), off);
 			free(mem);
 			spd_encode(io, BSL_CMD_END_DATA, NULL, 0);
-			(void)spd_check_ok(io);
+			(void)spd_wait_ack_timeout(io, nv_ms, 1);
 			return -1;
 		}
 		off += n;
 	}
 	free(mem);
 	spd_encode(io, BSL_CMD_END_DATA, NULL, 0);
-	if (spd_check_ok(io))
+	if (spd_wait_ack_timeout(io, nv_ms, 0))
 		return -1;
 	return 0;
 }

@@ -39,6 +39,9 @@ struct spd_usb {
 /* fd >= 0 adopts a termux-usb descriptor.
  * fd < 0 enumerates vid:pid (desktop; the node must be readable). */
 int spd_usb_open(struct spd_usb *u, int fd, unsigned vid, unsigned pid, int timeout_ms);
+/* Same as spd_usb_open, polling up to wait_sec seconds for desktop vid:pid arrival. */
+int spd_usb_open_wait(struct spd_usb *u, int fd, unsigned vid, unsigned pid,
+	int timeout_ms, int wait_sec);
 void spd_usb_close(struct spd_usb *u);
 void spd_usb_enable_reacquire(struct spd_usb *u, const char *self_path);
 

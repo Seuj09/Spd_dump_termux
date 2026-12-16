@@ -5,6 +5,7 @@
  * under --confirm-plan. See plan.h for the layout. */
 #include "plan.h"
 #include "sha256.h"
+#include "util.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -209,36 +210,7 @@ void spd_state_save_table(const struct spd *io)
 
 int spd_file_sha(const char *path, char out[65], uint64_t *size)
 {
-	struct sha256_ctx c;
-	static uint8_t buf[1 << 16];
-	uint64_t n = 0;
-	int fd = open(path, O_RDONLY | O_CLOEXEC);
-	struct stat st;
-	if (fd < 0)
-		return -1;
-	if (fstat(fd, &st) || !S_ISREG(st.st_mode)) {
-		close(fd);
-		return -1;
-	}
-	sha256_init(&c);
-	for (;;) {
-		ssize_t r = read(fd, buf, sizeof(buf));
-		if (r < 0 && errno == EINTR)
-			continue;
-		if (r < 0) {
-			close(fd);
-			return -1;
-		}
-		if (r == 0)
-			break;
-		sha256_update(&c, buf, (size_t)r);
-		n += (uint64_t)r;
-	}
-	close(fd);
-	sha256_final_hex(&c, out);
-	if (size)
-		*size = n;
-	return 0;
+	return spd_hash_file(path, out, size);
 }
 
 static char *slurp(const char *path, size_t cap);
@@ -264,14 +236,14 @@ int spd_state_table_sha(char out[65])
 	return spd_file_sha(path, out, NULL);
 }
 
-/* The value of "KEY=" on its own line in TEXT, as a long; -1 when absent. */
-static long text_long(const char *text, const char *key)
+/* The value of "KEY=" on its own line in TEXT, as int64_t; -1 when absent. */
+static int64_t text_i64(const char *text, const char *key)
 {
 	size_t kl = strlen(key);
 	const char *p = text;
 	while (p && *p) {
 		if (!strncmp(p, key, kl) && p[kl] == '=')
-			return strtol(p + kl + 1, NULL, 10);
+			return (int64_t)strtoll(p + kl + 1, NULL, 10);
 		p = strchr(p, '\n');
 		if (p)
 			p++;
@@ -356,17 +328,17 @@ void spd_plan_prune(time_t now)
 			continue;
 		while ((de = readdir(dp)) != NULL) {
 			char f[1500], *t;
-			long exp;
+			int64_t exp;
 			if (de->d_name[0] == '.')
 				continue;
 			snprintf(f, sizeof(f), "%s/%s", p, de->d_name);
 			t = slurp(f, 1 << 20);
 			if (!t)
 				continue; /* transient open/read/OOM error: never drop a live marker */
-			exp = text_long(t, "expires-at");
+			exp = text_i64(t, "expires-at");
 			free(t);
 			/* A readable record with no expiry or an elapsed expiry is done. */
-			if (exp < 0 || exp < (long)now)
+			if (exp < 0 || exp < (int64_t)now)
 				unlink(f);
 		}
 		closedir(dp);
@@ -401,16 +373,11 @@ void spd_plan_prune(time_t now)
 	closedir(dp);
 }
 
-static int sha_ok(const char *s)
-{
-	return s && strlen(s) == 64 && strspn(s, "0123456789abcdef") == 64;
-}
-
 int spd_plan_store(const char *sha, const char *text)
 {
 	char dir[1100], path[1200];
 	const char *d = spd_state_dir();
-	if (!d || !sha_ok(sha))
+	if (!d || !spd_is_hex64(sha))
 		return -1;
 	snprintf(dir, sizeof(dir), "%s/pending", d);
 	snprintf(path, sizeof(path), "%s/%s.plan", dir, sha);
@@ -421,22 +388,22 @@ char *spd_plan_load(const char *sha)
 {
 	char path[1200];
 	const char *d = spd_state_dir();
-	if (!d || !sha_ok(sha))
+	if (!d || !spd_is_hex64(sha))
 		return NULL;
 	snprintf(path, sizeof(path), "%s/pending/%s.plan", d, sha);
 	return slurp(path, 4 << 20);
 }
 
-int spd_plan_consume(const char *nonce, const char *sha, long expires)
+int spd_plan_consume(const char *nonce, const char *sha, int64_t expires)
 {
 	char dir[1100], path[1200], text[160];
 	const char *d = spd_state_dir();
 	int rc;
-	if (!d || !sha_ok(sha) || strlen(nonce) != 32 || strspn(nonce, "0123456789abcdef") != 32)
+	if (!d || !spd_is_hex64(sha) || strlen(nonce) != 32 || strspn(nonce, "0123456789abcdef") != 32)
 		return -1;
 	snprintf(dir, sizeof(dir), "%s/used", d);
 	snprintf(path, sizeof(path), "%s/%s", dir, nonce);
-	snprintf(text, sizeof(text), "plan-sha256=%s\nexpires-at=%ld\n", sha, expires);
+	snprintf(text, sizeof(text), "plan-sha256=%s\nexpires-at=%lld\n", sha, (long long)expires);
 	rc = create_excl(dir, path, text);
 	if (rc)
 		return rc;

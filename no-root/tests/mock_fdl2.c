@@ -72,6 +72,10 @@ static int midst_count;
 static uint8_t *miscmem; static uint64_t misclen;
 static int bus_gone;
 static int bus_pipe;
+static int hdlc_off;
+static int raw_mode;
+static uint64_t raw_expect;
+static int drop_once_done;
 static char wr_part[40]; static uint64_t wr_off, wr_size; static int wr_on; static int wmid_count;
 static void misc_init(void);
 static void misc_save(void)
@@ -216,12 +220,40 @@ static void make_reply(unsigned type, const uint8_t *data, int n, int crc)
 	if (n) memcpy(raw + 4, data, n);
 	c = crc ? crc16(raw, 4 + n) : sum16_orig(raw, 4 + n);
 	raw[4 + n] = c >> 8; raw[5 + n] = c;
+	if (hdlc_off && getenv("MOCK_DOUBLE_7E"))
+		reply[o++] = 0x7e;
 	reply[o++] = 0x7e;
 	for (i = 0; i < 6 + n; i++) {
-		if (raw[i] == 0x7e || raw[i] == 0x7d) { reply[o++] = 0x7d; reply[o++] = raw[i] ^ 0x20; }
+		if (!hdlc_off && (raw[i] == 0x7e || raw[i] == 0x7d)) { reply[o++] = 0x7d; reply[o++] = raw[i] ^ 0x20; }
 		else reply[o++] = raw[i];
 	}
 	reply[o++] = 0x7e; reply_len = o; reply_pos = 0;
+}
+
+static void make_da_info_reply(int rawdata_cap, int ufs, int crc)
+{
+	/* newt TLV payload: "newt" + (u16 tag, u16 len, u32 val) * 5.
+	 * Keys match proto.c da_info_parse(): 0=bDisableHDLC, 1=bIsOldMemory,
+	 * 2=bSupportRawData, 3=dwFlushSize, 6=dwStorageType. */
+	static const uint16_t tags[5] = { 0, 1, 2, 3, 6 };
+	uint8_t d[4 + 5 * 8];
+	uint32_t vals[5];
+	int k;
+
+	vals[0] = 1; /* tag 0: bDisableHDLC */
+	vals[1] = 0; /* tag 1: bIsOldMemory */
+	vals[2] = (uint32_t)rawdata_cap; /* tag 2: bSupportRawData */
+	vals[3] = 64; /* tag 3: dwFlushSize (64 KiB) */
+	vals[4] = ufs ? 0x103u : 0x102u; /* tag 6: dwStorageType (UFS/eMMC) */
+	memcpy(d, "newt", 4);
+	for (k = 0; k < 5; k++) {
+		uint8_t *p = d + 4 + k * 8;
+		p[0] = (uint8_t)tags[k]; p[1] = (uint8_t)(tags[k] >> 8);
+		p[2] = 4; p[3] = 0;
+		p[4] = (uint8_t)vals[k]; p[5] = (uint8_t)(vals[k] >> 8);
+		p[6] = (uint8_t)(vals[k] >> 16); p[7] = (uint8_t)(vals[k] >> 24);
+	}
+	make_reply(0x96, d, (int)sizeof(d), crc);
 }
 
 static void log_out(const uint8_t *buf, int len)
@@ -230,6 +262,24 @@ static void log_out(const uint8_t *buf, int len)
 	int i, n = 0, allmark = 1, crc, plen;
 	uint32_t h = fnv1a(buf, len); unsigned type;
 	if (!logf) { const char *p = getenv("MOCK_LOG"); logf = fopen(p ? p : "mock.seq", "w"); }
+	/* MOCK_KICK=1: intercept diag kick (10B 0x7e..0xfe..0x7e) and AUTODLOADER frames. */
+	if (getenv("MOCK_KICK") && len >= 10 && buf[0] == 0x7e && buf[len - 1] == 0x7e &&
+		((len == 10 && buf[7] == 0xfe) || (len == 34 && buf[7] == 0x68))) {
+		fprintf(logf, "KICK len=%d cmd=%02x mode=%02x fnv=%08x\n",
+			len, buf[7], buf[8], h);
+		fflush(logf);
+		if (len == 10 && buf[7] == 0xfe && buf[8] != 0x81) {
+			/* Direct custom diag mode (e.g. --kickto 2): device reboots without AUTODLOADER. */
+			reply[0] = 0x7e; reply[1] = 0; reply[2] = 0x7e; reply[3] = 0x7e;
+			reply_len = 4;
+			reply_pos = 0;
+			return;
+		}
+		memcpy(reply, buf, (size_t)len);
+		reply_len = len;
+		reply_pos = 0;
+		return;
+	}
 	for (i = 0; i < len; i++) if (buf[i] != 0x7e) allmark = 0;
 	if (allmark) {
 		fprintf(logf, "SEQ CHECK_BAUD n=%d\n", len); fflush(logf);
@@ -237,18 +287,70 @@ static void log_out(const uint8_t *buf, int len)
 		 * N hellos, so those tries time out. */
 		{ static int miss = -1; if (miss < 0) miss = getenv("MOCK_HELLO_MISS") ? atoi(getenv("MOCK_HELLO_MISS")) : 0;
 		  if (connects == 0 && miss > 0) { miss--; reply_len = reply_pos = 0; return; } }
+		if (getenv("MOCK_SPRD4")) {
+			connects = 2;
+			make_reply(0x81, (const uint8_t *)"SPRD4", 5, 0);
+			return;
+		}
 		make_reply(0x81, (const uint8_t *)"SPRD3", 5, connects == 0); /* BootROM: CRC16; FDL1/2: additive */
 		return;
 	}
-	for (i = 1; i < len - 1; i++) { if (buf[i] == 0x7d) raw[n++] = buf[++i] ^ 0x20; else raw[n++] = buf[i]; }
+	{
+		int start = 0;
+		while (start < len && buf[start] == 0x7e) start++;
+		for (i = start; i < len - 1; i++) {
+			if (!hdlc_off && buf[i] == 0x7d) raw[n++] = buf[++i] ^ 0x20;
+			else raw[n++] = buf[i];
+		}
+	}
 	type = be16(raw); plen = be16(raw + 2);
 	/* additive wins when both match (1/65536 per frame on long reads) */
 	crc = crc16(raw, n - 2) == be16(raw + n - 2) && sum16_orig(raw, n - 2) != be16(raw + n - 2);
 	fprintf(logf, "SEQ %02x len=%d ", type, plen);
 	if (type != 0x02) for (i = 0; i < plen && i < 96; i++) fprintf(logf, "%02x", raw[4 + i]);
 	fprintf(logf, " %s fnv=%08x\n", crc ? "crc" : "sum", h); fflush(logf);
-	if (type == 0x00) connects++;
+	if (type == 0x00) {
+		if (getenv("MOCK_STAGE_FDL2") && connects == 0) {
+			connects = 2;
+			make_reply(0xfe, NULL, 0, 0); /* BSL_REP_UNSUPPORTED_COMMAND */
+			return;
+		}
+		if (getenv("MOCK_SPRD4") && connects == 0) {
+			/* Wait for CHECK_BAUD so the client sees the SPRD4 version banner. */
+			reply_len = reply_pos = 0;
+			return;
+		}
+		connects++;
+	}
 	switch (type) {
+	case 0x04: /* EXEC_DATA */
+		if (connects >= 2 && (getenv("MOCK_DA_RAWDATA") || getenv("MOCK_STORAGE_UFS"))) {
+			int rcap = getenv("MOCK_DA_RAWDATA") ? atoi(getenv("MOCK_DA_RAWDATA")) : 0;
+			int ufs = getenv("MOCK_STORAGE_UFS") ? atoi(getenv("MOCK_STORAGE_UFS")) : 0;
+			make_da_info_reply(rcap, ufs, crc);
+			return;
+		}
+		make_reply(0x80, NULL, 0, crc);
+		return;
+	case 0x21: /* DISABLE_TRANSCODE */
+		hdlc_off = 1;
+		make_reply(0x80, NULL, 0, crc);
+		return;
+	case 0x28: /* ENABLE_RAW_DATA */
+		make_reply(0x80, NULL, 0, crc);
+		return;
+	case 0x31: /* MIDST_RAW_START */
+		if (plen >= 12) {
+			raw_mode = 1;
+			raw_expect = le32(raw + 4 + 8);
+		}
+		make_reply(0x80, NULL, 0, crc);
+		return;
+	case 0x33: /* MIDST_RAW_START2 */
+		raw_mode = 2;
+		raw_expect = wr_size;
+		make_reply(0x80, NULL, 0, crc);
+		return;
 	case 0x10: { /* READ_START name[36]wchar + size lo (+hi) */
 		char nm[40]; uint64_t sz; for (i = 0; i < 36; i++) { nm[i] = raw[4 + 2 * i]; if (!nm[i]) break; } nm[36] = 0;
 		sz = le32(raw + 4 + 72); if (plen >= 80) sz |= (uint64_t)le32(raw + 4 + 76) << 32;
@@ -271,6 +373,9 @@ static void log_out(const uint8_t *buf, int len)
 		return; }
 	case 0x11: { uint32_t want = le32(raw + 4); uint64_t off = le32(raw + 8); uint32_t k; FILE *sf = NULL;
 		if (plen >= 12) off |= (uint64_t)le32(raw + 12) << 32;
+		if (getenv("MOCK_FDL2_DROP_ONCE") && !drop_once_done) {
+			drop_once_done = 1; reply_len = reply_pos = 0; return;
+		}
 		if (sizeq) { int tl = snprintf((char *)data, 128, "size:%s: 0x%llx", cur_part,
 				(unsigned long long)sizeq);
 			make_reply(0x93, data, tl, crc); return; }
@@ -311,7 +416,8 @@ static void log_out(const uint8_t *buf, int len)
 			want = (uint32_t)atoi(getenv("MOCK_READ_FLASH_MAX"));
 		for (k = 0; k < want; k++) data[k] = part_byte("flash", (uint64_t)base + off + k);
 		make_reply(0x93, data, (int)want, crc); return; }
-	case 0x2d: load_tab(); if (ntab > 0) {
+	case 0x2d: if (getenv("MOCK_NO_PTABLE")) { make_reply(0x82, NULL, 0, crc); return; }
+		load_tab(); if (ntab > 0) {
 		int k, j; memset(data, 0, ntab * 0x4c);
 		for (k = 0; k < ntab; k++) { uint8_t *r = data + k * 0x4c; uint32_t kb = (uint32_t)(getenv("MOCK_PTABLE_MIB") && tab[k].kb != ~0ull ? tab[k].kb >> 10 : tab[k].kb);
 			for (j = 0; tab[k].n[j]; j++) r[2 * j] = tab[k].n[j];
@@ -462,6 +568,29 @@ int libusb_bulk_transfer(libusb_device_handle *h, unsigned char ep, unsigned cha
 			if (!logf) { const char *p = getenv("MOCK_LOG"); logf = fopen(p ? p : "mock.seq", "w"); }
 			fprintf(logf, "ZLP\n"); fflush(logf);
 			*got = 0; return 0;
+		}
+		if (raw_mode && raw_expect > 0) {
+			if (!logf) { const char *p = getenv("MOCK_LOG"); logf = fopen(p ? p : "mock.seq", "w"); }
+			fprintf(logf, "RAW mode=%d len=%d fnv=%08x\n", raw_mode, len, fnv1a(d, len));
+			fflush(logf);
+			if (wr_on && store_path(wr_part)) {
+				FILE *o = fopen(store_path(wr_part), "r+b");
+				if (o) {
+					if (fseek(o, (long)wr_off, SEEK_SET) == 0)
+						fwrite(d, 1, (size_t)len, o);
+					fclose(o);
+				}
+			}
+			if (wr_on) wr_off += (uint64_t)len;
+			if ((uint64_t)len >= raw_expect) {
+				raw_expect = 0;
+				raw_mode = 0;
+			} else {
+				raw_expect -= (uint64_t)len;
+			}
+			make_reply(0x80, NULL, 0, 0);
+			*got = len;
+			return 0;
 		}
 		log_out(d, len); *got = len; return 0;
 	}

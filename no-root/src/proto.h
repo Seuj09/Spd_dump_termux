@@ -121,6 +121,15 @@ struct spd {
 	 * on it right after the flash-info exchange (spd_dump.c:746), so the flag is
 	 * carried there rather than acted on where it is parsed. */
 	int hdlc_off_wanted;
+	/* CLI v2.0.0 protocol state */
+	int step_set;        /* 1 when --step was explicitly passed */
+	int sprd4;           /* 1 when BSL_REP_VER returned "SPRD4" */
+	int da_rawdata;      /* Da_Info.bSupportRawData (0/1/2) reported by loader */
+	uint32_t da_flush_size; /* Da_Info.dwFlushSize (KiB) reported by loader */
+	int rawdata_mode;    /* active opt-in rawdata mode (0=off default on libusb) */
+	int rawdata_enabled_sent; /* 1 once BSL_CMD_ENABLE_RAW_DATA (0x28) was ACKed */
+	int nand_id;         /* 4th NAND ID byte (default 0x15) */
+	int nand_info[3];    /* {page_kib, spare_ratio, block_kib} from nand_id */
 };
 
 /* Drop the cached active slot; the next spd_active_slot() reads misc again. */
@@ -263,6 +272,17 @@ uint64_t spd_check_partition_ex(struct spd *io, const char *name, int need_size,
 int spd_dump_flash(struct spd *io, uint64_t addr, uint64_t offset, uint64_t size, const char *out_path);
 int spd_dump_mem(struct spd *io, uint64_t addr, uint64_t size, const char *out_path);
 int spd_erase_flash(struct spd *io, uint64_t addr, uint64_t size);
+#define SPD_DEFAULT_NAND_ID 0x15
+void spd_set_nand_id(struct spd *io, int id);
+int spd_enable_rawdata(struct spd *io, int mode);
+/* Probe an already-running BROM/FDL1/FDL2 device (--stage / -r / --reconnect)
+ * with CRC16/sum16 auto-detect and SPRD4 banner handling. Returns 0 on success. */
+int spd_probe_stage(struct spd *io, int line, int hint_stage);
+/* Diag-mode kick exchange over an open USB handle (--kick / --kickto).
+ * Returns 1 if device is already in download mode, 0 if kick was sent and the
+ * caller should wait for 1782:4d00, or -1 on error. */
+int spd_kick_exchange(struct spd *io, int mode, int at);
+
 int spd_chip_uid(struct spd *io);
 int spd_simple(struct spd *io, unsigned type);
 

@@ -13,6 +13,7 @@
 #include "plan.h"
 #include "sha256.h"
 #include "ops.h"
+#include "util.h"
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
@@ -240,30 +241,6 @@ static int sums_set(const char *dir, const char *key, const char *hex)
 	return 0;
 }
 
-/* sha256 of PATH; *BYTES gets its length. -1 on a read error. */
-static int hash_file(const char *path, char hex[65], uint64_t *bytes)
-{
-	uint8_t buf[65536];
-	struct sha256_ctx c;
-	size_t n;
-	FILE *f = fopen(path, "rb");
-	*bytes = 0;
-	if (!f)
-		return -1;
-	sha256_init(&c);
-	while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
-		sha256_update(&c, buf, n);
-		*bytes += n;
-	}
-	if (ferror(f)) {
-		fclose(f);
-		return -1;
-	}
-	fclose(f);
-	sha256_final_hex(&c, hex);
-	return 0;
-}
-
 /* ---- the manifest check (menu.sh verify_dump_manifest, in C) ---- */
 struct mrow {
 	char tag[16], name[OPS_NAME_MAX], file[OPS_NAME_MAX + 8];
@@ -364,7 +341,7 @@ static int check_manifest(const char *dir, int *nfiles, int *nbad)
 			continue;
 		}
 		if (ok && stat(path, &st) == 0 && S_ISREG(st.st_mode) && (uint64_t)st.st_size == r->bytes &&
-			hash_file(path, hex, &have) == 0 && have == r->bytes && sums_set(dir, r->file, hex) == 0) {
+			spd_hash_file(path, hex, &have) == 0 && have == r->bytes && sums_set(dir, r->file, hex) == 0) {
 			fprintf(stderr, "ok   %s %llu sha256 %s\n", r->file, (unsigned long long)have, hex);
 			ev_file(r->name, r->file, have, "ok", hex);
 			continue;
@@ -641,7 +618,7 @@ int spd_images_main(int argc, char **argv)
 			v[n].sha[0] = 0;
 		if (verify) {
 			uint64_t b;
-			v[n].verified = v[n].sha[0] && hash_file(path, v[n].got, &b) == 0 &&
+			v[n].verified = v[n].sha[0] && spd_hash_file(path, v[n].got, &b) == 0 &&
 				b == v[n].bytes && !strcmp(v[n].got, v[n].sha);
 		}
 		n++;
@@ -682,16 +659,11 @@ int spd_images_main(int argc, char **argv)
 	return fflush(stdout) == 0 && !ferror(stdout) ? 0 : 1;
 }
 
-/* ---- P0-8: misc ops (argument side; the session side is in main.c) ---- */
+/* ---- misc ops (argument parsing; session execution is in misc_ops.c) ---- */
 
 int spd_ops_is_misc(int argc, char **argv, int i)
 {
 	return i + 1 < argc && (!strcmp(argv[i + 1], "misc-reboot") || !strcmp(argv[i + 1], "set-active"));
-}
-
-static int hex64(const char *s)
-{
-	return strlen(s) == 64 && strspn(s, "0123456789abcdef") == 64;
 }
 
 int spd_ops_misc_args(int argc, char **argv, int i, struct spd_ops_misc_args *a)
@@ -732,7 +704,7 @@ int spd_ops_misc_args(int argc, char **argv, int i, struct spd_ops_misc_args *a)
 	i += 4;
 	while (i < argc && !strncmp(argv[i], "--", 2)) {
 		if (!strcmp(argv[i], "--expect")) {
-			if (i + 1 >= argc || !hex64(argv[i + 1])) {
+			if (i + 1 >= argc || !spd_is_hex64(argv[i + 1])) {
 				fprintf(stderr, "ops %s: --expect wants a 64-digit lowercase sha256\n", op);
 				return -1;
 			}
@@ -813,7 +785,7 @@ int spd_ops_backup_path(const char *dir, char *abs, size_t acap, char *rel, size
 int spd_ops_sums_record(const char *dir, const char *rel, char hex[65], uint64_t *bytes)
 {
 	char path[1200];
-	if (path_join(path, sizeof(path), dir, rel) || hash_file(path, hex, bytes))
+	if (path_join(path, sizeof(path), dir, rel) || spd_hash_file(path, hex, bytes))
 		return -1;
 	return sums_set(dir, rel, hex);
 }

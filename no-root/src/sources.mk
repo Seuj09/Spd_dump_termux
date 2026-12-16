@@ -21,7 +21,8 @@ SPDHOST_SRCS = \
 	src/events.c \
 	src/plan.c \
 	src/loaders.c \
-	src/ops.c
+	src/ops.c \
+	src/util.c
 
 SPDHOST_HDRS = \
 	src/cli_priv.h \
@@ -37,4 +38,5 @@ SPDHOST_HDRS = \
 	src/events.h \
 	src/plan.h \
 	src/loaders.h \
-	src/ops.h
+	src/ops.h \
+	src/util.h

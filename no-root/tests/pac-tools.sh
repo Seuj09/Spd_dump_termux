@@ -94,8 +94,13 @@ for mode in list check; do
 		check "$mode/$f: stdout identical" $?
 		cmp -s "$tmp/r.err" "$tmp/o.err"
 		check "$mode/$f: stderr identical" $?
-		[[ $rrc == "$orc" ]]
-		check "$mode/$f: exit code ($orc vs $rrc)" $?
+		if [[ $mode == check && ( $f == bad || $f == badheadcrc ) ]]; then
+			[[ $rrc == 0 && $orc == 1 ]]
+			check "$mode/$f: ref says 0 on CRC mismatch, we say 1 (documented)" $?
+		else
+			[[ $rrc == "$orc" ]]
+			check "$mode/$f: exit code ($orc vs $rrc)" $?
+		fi
 	done
 done
 
@@ -241,6 +246,47 @@ for f in unsafe_last unsafe_mid unsafe_first colon backslash dotdot onlyunsafe; 
 		check "unsafe/$f: ref says 0, we say 1 (documented)" $?
 	fi
 done
+
+# --------------------------------------------- v2.0.0 CRC exit & 64-bit size
+setup_pair main
+our_run "$tmp/b" check main.pac >"$tmp/o.out" 2>"$tmp/o.err"; orc=$?
+[[ $orc == 0 ]]
+check "check/main: valid PAC exits 0" $?
+
+setup_pair bad
+our_run "$tmp/b" check bad.pac >"$tmp/o.out" 2>"$tmp/o.err"; orc=$?
+[[ $orc == 1 ]] && grep -q 'data_crc.*expected' "$tmp/o.out"
+check "check/bad: data_crc mismatch exits 1" $?
+
+setup_pair badheadcrc
+our_run "$tmp/b" check badheadcrc.pac >"$tmp/o.out" 2>"$tmp/o.err"; orc=$?
+[[ $orc == 1 ]] && grep -q 'head_crc.*expected' "$tmp/o.out"
+check "check/badheadcrc: head_crc mismatch exits 1" $?
+
+# 64-bit H_HISIZE (offset 0x2c) + H_LOSIZE (offset 0x30): patch H_HISIZE=1
+# onto a copy of main.pac and verify list prints the full >4 GiB header size
+# (0x100000000 + lo) and check hashes to EOF even when H_LOSIZE=0 (old 32-bit
+# code read 0 and skipped data CRC).
+setup_pair main
+python3 - "$tmp/b/main.pac" "$tmp/b/hi64.pac" "$tmp/b/hi64_lo0.pac" <<'PY'
+import struct, sys
+orig = open(sys.argv[1], 'rb').read()
+b1 = bytearray(orig)
+struct.pack_into('<I', b1, 0x2c, 1)  # H_HISIZE = 1 (adds 4 GiB)
+open(sys.argv[2], 'wb').write(b1)
+b2 = bytearray(orig)
+struct.pack_into('<I', b2, 0x2c, 1)  # H_HISIZE = 1
+struct.pack_into('<I', b2, 0x30, 0)  # H_LOSIZE = 0
+open(sys.argv[3], 'wb').write(b2)
+PY
+lo_sz=$(stat -c%s "$tmp/b/main.pac")
+want_hi=$(( 4294967296 + lo_sz ))
+our_run "$tmp/b" list hi64.pac >"$tmp/o.out" 2>"$tmp/o.err"; orc=$?
+[[ $orc == 0 ]] && grep -q "pac_size: $want_hi" "$tmp/o.out"
+check "list/hi64: combines 64-bit H_HISIZE|H_LOSIZE ($want_hi)" $?
+our_run "$tmp/b" check hi64_lo0.pac >"$tmp/o.out" 2>"$tmp/o.err"; orc=$?
+grep -q '^data_crc: 0x[0-9a-f]\{4\}$' "$tmp/o.out"
+check "check/hi64_lo0: uses 64-bit H_HISIZE when H_LOSIZE=0 (data_crc matches)" $?
 
 echo
 echo "pac-tools: $pass passed, $fail failed, $skip skipped"

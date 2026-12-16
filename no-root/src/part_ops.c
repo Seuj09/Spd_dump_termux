@@ -5,6 +5,7 @@
 #include "events.h"
 #include "plan.h"
 #include "sha256.h"
+#include "util.h"
 #include "writecmd.h"
 
 #include <errno.h>
@@ -16,8 +17,9 @@
 #include <unistd.h>
 
 
-/* The chip an exec stub address belongs to (the release package's stubs, by
- * address), or NULL for an address this tree does not ship a stub for. */
+/* The chip an exec stub address belongs to by default, or NULL.
+ * Note: ums512 and ums312 share 0x3ee8/0x3f48; callers with a stub or loader
+ * path should use spd_exec_chip_for() / spd_exec_chip_from_path(). */
 const char *spd_exec_chip(uint32_t ea)
 {
 	if ((ea & 0xffff0000u) == 0x65010000u)
@@ -29,25 +31,57 @@ const char *spd_exec_chip(uint32_t ea)
 	return NULL;
 }
 
-/* M4: FDL1's load address for that chip. A stub built for one BootROM run
- * behind another chip's FDL1 address jumps into the wrong memory map. */
+const char *spd_exec_chip_from_path(const char *path)
+{
+	static const char *const socs[] = { "ums9230", "ums512", "ums312", "sc9863a" };
+	const char *p;
+	size_t k;
+
+	if (!path)
+		return NULL;
+	p = strstr(path, "/fdl/");
+	if (p)
+		p += 5;
+	else if (!strncmp(path, "fdl/", 4))
+		p = path + 4;
+	else
+		return NULL;
+	for (k = 0; k < sizeof(socs) / sizeof(socs[0]); k++) {
+		size_t n = strlen(socs[k]);
+		if (!strncmp(p, socs[k], n) && p[n] == '/')
+			return socs[k];
+	}
+	return NULL;
+}
+
+const char *spd_exec_chip_for(uint32_t ea, const char *path)
+{
+	const char *by_path = spd_exec_chip_from_path(path);
+	if (by_path)
+		return by_path;
+	return spd_exec_chip(ea);
+}
+
+/* FDL1's load address for a shipped chip, or 0 if unknown. */
 uint32_t spd_exec_chip_fdl1(const char *chip)
 {
 	if (!chip)
 		return 0;
 	if (!strcmp(chip, "ums9230"))
 		return 0x65000800u;
-	if (!strcmp(chip, "ums512"))
+	if (!strcmp(chip, "ums512") || !strcmp(chip, "ums312"))
 		return 0x5500u;
-	return 0x5000u; /* sc9863a */
+	if (!strcmp(chip, "sc9863a"))
+		return 0x5000u;
+	return 0;
 }
 
 void spd_do_fdl(struct spd *io, int line, const char *path, uint32_t addr)
 {
 	if (io->fdl_stage == 0 && io->exec_addr) {
-		const char *chip = spd_exec_chip(io->exec_addr);
+		const char *chip = spd_exec_chip_for(io->exec_addr, io->exec_file);
 		uint32_t want = spd_exec_chip_fdl1(chip);
-		if (chip && addr != want) {
+		if (chip && want && addr != want) {
 			fprintf(stderr,
 				"fdl: refusing: exec stub 0x%x is the %s stub, which goes with FDL1 at 0x%x, "
 				"not 0x%x. Pick the chip's own addresses (menu option 3); nothing sent\n",
@@ -62,7 +96,6 @@ void spd_do_fdl(struct spd *io, int line, const char *path, uint32_t addr)
 				exit(1);
 			if (line)
 				spd_brom_after_line_state(io);
-			/* nbytes==1: BootROM path; tries arg ignored (SPDHOST_BROM_*). */
 			if (spd_check_baud(io, 1, 4))
 				exit(1);
 			if (spd_connect(io))
@@ -70,14 +103,14 @@ void spd_do_fdl(struct spd *io, int line, const char *path, uint32_t addr)
 			io->linked = 1;
 		}
 		if (io->exec_addr && io->exec_v2) {
-			/* spd_dump exec_addr2/loadexec2: the stub rides along in the
-			 * same download, behind zero filler. */
-			spd_send_loader_appended(io, path, addr, io->exec_file, io->exec_addr);
+			if (spd_send_loader_appended(io, path, addr, io->exec_file, io->exec_addr))
+				exit(1);
 		} else {
-			spd_send_loader(io, path, addr);
+			if (spd_send_loader(io, path, addr))
+				exit(1);
 			if (io->exec_addr) {
-				/* spd_dump non-v2 exec_addr: stub at exec_addr, no END, no EXEC. */
-				spd_send_exec_file(io, io->exec_file, io->exec_addr);
+				if (spd_send_exec_file(io, io->exec_file, io->exec_addr))
+					exit(1);
 			} else if (spd_exec(io, io->usb.timeout_ms > 3000 ? io->usb.timeout_ms : 3000, 0)) {
 				exit(1);
 			}
@@ -87,34 +120,19 @@ void spd_do_fdl(struct spd *io, int line, const char *path, uint32_t addr)
 			exit(1);
 		if (spd_connect(io))
 			exit(1);
-		/* spd_dump spd_dump.c:706 sends this right after the FDL1-stage
-		 * CMD_CONNECT, and only there -- the loader is the one that holds
-		 * the charger on while it flashes. A loader that refuses it still
-		 * flashes: the reference only prints when it is taken. */
 		if (spd_keep_charge_on() && !spd_keep_charge(io))
 			fprintf(stderr, "KEEP_CHARGE FDL1\n");
 		io->fdl_stage = 1;
 		io->linked = 1;
 		fprintf(stderr, "FDL1 is running\n");
 	} else if (io->fdl_stage == 1) {
-		spd_send_loader(io, path, addr);
+		if (spd_send_loader(io, path, addr))
+			exit(1);
 		if (spd_exec(io, 15000, 1))
 			exit(1);
 		io->fdl_stage = 2;
 		fprintf(stderr, "FDL2 is running\n");
-		/* spd_dump spd_dump.c:736-752, the two frames between the EXEC and
-		 * the table read: the flash-info ask (a BSL_REP_READ_FLASH_INFO
-		 * reply means NAND) and DISABLE_TRANSCODE if the loader's Da_Info
-		 * asked for it. A device that ignores the ask is not fatal. */
 		spd_flash_info(io);
-		/* spd_dump's FDL2 stage ends by loading the partition table
-		 * (spd_dump.c:753-771 -> partition_list), so from here on every
-		 * command that names a partition has one, and the session has
-		 * already written partition_<time>.xml. Ours does the same read at
-		 * the same point; it just does not print the table, which is
-		 * `print`'s job. A device that refuses one is not fatal here.
-		 * NAND is the one case the reference skips: it has no SPRD table
-		 * to read, and says so instead (spd_dump.c:772). */
 		if (io->storage == SPD_STORAGE_NAND)
 			fprintf(stderr, "Storage is nand\n");
 		else
@@ -132,15 +150,16 @@ void spd_do_ping(struct spd *io, int line, int fdl)
 		io->flags &= ~SPD_F_CRC16;
 	else
 		io->flags |= SPD_F_CRC16;
-	if (line && spd_usb_line_state(&io->usb))
-		exit(1);
-	if (line)
+	/* BootROM line-state is skipped for `ping --fdl` (device is already past BROM). */
+	if (!fdl && line) {
+		if (spd_usb_line_state(&io->usb))
+			exit(1);
 		spd_brom_after_line_state(io);
+	}
 	if (fdl) {
 		if (spd_check_baud_loader(io))
 			exit(1);
 	} else if (spd_check_baud(io, 1, 4)) {
-		/* nbytes==1 BootROM; tries arg ignored (SPDHOST_BROM_*). */
 		exit(1);
 	}
 	if (spd_connect(io))
@@ -164,37 +183,6 @@ int spd_erase_refused(const char *name)
 			name);
 		return 1;
 	}
-	return 0;
-}
-
-static int part_named(struct spd *io, const char *name)
-{
-	int i;
-	if (!io || io->nparts <= 0)
-		return 0;
-	for (i = 0; i < io->nparts; i++)
-		if (!strcmp(io->ptab[i].name, name))
-			return 1;
-	return 0;
-}
-
-/* The size of PATH in bytes, -1 when it cannot be read. */
-int spd_file_size(const char *path, uint64_t *out)
-{
-	FILE *f;
-	off_t n;
-	f = fopen(path, "rb");
-	if (!f)
-		return -1;
-	if (fseeko(f, 0, SEEK_END) != 0) {
-		fclose(f);
-		return -1;
-	}
-	n = ftello(f);
-	fclose(f);
-	if (n < 0)
-		return -1;
-	*out = (uint64_t)n;
 	return 0;
 }
 
@@ -224,11 +212,19 @@ int spd_keep_charge_on(void)
  * no path into a partition can skip the one write-part takes. */
 int spd_do_write_part(struct spd *io, int yes, const char *name, const char *path)
 {
-	int part_slot;
-	if (strcmp(name, "misc") == 0)
+	int part_slot = io->nparts > 0 ? spd_active_slot(io) : 0;
+	char resolved[40];
+	uint64_t psz = 0;
+	const char *target = name;
+	if (io->nparts > 0 && spd_lookup_part(io, name, part_slot, resolved, sizeof(resolved), &psz) == 0)
+		target = resolved;
+	if (strcmp(target, "misc") == 0) {
+		if (strcmp(name, "misc") != 0)
+			fprintf(stderr, "write-part: '%s' resolves to misc; routing through the misc backup/verify path\n",
+				name);
 		return spd_write_misc_image(io, yes, path, 1);
+	}
 	spd_authorize_write(yes, "write", name, NULL, 0);
-	part_slot = io->nparts > 0 ? spd_active_slot(io) : 0;
 	if (spd_write_named(io, name, path, part_slot))
 		return -1;
 	return spd_plan_readback(io, name, part_slot, path);
@@ -236,20 +232,10 @@ int spd_do_write_part(struct spd *io, int yes, const char *name, const char *pat
 
 static int same_file_size(const char *path, uint64_t expect)
 {
-	FILE *f;
-	off_t n;
-	f = fopen(path, "rb");
-	if (!f)
+	uint64_t n = 0;
+	if (spd_file_len(path, &n))
 		return -1;
-	if (fseeko(f, 0, SEEK_END) != 0) {
-		fclose(f);
-		return -1;
-	}
-	n = ftello(f);
-	fclose(f);
-	if (n < 0)
-		return -1;
-	return (uint64_t)n == expect ? 0 : -1;
+	return n == expect ? 0 : -1;
 }
 
 /* G10/N3/C7: the partition that holds FRP. SPDHOST_FRP_PART (frp or persist,
@@ -381,7 +367,7 @@ int spd_danger_erase(struct spd *io, const char *name)
 			name);
 		return -1;
 	}
-	listed = part_named(io, name);
+	listed = spd_find_part(io, name) >= 0;
 	if (persist && !listed) {
 		fprintf(stderr, "danger-erase: %s is not in the live table; nothing sent\n", name);
 		return -1;
@@ -442,16 +428,11 @@ int spd_run_write_plan(struct spd *io, int yes, const char *dir, int force_ab, i
  * no 0x, same name spd_dump builds with "%x"). Look package-relative first
  * (next to the spdhost binary), then the current directory. Returns a static
  * buffer or NULL. */
-const char *spd_find_exec_file(const char *self_path, uint32_t addr)
+const char *spd_find_exec_file_hint(const char *self_path, uint32_t addr, const char *chip_hint)
 {
 	static char out[1024];
 	char name[64], dir[512];
-	const char *slash, *chip = spd_exec_chip(addr);
-	/* L6: only the folder of the chip the address belongs to -- fdl/<chip>/,
-	 * package-relative, then from the working directory. A stray
-	 * custom_exec_no_verify_*.bin in the working directory or under another
-	 * chip is not looked at; an address this tree ships no stub for has no
-	 * default at all (name the FILE). */
+	const char *slash, *chip = chip_hint ? chip_hint : spd_exec_chip(addr);
 	if (!chip)
 		return NULL;
 	snprintf(name, sizeof(name), "custom_exec_no_verify_%x.bin", (unsigned)addr);
@@ -473,4 +454,9 @@ const char *spd_find_exec_file(const char *self_path, uint32_t addr)
 	if (access(out, R_OK) == 0)
 		return out;
 	return NULL;
+}
+
+const char *spd_find_exec_file(const char *self_path, uint32_t addr)
+{
+	return spd_find_exec_file_hint(self_path, addr, NULL);
 }

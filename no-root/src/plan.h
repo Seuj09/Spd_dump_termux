@@ -41,7 +41,7 @@ int spd_plan_store(const char *sha, const char *text);
 char *spd_plan_load(const char *sha);
 /* Consume NONCE: 0 = this process owns it now, 1 = already used, -1 error.
  * Removes pending/<sha>.plan after the marker is on disk. */
-int spd_plan_consume(const char *nonce, const char *sha, long expires);
+int spd_plan_consume(const char *nonce, const char *sha, int64_t expires);
 
 /* sha256 + size of a whole file. 0 or -1. */
 int spd_file_sha(const char *path, char out[65], uint64_t *size);

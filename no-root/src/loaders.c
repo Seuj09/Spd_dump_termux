@@ -19,6 +19,7 @@
 #define _GNU_SOURCE
 #include "loaders.h"
 #include "sha256.h"
+#include "util.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -42,6 +43,7 @@ struct soc_row {
 static const struct soc_row builtin_socs[] = {
 	{ "ums9230", 0x65000800u, 0x9efffe00u, 0x65015f08u, 0x65015f48u },
 	{ "ums512",  0x5500u,     0x9efffe00u, 0x3ee8u,     0x3f48u },
+	{ "ums312",  0x5500u,     0x9efffe00u, 0x3ee8u,     0x3f48u },
 	{ "sc9863a", 0x5000u,     0x9efffe00u, 0x4ee8u,     0x4f48u },
 };
 #define NSOC (sizeof(builtin_socs) / sizeof(builtin_socs[0]))
@@ -82,14 +84,29 @@ static const struct soc_row *soc_by_name(const char *n)
 	return NULL;
 }
 
-/* The chip whose exec stub sits at EA (exact stub/stub_alt), or NULL. */
-static const struct soc_row *soc_by_stub(uint32_t ea)
+static int soc_matches_stub(const struct soc_row *s, uint32_t ea)
+{
+	return s && (s->stub == ea || s->stub_alt == ea);
+}
+
+/* Count shipped chips whose stub or stub_alt equals EA. Sets *first_out to the
+ * first matching row (if any). Returns 0, 1 (unique), or >1 (shared, e.g.
+ * ums512 and ums312 both at 0x3ee8/0x3f48). */
+static int socs_for_stub(uint32_t ea, const struct soc_row **first_out)
 {
 	size_t k;
-	for (k = 0; k < NSOC; k++)
-		if (builtin_socs[k].stub == ea || builtin_socs[k].stub_alt == ea)
-			return &builtin_socs[k];
-	return NULL;
+	int count = 0;
+
+	if (first_out)
+		*first_out = NULL;
+	for (k = 0; k < NSOC; k++) {
+		if (soc_matches_stub(&builtin_socs[k], ea)) {
+			if (!count && first_out)
+				*first_out = &builtin_socs[k];
+			count++;
+		}
+	}
+	return count;
 }
 
 static int parse_u32(const char *s, uint32_t *out)
@@ -104,15 +121,6 @@ static int parse_u32(const char *s, uint32_t *out)
 		return -1;
 	*out = (uint32_t)v;
 	return 0;
-}
-
-static int is_sha256_hex(const char *s)
-{
-	size_t k;
-	for (k = 0; s[k]; k++)
-		if (!((s[k] >= '0' && s[k] <= '9') || (s[k] >= 'a' && s[k] <= 'f')))
-			return 0;
-	return k == 64;
 }
 
 static int rel_ok(const char *r)
@@ -238,7 +246,7 @@ static int index_load(struct index *ix, const char *path, char *err, size_t errs
 		} else if (!strcmp(tok[0], "file") && nt == 6) {
 			struct idx_file *nf;
 			uint32_t a = 0;
-			if (!is_sha256_hex(tok[1]))
+			if (!spd_is_hex64(tok[1]))
 				BAD("%s:%d: bad sha256", path, lineno);
 			if (strcmp(tok[2], "fdl1") && strcmp(tok[2], "fdl2") && strcmp(tok[2], "cboot") &&
 				strcmp(tok[2], "stub"))
@@ -585,7 +593,7 @@ static int cmd_check(int argc, char **argv, const char *self_path)
 	if (npos != 4 || parse_u32(pos[1], &a1) || parse_u32(pos[3], &a2))
 		return loaders_usage();
 	if (soc_opt && strcmp(soc_opt, "none") && !soc_by_name(soc_opt)) {
-		fprintf(stderr, "loaders: --soc %s: not a chip this build knows (ums9230, ums512, sc9863a, none)\n",
+		fprintf(stderr, "loaders: --soc %s: not a chip this build knows (ums9230, ums512, ums312, sc9863a, none)\n",
 			soc_opt);
 		return 2;
 	}
@@ -658,26 +666,50 @@ static int cmd_check(int argc, char **argv, const char *self_path)
 	kv("fdl2_addr", "0x%x", (unsigned)a2);
 
 	/* Exec stub: explicit --exec wins (0 = none); else the chip's default;
-	 * no chip, no stub (menu.sh L6/G3). */
+	 * no chip, no stub. Resolve by (soc, ea) rather than assuming a 1-to-1
+	 * stub_addr -> SoC map (ums512 and ums312 share 0x3ee8/0x3f48 with
+	 * distinct stub binaries). */
 	if (!exec_opt && soc)
 		ea = soc->stub;
 	if (ea) {
-		stub_soc = soc_by_stub(ea);
-		if (!stub_soc && !stub_opt)
-			REFUSE("exec_addr 0x%x is no shipped chip's stub address (pass --stub FILE or --exec 0)",
-				(unsigned)ea);
-		if (stub_soc && soc && stub_soc != soc)
-			REFUSE("exec_addr 0x%x is %s's stub but the loaders are %s's", (unsigned)ea,
-				stub_soc->name, soc->name);
-		/* M4: the stub jumps into its chip's FDL1 load address. */
-		if (stub_soc && a1 != stub_soc->fdl1)
-			REFUSE("exec stub 0x%x is the %s stub, which goes with FDL1 at 0x%x, not 0x%x",
-				(unsigned)ea, stub_soc->name, (unsigned)stub_soc->fdl1, (unsigned)a1);
+		const struct soc_row *first_stub_soc = NULL;
+		int nstub_socs = socs_for_stub(ea, &first_stub_soc);
+		int soc_is_none = soc_opt && !strcmp(soc_opt, "none");
+
+		if (soc) {
+			if (soc_matches_stub(soc, ea)) {
+				stub_soc = soc;
+			} else if (first_stub_soc) {
+				REFUSE("exec_addr 0x%x is %s's stub but the loaders are %s's",
+					(unsigned)ea, first_stub_soc->name, soc->name);
+			} else if (!stub_opt) {
+				REFUSE("exec_addr 0x%x is no shipped chip's stub address (pass --stub FILE or --exec 0)",
+					(unsigned)ea);
+			}
+		} else if (!stub_opt) {
+			if (nstub_socs == 0)
+				REFUSE("exec_addr 0x%x is no shipped chip's stub address (pass --stub FILE or --exec 0)",
+					(unsigned)ea);
+			if (nstub_socs == 1) {
+				stub_soc = first_stub_soc;
+				if (a1 != stub_soc->fdl1)
+					REFUSE("exec stub 0x%x is the %s stub, which goes with FDL1 at 0x%x, not 0x%x",
+						(unsigned)ea, stub_soc->name, (unsigned)stub_soc->fdl1, (unsigned)a1);
+			} else {
+				/* Shared stub address (e.g. ums512 & ums312 at 0x3ee8/0x3f48):
+				 * check FDL1 address if all matching chips agree, then require
+				 * --soc or --stub to disambiguate which stub binary to use. */
+				if (a1 != first_stub_soc->fdl1)
+					REFUSE("exec stub 0x%x is the %s stub, which goes with FDL1 at 0x%x, not 0x%x",
+						(unsigned)ea, first_stub_soc->name, (unsigned)first_stub_soc->fdl1, (unsigned)a1);
+				REFUSE("exec_addr 0x%x is shared by multiple chips (pass --soc SOC or --stub FILE)",
+					(unsigned)ea);
+			}
+		}
 		if (stub_opt) {
 			snprintf(stub_path, sizeof(stub_path), "%s", stub_opt);
 		} else {
-			/* The same name spdhost looks up: fdl/<chip>/custom_exec_no_verify_<hex>.bin,
-			 * next to the index first. */
+			/* Look up fdl/<chip>/custom_exec_no_verify_<hex>.bin next to index first. */
 			if (have_ix) {
 				snprintf(stub_path, sizeof(stub_path), "%.3900s/%s/custom_exec_no_verify_%x.bin",
 					ix.dir, stub_soc->name, (unsigned)ea);
@@ -706,11 +738,18 @@ static int cmd_check(int argc, char **argv, const char *self_path)
 		if (identify(&is, stub_path, "stub", have_ix ? &ix : NULL, err, sizeof(err)))
 			REFUSE("exec stub: %s", err);
 		if (is.row) {
+			/* When soc was omitted and an explicit --stub FILE matched the index
+			 * by SHA-256, disambiguate stub_soc from that index entry. */
+			if (!stub_soc && !soc_is_none)
+				stub_soc = soc_by_name(is.row->soc);
 			if (stub_soc && strcmp(is.row->soc, stub_soc->name))
 				REFUSE("exec stub %s is %s's, not %s's", stub_path, is.row->soc, stub_soc->name);
 			if (is.row->addr != ea)
 				REFUSE("exec stub %s is the 0x%x stub, not 0x%x", stub_path,
 					(unsigned)is.row->addr, (unsigned)ea);
+			if (!soc_is_none && stub_soc && a1 != stub_soc->fdl1)
+				REFUSE("exec stub 0x%x is the %s stub, which goes with FDL1 at 0x%x, not 0x%x",
+					(unsigned)ea, stub_soc->name, (unsigned)stub_soc->fdl1, (unsigned)a1);
 		} else if (stub_soc && is.soc[0] && strcmp(is.soc, stub_soc->name)) {
 			REFUSE("exec stub %s is under fdl/%s/, not fdl/%s/", stub_path, is.soc, stub_soc->name);
 		} else if (have_ix && nwarn < 4) {

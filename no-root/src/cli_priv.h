@@ -21,10 +21,12 @@ struct spd_popts {
 
 /* main.c utilities */
 uint64_t spd_parse_size(const char *str);
+uint64_t spd_parse_size_ubi(const struct spd *io, const char *str);
 void spd_need_fdl2(struct spd *io, const char *cmd);
 void spd_need_fdl1(struct spd *io, const char *cmd);
 const char *spd_cmd_alias(const char *s);
 int spd_is_command(const char *s);
+int spd_cmd_arity(int argc, char **argv, int j);
 int spd_need(int argc, int i, int n, const char *what);
 const char *spd_build_sha(void);
 const char *spd_build_dirty(void);
@@ -62,12 +64,14 @@ extern const char *spd_save_dir;
 extern int spd_keep_charge_opt;
 int spd_keep_charge_on(void);
 const char *spd_exec_chip(uint32_t ea);
+const char *spd_exec_chip_from_path(const char *path);
+const char *spd_exec_chip_for(uint32_t ea, const char *path);
 uint32_t spd_exec_chip_fdl1(const char *chip);
 const char *spd_find_exec_file(const char *self_path, uint32_t addr);
+const char *spd_find_exec_file_hint(const char *self_path, uint32_t addr, const char *chip_hint);
 void spd_do_fdl(struct spd *io, int line, const char *path, uint32_t addr);
 void spd_do_ping(struct spd *io, int line, int fdl);
 int spd_erase_refused(const char *name);
-int spd_file_size(const char *path, uint64_t *out);
 int spd_do_write_part(struct spd *io, int yes, const char *name, const char *path);
 const char *spd_frp_base(struct spd *io);
 void spd_frp_base_refused(void);
