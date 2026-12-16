@@ -155,9 +155,9 @@ cat <<EOF
 
 ### Android App Install
 
-1. Download \`${apk_hint}\` and \`fdl-pack-${short}.zip\` from **Assets** above (verify checksums against \`SHA256SUMS\`).
+1. Download \`${apk_hint}\` from **Assets** above (optional: also download \`fdl-pack-${short}.zip\` for offline import; verify checksums against \`SHA256SUMS\`).
 2. Install the APK on your Android host phone (Android 7.0+ / API 24+, USB OTG required; allow *Install unknown apps* if prompted).
-3. Open **spdhost**, tap **Import loader pack**, and pick \`fdl-pack-${short}.zip\` — or use **Custom Loaders** to supply your own \`FDL1\`/\`FDL2\` (and optional bypass stub) for unlisted chips.
+3. Open **spdhost** and download the verified FDL pack right inside the app (**Online FDL Update**), import \`fdl-pack-${short}.zip\` offline, or use **Custom Loaders** for unlisted chips.
 4. Connect the powered-off target phone via USB OTG while holding its download-mode key combo and tap **Allow** on the USB prompt.
 
 ### Termux Quick Install

@@ -7,6 +7,7 @@ import io.github.seuj09.spdhost.BuildConfig
 import io.github.seuj09.spdhost.engine.CoreEnv
 import io.github.seuj09.spdhost.engine.CoreRunner
 import io.github.seuj09.spdhost.engine.formatBytes
+import io.github.seuj09.spdhost.ui.UserMessages
 import io.github.seuj09.spdhost.update.GitHubHosts
 import io.github.seuj09.spdhost.update.ReleaseInfo
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -248,7 +249,10 @@ class LoaderRepo(private val ctx: Context) {
                     busy = false,
                     index = existing,
                     downloadProgress = null,
-                    message = "Online FDL update failed: ${e.message}",
+                    message = UserMessages.networkError(
+                        e,
+                        fallback = "Couldn't download loader pack — check your internet connection and try again.",
+                    ),
                     error = true,
                 )
             }
@@ -284,7 +288,7 @@ class LoaderRepo(private val ctx: Context) {
             }
             if (code !in 200..299) {
                 conn.disconnect()
-                throw IOException("Download failed with HTTP $code")
+                throw IOException("HTTP_CODE:$code")
             }
             return conn
         }

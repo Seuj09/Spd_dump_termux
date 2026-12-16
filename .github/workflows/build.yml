@@ -105,8 +105,19 @@ jobs:
             no-root/spd_dump/scripts/spd_dump-usb \
             .github/scripts/*.sh
 
-      - name: Telegram helper self-test (no network, no secrets)
-        run: bash .github/scripts/test-tg-notify.sh
+      - name: Telegram & release-notes helper self-tests (no network, no secrets)
+        run: |
+          bash .github/scripts/test-tg-notify.sh
+          tmp_notes=$(mktemp -d)
+          printf '0000000000000000000000000000000000000000000000000000000000000000  fdl-pack-deadbee.zip\n' > "$tmp_notes/SHA256SUMS"
+          bash .github/scripts/release-notes.sh \
+            --tag v0.0.0-test --sha "$(git rev-parse HEAD)" --branch test \
+            --repo Seuj09/Spd_dump_termux --dist-dir "$tmp_notes" \
+            --app-version 1.2.0 --apk "$tmp_notes/spdhost-app-1.2.0-debug.apk" \
+            > "$tmp_notes/notes.md"
+          grep -q 'Android App' "$tmp_notes/notes.md"
+          grep -q 'spdhost-app-1.2.0-debug.apk' "$tmp_notes/notes.md"
+          rm -rf "$tmp_notes"
 
       - name: Run key C suites under ASan + UBSan
         working-directory: no-root
@@ -177,7 +188,7 @@ jobs:
           path: |
             no-root/.cross-arm32/sysroot
             no-root/.cross-arm64/sysroot
-          key: ${{ runner.os }}-libusb-${{ env.LIBUSB_TAG }}-${{ hashFiles('no-root/scripts/cross-arm32.sh') }}
+          key: ${{ runner.os }}-libusb-${{ env.LIBUSB_TAG }}-${{ hashFiles('no-root/scripts/cross-arm32.sh', 'no-root/scripts/cross-arm64.sh') }}
 
       - name: Cache zig compiler cache
         uses: actions/cache@v6
@@ -281,7 +292,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.m2/repository/org/robolectric
-          key: ${{ runner.os }}-robolectric-${{ hashFiles('android/gradle/libs.versions.toml', 'android/app/src/test/**/LifecycleE8Test.kt', 'android/app/src/test/**/FakeChildE8Test.kt') }}
+          key: ${{ runner.os }}-robolectric-${{ hashFiles('android/gradle/libs.versions.toml', 'android/app/build.gradle.kts', 'android/app/src/test/**/LifecycleE8Test.kt', 'android/app/src/test/**/FakeChildE8Test.kt') }}
           restore-keys: |
             ${{ runner.os }}-robolectric-
 
@@ -384,6 +395,10 @@ jobs:
             app_ver=${INPUT_APP_VERSION#v}
             [[ $app_ver =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::invalid app_version input: $INPUT_APP_VERSION"; exit 1; }
             gradle_args+=("-PspdhostVersionName=$app_ver")
+            if [[ $app_ver =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+              ver_code=$(( 10#${BASH_REMATCH[1]} * 10000 + 10#${BASH_REMATCH[2]} * 100 + 10#${BASH_REMATCH[3]} ))
+              gradle_args+=("-PspdhostVersionCode=$ver_code")
+            fi
           else
             app_ver=$(sed -n 's/^spdhostVersionName=//p' gradle.properties | tr -d '\r' | awk 'NF && !done { print $1; done=1 }')
             if [ -z "$app_ver" ]; then
@@ -426,6 +441,19 @@ jobs:
           apk_name="spdhost-app-${app_ver}-${variant}.apk"
           mkdir -p "$GITHUB_WORKSPACE/apk-out"
           cp "$apk" "$GITHUB_WORKSPACE/apk-out/$apk_name"
+          # Verify both static native cores are packaged untouched and no .bin loader leaked into the APK.
+          for abi in arm64-v8a armeabi-v7a; do
+            want_sha=$(awk -v p="$abi/libspdhost.so" '$2 == p { print $1 }' ../jniLibs/SHA256SUMS)
+            [ -n "$want_sha" ] || { echo "::error::missing expected sha256 for $abi/libspdhost.so"; exit 1; }
+            got_sha=$(unzip -p "$GITHUB_WORKSPACE/apk-out/$apk_name" "lib/$abi/libspdhost.so" | sha256sum | awk '{print $1}')
+            [ "$got_sha" = "$want_sha" ] || {
+              echo "::error::APK lib/$abi/libspdhost.so sha256 mismatch ($got_sha != $want_sha)"; exit 1;
+            }
+            echo "verified APK lib/$abi/libspdhost.so sha256=$got_sha"
+          done
+          if unzip -Z1 "$GITHUB_WORKSPACE/apk-out/$apk_name" | grep -E '\.bin$' >/dev/null 2>&1; then
+            echo "::error::unexpected .bin file bundled inside APK"; exit 1
+          fi
           (cd "$GITHUB_WORKSPACE/apk-out" && sha256sum "$apk_name" > "${apk_name}.sha256")
           echo "apk_name=$apk_name" >>"$GITHUB_OUTPUT"
           echo "app_version=$app_ver" >>"$GITHUB_OUTPUT"

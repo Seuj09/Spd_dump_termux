@@ -3,7 +3,6 @@ package io.github.seuj09.spdhost.ui
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -20,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Palette
@@ -27,12 +27,9 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -65,6 +62,7 @@ fun AboutScreen(
     onRetryCore: () -> Unit,
     onCheckUpdates: () -> Unit,
     onReviewSafety: () -> Unit,
+    onOpenChangelog: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val ctx = LocalContext.current
@@ -97,7 +95,7 @@ fun AboutScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                BrandLogo(size = 56.dp, showGlow = true)
+                BrandLogo(size = 52.dp, showGlow = true)
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         "spdhost",
@@ -105,7 +103,7 @@ fun AboutScreen(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        "Rootless Unisoc / Spreadtrum BROM partition backup, inspection, and safety-gated flashing over USB OTG.",
+                        "Rootless Unisoc / Spreadtrum BROM backup, inspection, and safety-gated flashing over USB OTG.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -137,10 +135,10 @@ fun AboutScreen(
                     )
                     Text(
                         text = when {
-                            shaMatches -> "APK & native core commit SHA verified"
-                            core == null -> "Probing native core…"
-                            !core.present -> "Native core missing for ABI $abi"
-                            else -> "Commit SHA could not be matched (${BuildConfig.GIT_SHA.take(7)} vs ${caps?.buildSha?.take(7) ?: "?"})"
+                            shaMatches -> "APK & native core verified (matching build)"
+                            core == null -> "Checking native flashing core…"
+                            !core.present -> "Native flashing core missing for ABI $abi"
+                            else -> "Core commit didn't match APK (${BuildConfig.GIT_SHA.take(7)} vs ${caps?.buildSha?.take(7) ?: "?"})"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium,
@@ -149,25 +147,30 @@ fun AboutScreen(
                 }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(onClick = { openUrl(REPO_URL) }) {
+                GlassOutlinedButton(onClick = onOpenChangelog) {
+                    Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.size(6.dp))
+                    Text("Changelog")
+                }
+                GlassOutlinedButton(onClick = onReviewSafety) {
+                    Icon(Icons.Rounded.Security, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.size(6.dp))
+                    Text("Quick Guide")
+                }
+                GlassOutlinedButton(onClick = { openUrl(REPO_URL) }) {
                     Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.size(6.dp))
                     Text("GitHub")
                 }
-                OutlinedButton(onClick = { openUrl(GitHubHosts.RELEASES_WEB_URL) }) {
+                GlassOutlinedButton(onClick = { openUrl(GitHubHosts.RELEASES_WEB_URL) }) {
                     Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.size(6.dp))
                     Text("Releases")
                 }
-                OutlinedButton(onClick = onRetryCore) {
+                GlassOutlinedButton(onClick = onRetryCore) {
                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.size(4.dp))
                     Text("Re-probe")
-                }
-                OutlinedButton(onClick = onReviewSafety) {
-                    Icon(Icons.Rounded.Security, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.size(6.dp))
-                    Text("Safety Warning")
                 }
             }
         }
@@ -178,17 +181,17 @@ fun AboutScreen(
             icon = Icons.Rounded.SystemUpdate,
             badge = if (updates.isOnline) "Online" else "Offline",
         ) {
-            if (updates.checking) {
+            GlassReveal(visible = updates.checking) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
             val rel = updates.latest
             val statusMsg = when {
-                updates.checking -> "Checking GitHub Releases…"
+                updates.checking -> "Checking GitHub for updates…"
                 updates.error != null -> updates.error
-                rel == null && !updates.isOnline -> "Offline — connect to check for new APK or FDL pack releases."
-                rel == null -> "Not checked yet."
-                updates.hasAppUpdate -> "New App v${rel.latestAppVersion} available (${rel.tagName})"
-                else -> "Up to date (latest release: ${rel.tagName}, App v${rel.latestAppVersion ?: BuildConfig.VERSION_NAME})"
+                rel == null && !updates.isOnline -> "You're offline — connect to the internet to check for updates."
+                rel == null -> "Tap below to check for updates."
+                updates.hasAppUpdate -> "Update available: App v${rel.latestAppVersion} (${rel.tagName})"
+                else -> "You're up to date (App v${rel.latestAppVersion ?: BuildConfig.VERSION_NAME.substringBefore('-')})"
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -197,7 +200,11 @@ fun AboutScreen(
                 Icon(
                     imageVector = if (updates.isOnline) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
                     contentDescription = null,
-                    tint = if (updates.hasAppUpdate) sem.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = when {
+                        updates.error != null -> sem.danger
+                        updates.hasAppUpdate -> sem.success
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
@@ -223,13 +230,13 @@ fun AboutScreen(
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (updates.hasAppUpdate && rel != null) {
-                    Button(onClick = { openUrl(rel.htmlUrl) }) {
+                    GlassButton(onClick = { openUrl(rel.htmlUrl) }) {
                         Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.size(6.dp))
-                        Text("Download v${rel.latestAppVersion}")
+                        Text("Download v${rel.latestAppVersion}", fontWeight = FontWeight.SemiBold)
                     }
                 }
-                OutlinedButton(onClick = onCheckUpdates, enabled = !updates.checking) {
+                GlassOutlinedButton(onClick = onCheckUpdates, enabled = !updates.checking) {
                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.size(6.dp))
                     Text("Check for updates")
@@ -239,12 +246,12 @@ fun AboutScreen(
 
         // Appearance: Theme & Liquid Glass toggle
         Section(title = "Appearance", icon = Icons.Rounded.Palette, badge = themeMode.label) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 ThemeMode.entries.forEach { m ->
-                    FilterChip(
+                    GlassChip(
                         selected = themeMode == m,
                         onClick = { onThemeChange(m) },
-                        label = { Text(m.label) },
+                        label = m.label,
                     )
                 }
             }
@@ -256,7 +263,7 @@ fun AboutScreen(
                 Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                     Text("Liquid glass & blur", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                     Text(
-                        "Translucent surfaces, floating dock, and soft blur",
+                        "Frosted controls, floating bars, and live backdrop blur (turn off for pure flat AMOLED)",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

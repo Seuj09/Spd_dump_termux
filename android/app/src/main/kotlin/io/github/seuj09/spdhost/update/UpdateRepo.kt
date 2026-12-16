@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import io.github.seuj09.spdhost.BuildConfig
+import io.github.seuj09.spdhost.ui.UserMessages
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -166,7 +167,7 @@ class UpdateRepo(
         val online = runCatching { connectivityCheck() }.getOrDefault(false)
         _state.update { it.copy(isOnline = online) }
         if (!online) {
-            _state.update { it.copy(checking = false, error = "Offline — connect to internet to check GitHub Releases") }
+            _state.update { it.copy(checking = false, error = "You're offline — check your internet connection and try again.") }
             return@runAsync
         }
         performCheck(manual = true)
@@ -227,13 +228,13 @@ class UpdateRepo(
                         )
                     }
                 }
-                else -> throw IOException("GitHub API returned HTTP ${resp.code}")
+                else -> throw IOException("HTTP_CODE:${resp.code}")
             }
         } catch (e: Exception) {
             _state.update {
                 it.copy(
                     checking = false,
-                    error = if (manual) (e.message ?: "Update check failed") else null,
+                    error = if (manual) UserMessages.networkError(e) else null,
                 )
             }
         }

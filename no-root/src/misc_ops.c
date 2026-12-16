@@ -284,21 +284,32 @@ void spd_build_bcb(uint8_t buf[SPD_MISC_BCB_LEN], int kind)
 {
 	memset(buf, 0, SPD_MISC_BCB_LEN);
 	memcpy(buf, "boot-recovery", 13);
-	if (kind)
+	if (kind == 1)
 		memcpy(buf + 0x40, "recovery\n--fastboot\n", 20);
+	else if (kind == 2)
+		memcpy(buf + 0x40, "recovery\n--wipe_data\n", 21);
 }
 
-/* kind: 0 = recovery only, 1 = recovery + --fastboot at 0x40. The token (and
+/* kind: 0 = recovery only, 1 = recovery + --fastboot, 2 = recovery + --wipe_data
+ * (matches misc-wipe.bin byte-for-byte; gated as DANGEROUS). The token/plan (and
  * the typed confirm) cover the 2048 BCB bytes; what goes on the wire is the
  * whole misc with those bytes at 0 (misc_rmw_write). */
 int spd_do_reboot_bcb(struct spd *io, int yes, int kind)
 {
 	uint8_t buf[SPD_MISC_BCB_LEN];
-	const char *label = kind ? "misc (reboot-fastboot)" : "misc (reboot-recovery)";
+	const char *label = kind == 2 ? "misc (wipe-userdata)" :
+		kind == 1 ? "misc (reboot-fastboot)" : "misc (reboot-recovery)";
 
 	_Static_assert(sizeof(buf) == 0x800, "misc BCB must be exactly 2048 bytes");
 	spd_build_bcb(buf, kind);
-	spd_authorize_write(yes, kind ? "reboot-fastboot via" : "reboot-recovery via", "misc", buf, sizeof(buf));
+	if (kind == 2) {
+		if (spd_plan_mode)
+			spd_plan_gate(2, "wipe-userdata via", "misc", buf, sizeof(buf));
+		else
+			spd_confirm_dangerous("wipe userdata via misc", "misc-wipe");
+	} else {
+		spd_authorize_write(yes, kind ? "reboot-fastboot via" : "reboot-recovery via", "misc", buf, sizeof(buf));
+	}
 	warn_boot_images(io, spd_active_slot(io));
 	if (misc_rmw_write(io, buf, sizeof(buf), 0, label))
 		return -1;
@@ -471,7 +482,8 @@ int spd_misc_backup_expect(struct spd *io, const char *out, const char *want)
 int spd_run_ops_misc(struct spd *io, const struct spd_ops_misc_args *a, int yes)
 {
 	const char *op = a->set_active ? "set-active" : "misc-reboot";
-	const char *target = a->set_active ? (a->which == 'a' ? "a" : "b") : a->bcb ? "fastboot" : "recovery";
+	const char *target = a->set_active ? (a->which == 'a' ? "a" : "b") :
+		a->bcb == 2 ? "wipe" : a->bcb ? "fastboot" : "recovery";
 	char path[1200], rel[256], hex[65] = "", qd[1100], qr[300];
 	uint64_t bytes = 0;
 	int rc;

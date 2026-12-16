@@ -3,6 +3,7 @@ package io.github.seuj09.spdhost.dump
 import android.content.Context
 import io.github.seuj09.spdhost.engine.CoreEnv
 import io.github.seuj09.spdhost.engine.CoreRunner
+import io.github.seuj09.spdhost.engine.PlanRunner
 import io.github.seuj09.spdhost.engine.SessionArgs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,6 +29,10 @@ data class DumpFolderSummary(
 data class DumpState(
     val dir: File? = null,
     val table: PartsTable? = null,
+    /** Where [table] was loaded from: "folder", "state" (table-last), or a fallback folder name. */
+    val tableSource: String? = null,
+    /** True when `noBackupFilesDir/spdhost-state/table-last` exists (required by `spdhost plan`). */
+    val hasStateTable: Boolean = false,
     val images: ImagesList? = null,
     val message: String? = null,
     val verifying: Boolean = false,
@@ -58,7 +63,16 @@ class DumpRepo(private val ctx: Context) {
             val list = scanFoldersNow()
             val cur = _state.value.dir?.takeIf { it.isDirectory }
             val pick = cur ?: list.firstOrNull()?.dir
-            _state.update { it.copy(dir = pick, folders = list) }
+            val (fallbackTable, src, hasState) = resolveTable(pick, list)
+            _state.update {
+                it.copy(
+                    dir = pick,
+                    folders = list,
+                    table = fallbackTable,
+                    tableSource = src,
+                    hasStateTable = hasState,
+                )
+            }
             if (pick != null) refreshNow()
         }
     }
@@ -71,28 +85,29 @@ class DumpRepo(private val ctx: Context) {
 
     fun newFolder(): File? {
         val b = base ?: run {
-            _state.update { it.copy(message = "app external storage is not available") }
+            _state.update { it.copy(message = "App storage is not available on this device") }
             return null
         }
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val d = allocateFolder(b, stamp) ?: run {
-            _state.update { it.copy(message = "cannot create dump folder under ${b.path}") }
+            _state.update { it.copy(message = "Couldn't create a new dump folder") }
             return null
         }
         _state.update {
             it.copy(
                 dir = d,
-                table = null,
+                // Keep any known table from state/previous dump so Flash & Backup stay ready.
                 images = null,
                 partials = emptyList(),
                 verifySummary = null,
                 verifyOk = null,
-                message = "Folder ${d.name}",
+                message = "New folder ${d.name}",
             )
         }
         worker.execute {
             val list = scanFoldersNow()
-            _state.update { it.copy(folders = list) }
+            val (tbl, src, hasState) = resolveTable(d, list)
+            _state.update { it.copy(folders = list, table = tbl, tableSource = src, hasStateTable = hasState) }
         }
         return d
     }
@@ -144,27 +159,65 @@ class DumpRepo(private val ctx: Context) {
     fun refresh() {
         worker.execute {
             val list = scanFoldersNow()
+            val d = _state.value.dir
+            if (d == null) {
+                val (tbl, src, hasState) = resolveTable(null, list)
+                _state.update { it.copy(folders = list, table = tbl, tableSource = src, hasStateTable = hasState) }
+                return@execute
+            }
             _state.update { it.copy(folders = list) }
             refreshNow()
         }
     }
 
+    private fun stateTableFile(): File = File(PlanRunner.stateDir(ctx), "table-last")
+
+    private fun resolveTable(dir: File?, folders: List<DumpFolderSummary>): Triple<PartsTable?, String?, Boolean> {
+        val stateFile = stateTableFile()
+        val hasState = stateFile.isFile && stateFile.length() > 0L
+        if (dir != null) {
+            val pt = File(SessionArgs.partsFile(dir.absolutePath))
+            if (pt.isFile) {
+                val parsed = runCatching { PartsTable.parse(pt.readText()) }.getOrNull()
+                if (parsed != null && parsed.rows.isNotEmpty()) {
+                    return Triple(parsed, "folder", hasState)
+                }
+            }
+        }
+        if (hasState) {
+            val parsed = runCatching { PartsTable.parse(stateFile.readText()) }.getOrNull()
+            if (parsed != null && parsed.rows.isNotEmpty()) {
+                return Triple(parsed, "state", true)
+            }
+        }
+        for (f in folders) {
+            if (!f.hasTable) continue
+            val pt = File(SessionArgs.partsFile(f.dir.absolutePath))
+            val parsed = runCatching { PartsTable.parse(pt.readText()) }.getOrNull()
+            if (parsed != null && parsed.rows.isNotEmpty()) {
+                return Triple(parsed, f.name, hasState)
+            }
+        }
+        return Triple(null, null, hasState)
+    }
+
     private fun refreshNow() {
         val d = _state.value.dir ?: return
-        val pt = File(SessionArgs.partsFile(d.absolutePath))
-        val table = if (pt.isFile) runCatching { PartsTable.parse(pt.readText()) }.getOrNull() else null
+        val folders = scanFoldersNow()
+        val (table, tableSource, hasState) = resolveTable(d, folders)
         val (rc, out) = run(listOf(CoreRunner.corePath(ctx).path, "images", "list", d.absolutePath, "--json"))
         val imgs = if (rc == 0) runCatching { ImagesList.parse(out) }.getOrNull() else null
         val partials = leftovers(d)
-        val folders = scanFoldersNow()
         _state.update { s ->
-            if (s.dir != d) s.copy(folders = folders)
+            if (s.dir != d) s.copy(folders = folders, hasStateTable = hasState)
             else s.copy(
                 table = table,
+                tableSource = tableSource,
+                hasStateTable = hasState,
                 images = imgs,
                 partials = partials,
                 folders = folders,
-                message = if (rc == 0 && imgs == null) "images list: unreadable JSON" else s.message,
+                message = if (rc == 0 && imgs == null) "Couldn't read image list for this folder" else s.message,
             )
         }
     }

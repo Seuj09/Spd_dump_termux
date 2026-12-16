@@ -547,10 +547,14 @@ static void plan_walk(struct pctx *P, int argc, char **argv, int first)
 					"set-active");
 			} else {
 				uint8_t bcb[SPD_MISC_BCB_LEN];
+				int cls = m.bcb == 2 ? PLAN_DANGEROUS : PLAN_YES;
+				const char *opname = m.bcb == 2 ? "reboot-wipe+reset" :
+					m.bcb ? "reboot-fastboot+reset" : "reboot-recovery+reset";
+				const char *verb = m.bcb == 2 ? "wipe-userdata via" :
+					m.bcb ? "reboot-fastboot via" : "reboot-recovery via";
 				spd_build_bcb(bcb, m.bcb);
 				sha256_hex(bcb, sizeof(bcb), sha);
-				add_step(P, a, PLAN_YES, m.bcb ? "reboot-fastboot+reset" : "reboot-recovery+reset", "misc",
-					"active", "0", "2048", sha, m.bcb ? "reboot-fastboot via" : "reboot-recovery via");
+				add_step(P, a, cls, opname, "misc", "active", "0", "2048", sha, verb);
 			}
 			fprintf(P->f, "backup-dir arg=%d ", m.dir_at - P->first);
 			spd_plan_q(P->f, m.dir);

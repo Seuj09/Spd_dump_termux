@@ -155,6 +155,8 @@ class EngineService : Service() {
                             runCatching { releaseWake() }
                             runCatching { NotificationManagerCompat.from(this).cancel(REACQ_NOTIFICATION_ID) }
                             runCatching { app.plans.onSessionFinished(commands, rc) }
+                            runCatching { app.unlock.onSessionCompleted(commands, rc) }
+                            runCatching { app.dumps.refresh() }
                         } finally {
                             synchronized(sessionLock) {
                                 ctl.session = null

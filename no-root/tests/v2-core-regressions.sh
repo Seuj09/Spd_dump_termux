@@ -353,6 +353,28 @@ check "UFS Da_Info auto-raises step to 0xf800 on wire (rc $rc)" \
 	bash -c '[ "$1" = 0 ] && [ "$(stat -c%s "$2" 2>/dev/null || echo 0)" = 131072 ] && grep -q "^SEQ 11 len=8 00f80000" "$3"' \
 	_ "$rc" "$tmp/ufs_boot.bin" "$tmp/ufs.seq"
 
+echo "== 17. ops misc-reboot wipe (dangerous BCB matching misc-wipe.bin) =="
+mkdir -p "$tmp/wipe_dir" "$tmp/wipe_state" "$tmp/wipe_store"
+dd if=/dev/zero of="$tmp/wipe_misc_in.bin" bs=1024 count=1024 2>/dev/null
+MOCK_PTABLE="$tmp/pt_st" MOCK_MISC_IN="$tmp/wipe_misc_in.bin" SPDHOST_STATE_DIR="$tmp/wipe_state" \
+	run_mock "$tmp/wipe_pt.seq" "${LOAD[@]}" parts "$tmp/wipe_dir/pt.txt" >"$tmp/wipe_pt.log" 2>&1; rc=$?
+wipe_plan=$(SPDHOST_STATE_DIR="$tmp/wipe_state" "$sh_bin" plan "${LOAD[@]}" parts "$tmp/wipe_dir/pt.txt" \
+	ops misc-reboot wipe "$tmp/wipe_dir" 2>&1); prc=$?
+wipe_sha=$(printf '%s\n' "$wipe_plan" | sed -n 's/^plan-sha256=//p' | tail -1)
+want_bcb_sha=$(sha256sum "$root/misc/misc-wipe.bin" | awk '{print $1}')
+check "ops misc-reboot wipe plan is class=dangerous with exact misc-wipe.bin sha256 (rc $prc)" \
+	bash -c '[ "$1" = 0 ] && [ -n "$2" ] && grep -q "class=dangerous op=reboot-wipe+reset" <<<"$3" && grep -q "data-sha256=$4" <<<"$3"' \
+	_ "$prc" "$wipe_sha" "$wipe_plan" "$want_bcb_sha"
+
+MOCK_PTABLE="$tmp/pt_st" MOCK_MISC_IN="$tmp/wipe_misc_in.bin" MOCK_MISC_OUT="$tmp/wipe_misc_out.bin" \
+	SPDHOST_STATE_DIR="$tmp/wipe_state" \
+	run_mock "$tmp/wipe_exec.seq" --confirm-plan "$wipe_sha" "${LOAD[@]}" parts "$tmp/wipe_dir/pt.txt" \
+	ops misc-reboot wipe "$tmp/wipe_dir" >"$tmp/wipe_exec.log" 2>&1; wrc=$?
+got_bcb_sha=$(head -c 2048 "$tmp/wipe_misc_out.bin" 2>/dev/null | sha256sum | awk '{print $1}')
+check "ops misc-reboot wipe executes via --confirm-plan and writes exact misc-wipe.bin BCB (rc $wrc)" \
+	bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ] && ls "$4"/meta/misc-before-*.img >/dev/null 2>&1' \
+	_ "$wrc" "$got_bcb_sha" "$want_bcb_sha" "$tmp/wipe_dir"
+
 echo
 echo "v2-core-regressions: $pass passed, $fail failed"
 (( fail == 0 ))

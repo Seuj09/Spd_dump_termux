@@ -33,6 +33,12 @@ object SessionArgs {
         FASTBOOT("fastboot", "Fastbootd"),
     }
 
+    enum class MiscRebootMode(val word: String, val label: String) {
+        RECOVERY("recovery", "Recovery"),
+        FASTBOOT("fastboot", "Fastbootd"),
+        WIPE("wipe", "Factory Reset (Wipe BCB)"),
+    }
+
     enum class WriteSlotMode(val cmd: String, val label: String) {
         AUTO("write-parts", "Auto (from filenames)"),
         FORCE_A("write-parts-a", "Force Slot A"),
@@ -139,6 +145,76 @@ object SessionArgs {
     ): List<String> =
         (leadingOpts(options) + loaders + listOf("chip-uid", ending.word)).also(EngineArgv::validate)
 
+    /** Safe read-only smoke test: read partition table + chip UID in one session. */
+    fun smokeTest(
+        loaders: List<String>,
+        dumpDir: String,
+        ending: Ending,
+        options: SessionOptions = SessionOptions(),
+    ): List<String> =
+        (leadingOpts(options, partXmlDir = meta(dumpDir)) + loaders +
+            listOf("parts", partsFile(dumpDir), "chip-uid", ending.word)).also(EngineArgv::validate)
+
+    /** Standalone reboot or power-off via FDL2 (menu.sh [2] system / power off). */
+    fun powerControl(
+        loaders: List<String>,
+        ending: Ending,
+        options: SessionOptions = SessionOptions(),
+    ): List<String> =
+        (leadingOpts(options) + loaders + listOf(ending.word)).also(EngineArgv::validate)
+
+    /** Export live partition map XML to [outXmlFile] (read-only, menu.sh [8] -> new). */
+    fun exportPartitionXml(
+        loaders: List<String>,
+        dumpDir: String,
+        outXmlFile: String,
+        ending: Ending,
+        options: SessionOptions = SessionOptions(),
+    ): List<String> =
+        (leadingOpts(options, partXmlDir = meta(dumpDir)) + loaders +
+            listOf("partition-list", outXmlFile, ending.word)).also(EngineArgv::validate)
+
+    /** Live read-only partition size probe (menu.sh [10] -> [12]). */
+    fun partSize(
+        loaders: List<String>,
+        dumpDir: String,
+        partName: String,
+        ending: Ending,
+        options: SessionOptions = SessionOptions(),
+    ): List<String> =
+        (leadingOpts(options, partXmlDir = meta(dumpDir)) + loaders +
+            listOf("parts", partsFile(dumpDir), "part-size", partName, ending.word)).also(EngineArgv::validate)
+
+    /** Read-only bootloader lock status read: 64 bytes at miscdata+8192 (unlock.sh). */
+    fun readUnlockStatus(
+        loaders: List<String>,
+        outFile: String,
+        ending: Ending = Ending.RESET,
+        options: SessionOptions = SessionOptions(),
+    ): List<String> =
+        (leadingOpts(options) + loaders +
+            listOf("read-part", "miscdata", "8192", "64", outFile, ending.word)).also(EngineArgv::validate)
+
+    /** Unlock Step 1 (read-only): back up splloader (256 KiB) + uboot into [workDir]. */
+    fun unlockBackup(
+        loaders: List<String>,
+        dumpDir: String,
+        splOutFile: String,
+        workDir: String,
+        options: SessionOptions = SessionOptions(),
+    ): List<String> =
+        (leadingOpts(options, partXmlDir = meta(dumpDir)) + loaders +
+            listOf("parts", partsFile(dumpDir), "read-part", "splloader", "0", "262144", splOutFile, "dump", "uboot", workDir, "reset"))
+            .also(EngineArgv::validate)
+
+    /** Unlock Step 5 (single-FDL): send generated spl-unlock.bin as FDL1 (disconnect = success). */
+    fun unlockSendLoader(
+        splUnlockPath: String,
+        fdl1Addr: String,
+        options: SessionOptions = SessionOptions(),
+    ): List<String> =
+        (leadingOpts(options) + listOf("fdl", splUnlockPath, fdl1Addr)).also(EngineArgv::validate)
+
     fun dump(
         loaders: List<String>,
         dumpDir: String,
@@ -213,6 +289,26 @@ object SessionArgs {
                 "safe erase only allows ${EngineArgv.SAFE_ERASE_PARTS.sorted().joinToString("/")} (refused '$partName')",
             )
         }
+        return erasePart(loaders, dumpDir, partName, ending, table = null, options = options)
+    }
+
+    /** Guarded `erase-part` for any non-protected partition (matches menu.sh [10]->[13]). */
+    fun erasePart(
+        loaders: List<String>,
+        dumpDir: String,
+        partName: String,
+        ending: Ending,
+        table: PartsTable? = null,
+        options: SessionOptions = SessionOptions(),
+    ): List<String> {
+        if (!EngineArgv.erasePartNameOk(partName)) {
+            throw EngineArgv.Refused("partition '$partName' is protected and cannot be erased")
+        }
+        if (isUnsuffixedAbPair(partName, table)) {
+            throw EngineArgv.Refused(
+                "'$partName' is an A/B pair (${partName}_a and ${partName}_b); pick an explicit slot",
+            )
+        }
         return (leadingOpts(options, partXmlDir = meta(dumpDir)) + loaders +
             listOf("parts", partsFile(dumpDir), "erase-part", partName, ending.word))
             .also(EngineArgv::validateWriteTemplate)
@@ -226,6 +322,56 @@ object SessionArgs {
     ): List<String> =
         (leadingOpts(options, partXmlDir = meta(dumpDir)) + loaders +
             listOf("parts", partsFile(dumpDir), "ops", "misc-reboot", target.word, dumpDir))
+            .also(EngineArgv::validateWriteTemplate)
+
+    /** Factory reset via recovery wipe BCB (`ops misc-reboot wipe DIR`, PLAN_DANGEROUS). */
+    fun factoryResetWipe(
+        loaders: List<String>,
+        dumpDir: String,
+        options: SessionOptions = SessionOptions(),
+    ): List<String> =
+        (leadingOpts(options, partXmlDir = meta(dumpDir)) + loaders +
+            listOf("parts", partsFile(dumpDir), "ops", "misc-reboot", MiscRebootMode.WIPE.word, dumpDir))
+            .also(EngineArgv::validateWriteTemplate)
+
+    /** Unlock Step 3 (`--confirm-plan`, PLAN_DANGEROUS): erase splloader_bak then splloader. */
+    fun unlockEraseSpl(
+        loaders: List<String>,
+        dumpDir: String,
+        options: SessionOptions = SessionOptions(),
+    ): List<String> =
+        (leadingOpts(options, partXmlDir = meta(dumpDir)) + loaders +
+            listOf("parts", partsFile(dumpDir), "danger-erase", "splloader_bak", "danger-erase", "splloader", "reset"))
+            .also(EngineArgv::validateWriteTemplate)
+
+    /** Unlock Step 4 (`--confirm-plan`): flash model-specific fdl2-cboot.bin onto uboot / uboot_a / uboot_b. */
+    fun unlockFlashCboot(
+        loaders: List<String>,
+        dumpDir: String,
+        ubootPart: String,
+        cbootPath: String,
+        options: SessionOptions = SessionOptions(),
+    ): List<String> =
+        (leadingOpts(options, partXmlDir = meta(dumpDir)) + loaders +
+            listOf("parts", partsFile(dumpDir), "write-part-plain", ubootPart, cbootPath, "reset"))
+            .also(EngineArgv::validateWriteTemplate)
+
+    /** Unlock Step 6 (`--confirm-plan`): mandatory restore of backed-up splloader + uboot. */
+    fun unlockRestoreBackup(
+        loaders: List<String>,
+        dumpDir: String,
+        splBackupPath: String,
+        ubootPart: String,
+        ubootBackupPath: String,
+        options: SessionOptions = SessionOptions(),
+    ): List<String> =
+        (leadingOpts(options, partXmlDir = meta(dumpDir)) + loaders +
+            listOf(
+                "parts", partsFile(dumpDir),
+                "write-part", "splloader", splBackupPath,
+                "write-part", ubootPart, ubootBackupPath,
+                "reset",
+            ))
             .also(EngineArgv::validateWriteTemplate)
 
     fun setActive(
@@ -289,6 +435,12 @@ object SessionArgs {
         if (vi >= 0 && vi + 2 < commands.size) out += commands[vi + 2]
         val fi = commands.indexOf("frp-reset")
         if (fi >= 0 && fi + 1 < commands.size) File(commands[fi + 1]).parent?.let { out += it }
+        val pl = commands.indexOf("partition-list")
+        if (pl >= 0 && pl + 1 < commands.size) File(commands[pl + 1]).parent?.let { out += it }
+        val rp = commands.indexOf("read-part")
+        if (rp >= 0 && rp + 4 < commands.size) File(commands[rp + 4]).parent?.let { out += it }
+        val dm = commands.indexOf("dump")
+        if (dm >= 0 && dm + 2 < commands.size) out += commands[dm + 2]
         return out.toList()
     }
 }

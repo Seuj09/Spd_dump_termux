@@ -37,7 +37,7 @@ int spd_ops_dump(struct spd *io, const struct spd_ops_dump_args *a, int yes);
 int spd_images_main(int argc, char **argv);
 
 /* P0-8: the guarded misc ops (A4, audit6 C10), session commands after `parts`:
- *   ops misc-reboot recovery|fastboot DIR [--expect SHA256]
+ *   ops misc-reboot recovery|fastboot|wipe DIR [--expect SHA256]
  *   ops set-active a|b DIR [--bcb recovery|fastboot] [--ending reset|power-off]
  *                          [--expect SHA256]
  * One session, one misc write: the whole misc is read into
@@ -53,7 +53,7 @@ int spd_images_main(int argc, char **argv);
 struct spd_ops_misc_args {
 	int set_active;  /* 0 = misc-reboot, 1 = set-active */
 	char which;      /* set-active: 'a' or 'b' */
-	int bcb;         /* -1 none, 0 recovery, 1 fastboot (misc-reboot: always >= 0) */
+	int bcb;         /* -1 none, 0 recovery, 1 fastboot, 2 wipe (misc-reboot: always >= 0) */
 	unsigned ending; /* 0 = caller's argv, 0x05 reset, 0x17 power-off */
 	const char *dir;
 	const char *expect;

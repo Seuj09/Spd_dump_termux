@@ -28,6 +28,40 @@ class DumpParsingTest {
         assertEquals("boot_a", ((j["rows"] as List<*>)[0] as Map<*, *>)["name"])
     }
 
+    @Test fun partsTableParsesRealTwoColumnPartitionListAndStateTableLast() {
+        // Exact format written by spd_list_parts() to meta/partition_list.txt (proto_ptab.c:796)
+        val twoCol = """
+            # spdhost-parts shift 10 verified 1
+            prodnv 10240
+            uboot_a 2048
+            uboot_b 2048
+            boot_a 65536
+            frp 512
+        """.trimIndent()
+        val p = PartsTable.parse(twoCol)
+        assertEquals(10, p.shift)
+        assertTrue(p.verified)
+        assertEquals(5, p.rows.size)
+        assertTrue(p.isAb)
+        assertEquals(listOf("uboot_a", "uboot_b"), p.ubootRows())
+        assertEquals(PartRow(1, "prodnv", 10240, 10240L shl 10), p.rows[0])
+        assertEquals(PartRow(4, "boot_a", 65536, 64L shl 20), p.rows[3])
+
+        // Exact format written by spd_table_text() to spdhost-state/table-last (plan.c:157-159)
+        val stateTbl = """
+            # spdhost-table 1 rows 3
+            misc 1048576
+            boot_a 67108864
+            persist 2097152
+        """.trimIndent()
+        val s = PartsTable.parse(stateTbl)
+        assertEquals(0, s.shift)
+        assertTrue(s.verified)
+        assertEquals(3, s.rows.size)
+        assertEquals(PartRow(1, "misc", 1048576L, 1048576L), s.rows[0])
+        assertEquals(PartRow(2, "boot_a", 67108864L, 67108864L), s.rows[1])
+    }
+
     @Test fun imagesListJsonFilteredByTable() {
         val json = """{"v":1,"dir":"/d","layout":"meta","images":[""" +
             """{"name":"boot_a","file":"boot_a.img","bytes":67108864,"slot":"a","sha256":"ab"},""" +

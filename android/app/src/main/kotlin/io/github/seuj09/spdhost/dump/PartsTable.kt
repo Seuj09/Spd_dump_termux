@@ -1,14 +1,28 @@
 package io.github.seuj09.spdhost.dump
 
+import java.util.Locale
+
 /**
- * The `parts FILE` table (README `parts`): a `# spdhost-parts shift S verified V`
- * header, then `index name units` rows in raw table units (bytes = units << S).
- * The app shows it as JSON ([toJson]) and uses the names to filter pickers.
+ * Parses `spdhost` partition table files:
+ *  1) `meta/partition_list.txt` written by `parts FILE`:
+ *     `# spdhost-parts shift S verified V [corrected 1]` followed by 2-column `name units` rows.
+ *  2) `spdhost-state/table-last` written by `spd_state_save_table()`:
+ *     `# spdhost-table 1 rows N` followed by 2-column `name bytes` rows.
+ *  3) 3-column stdout format: `index name units` (unit test & CLI stdout compatibility).
  */
 data class PartRow(val index: Int, val name: String, val units: Long, val bytes: Long?)
 
 data class PartsTable(val shift: Int?, val verified: Boolean, val rows: List<PartRow>) {
     val names: Set<String> get() = rows.mapTo(LinkedHashSet()) { it.name }
+
+    val isAb: Boolean get() = "uboot_a" in names && "uboot_b" in names
+
+    /** Available uboot partition rows (preferring explicit _a/_b on A/B tables). */
+    fun ubootRows(): List<String> = when {
+        isAb -> listOf("uboot_a", "uboot_b").filter { it in names }
+        "uboot" in names -> listOf("uboot")
+        else -> rows.map { it.name }.filter { it.lowercase(Locale.US).startsWith("uboot") }
+    }
 
     fun toJson(): String = buildString {
         append("{\"shift\":").append(shift?.toString() ?: "null")
@@ -23,24 +37,58 @@ data class PartsTable(val shift: Int?, val verified: Boolean, val rows: List<Par
     }
 
     companion object {
-        private val HEADER = Regex("""#\s*spdhost-parts shift (\d+) verified ([01]).*""")
+        private val PARTS_HEADER = Regex("""#\s*spdhost-parts shift (\d+) verified ([01]).*""")
+        private val STATE_TABLE_HEADER = Regex("""#\s*spdhost-table\s+\d+\s+rows\s+\d+.*""")
         private fun esc(s: String) = s.replace("\\", "\\\\").replace("\"", "\\\"")
 
         fun parse(text: String): PartsTable {
-            var shift: Int? = null; var verified = false
+            var shift: Int? = null
+            var verified = false
+            var stateBytesMode = false
             val rows = ArrayList<PartRow>()
+            var autoIdx = 1
             for (raw in text.lineSequence()) {
                 val line = raw.trim()
                 if (line.isEmpty()) continue
-                val h = HEADER.matchEntire(line)
-                if (h != null) { shift = h.groupValues[1].toInt(); verified = h.groupValues[2] == "1"; continue }
+                val ph = PARTS_HEADER.matchEntire(line)
+                if (ph != null) {
+                    shift = ph.groupValues[1].toInt()
+                    verified = ph.groupValues[2] == "1"
+                    continue
+                }
+                if (STATE_TABLE_HEADER.matches(line)) {
+                    shift = 0
+                    verified = true
+                    stateBytesMode = true
+                    continue
+                }
                 if (line.startsWith("#")) continue
                 val t = line.split(Regex("""\s+"""))
-                if (t.size != 3) continue
-                val idx = t[0].toIntOrNull() ?: continue
-                val units = t[2].toLongOrNull() ?: continue
-                val s = shift
-                rows += PartRow(idx, t[1], units, if (s != null && s in 0..40) units shl s else null)
+                when (t.size) {
+                    2 -> {
+                        val name = t[0]
+                        val rawVal = t[1].toLongOrNull() ?: continue
+                        val s = shift
+                        val bytes = when {
+                            stateBytesMode -> rawVal
+                            s != null && s in 0..40 -> rawVal shl s
+                            else -> null
+                        }
+                        rows += PartRow(autoIdx++, name, rawVal, bytes)
+                    }
+                    3 -> {
+                        val idx = t[0].toIntOrNull() ?: continue
+                        val units = t[2].toLongOrNull() ?: continue
+                        val s = shift
+                        val bytes = when {
+                            stateBytesMode -> units
+                            s != null && s in 0..40 -> units shl s
+                            else -> null
+                        }
+                        rows += PartRow(idx, t[1], units, bytes)
+                        autoIdx = maxOf(autoIdx, idx + 1)
+                    }
+                }
             }
             return PartsTable(shift, verified, rows)
         }

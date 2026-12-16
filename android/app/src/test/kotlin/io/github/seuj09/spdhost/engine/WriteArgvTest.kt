@@ -91,9 +91,16 @@ class WriteArgvTest {
         bad(prefix + listOf("write-part", "boot_a", "/data/boot.img", "reset"))
         // Only parts, no write
         bad(withParts + listOf("reset"))
-        // Forbidden verbs even with --confirm-plan
-        bad(withParts + listOf("erase-part", "boot_a", "reset"))
+        // Forbidden verbs & protected partitions even with --confirm-plan
+        bad(withParts + listOf("erase-part", "persist", "reset"))
+        bad(withParts + listOf("erase-part", "userdata", "reset"))
+        bad(withParts + listOf("erase-part", "splloader", "reset"))
+        bad(withParts + listOf("erase-part", "misc", "reset"))
+        bad(withParts + listOf("erase-part", "all", "reset"))
         bad(withParts + listOf("danger-erase", "splloader", "reset"))
+        bad(withParts + listOf("danger-erase", "persist", "reset"))
+        bad(withParts + listOf("write-part-plain", "boot_a", "/data/cboot.bin", "reset"))
+        bad(withParts + listOf("write-part", "splloader", "/data/spl.img", "reset"))
         bad(withParts + listOf("w-force", "boot_a", "/data/boot.img", "reset"))
         bad(withParts + listOf("wof", "boot_a", "0", "/data/boot.img", "reset"))
         bad(withParts + listOf("wov", "boot_a", "0", "0x1", "reset"))
@@ -168,5 +175,43 @@ class WriteArgvTest {
         val batchPlan = EngineArgv.plan("/lib/libspdhost.so", batchTpl)
         assertTrue("write-files" in batchPlan)
         EngineArgv.validate(EngineArgv.withConfirmPlan(batchTpl, sha))
+    }
+
+    @Test fun v12ParityAndGuidedUnlockCommandsValidateStrictly() {
+        // Read-only parity commands
+        EngineArgv.validate(SessionArgs.smokeTest(l, dir, SessionArgs.Ending.RESET))
+        EngineArgv.validate(SessionArgs.powerControl(l, SessionArgs.Ending.POWER_OFF))
+        EngineArgv.validate(SessionArgs.exportPartitionXml(l, dir, "$dir/meta/p.xml", SessionArgs.Ending.RESET))
+        EngineArgv.validate(SessionArgs.partSize(l, dir, "boot_a", SessionArgs.Ending.RESET))
+        EngineArgv.validate(SessionArgs.readUnlockStatus(l, "/data/x/status.bin"))
+        EngineArgv.validate(SessionArgs.unlockBackup(l, dir, "/data/x/splloader.img", "/data/x/work"))
+        EngineArgv.validate(SessionArgs.unlockSendLoader("/data/x/work/spl-unlock.bin", "0x65000800"))
+
+        // Single FDL is refused for arbitrary non-unlock filenames
+        assertThrows(EngineArgv.Refused::class.java) {
+            EngineArgv.validate(listOf("fdl", "/data/x/random.bin", "0x65000800"))
+        }
+
+        // Planned-write parity & unlock commands
+        val templates = listOf(
+            SessionArgs.factoryResetWipe(l, dir),
+            SessionArgs.erasePart(l, dir, "boot_a", SessionArgs.Ending.RESET, abTable),
+            SessionArgs.unlockEraseSpl(l, dir),
+            SessionArgs.unlockFlashCboot(l, dir, "uboot_a", "/data/x/fdl2-cboot.bin"),
+            SessionArgs.unlockRestoreBackup(l, dir, "/data/x/splloader.img", "uboot_a", "/data/x/uboot_a.img"),
+        )
+        for (tpl in templates) {
+            val planArgv = EngineArgv.plan("/lib/libspdhost.so", tpl)
+            assertTrue("plan" in planArgv)
+            val confirmed = EngineArgv.withConfirmPlan(tpl, sha)
+            EngineArgv.validate(confirmed)
+        }
+
+        // Protected partitions still refused by erasePart
+        for (prot in listOf("persist", "persist_a", "splloader", "splloader_bak", "userdata", "misc", "all", "erase_all")) {
+            assertThrows(prot, EngineArgv.Refused::class.java) {
+                SessionArgs.erasePart(l, dir, prot, SessionArgs.Ending.RESET, abTable)
+            }
+        }
     }
 }

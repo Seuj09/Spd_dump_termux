@@ -679,7 +679,7 @@ int spd_ops_misc_args(int argc, char **argv, int i, struct spd_ops_misc_args *a)
 	op = argv[i + 1];
 	a->set_active = !strcmp(op, "set-active");
 	if (i + 2 >= argc) {
-		fprintf(stderr, "ops %s: missing %s\n", op, a->set_active ? "a|b" : "recovery|fastboot");
+		fprintf(stderr, "ops %s: missing %s\n", op, a->set_active ? "a|b" : "recovery|fastboot|wipe");
 		return -1;
 	}
 	if (a->set_active) {
@@ -689,11 +689,16 @@ int spd_ops_misc_args(int argc, char **argv, int i, struct spd_ops_misc_args *a)
 		}
 		a->which = argv[i + 2][0];
 	} else {
-		if (strcmp(argv[i + 2], "recovery") && strcmp(argv[i + 2], "fastboot")) {
-			fprintf(stderr, "ops misc-reboot: want recovery or fastboot, not '%s'\n", argv[i + 2]);
+		if (!strcmp(argv[i + 2], "recovery")) {
+			a->bcb = 0;
+		} else if (!strcmp(argv[i + 2], "fastboot")) {
+			a->bcb = 1;
+		} else if (!strcmp(argv[i + 2], "wipe")) {
+			a->bcb = 2;
+		} else {
+			fprintf(stderr, "ops misc-reboot: want recovery, fastboot, or wipe, not '%s'\n", argv[i + 2]);
 			return -1;
 		}
-		a->bcb = !strcmp(argv[i + 2], "fastboot");
 	}
 	if (i + 3 >= argc || !argv[i + 3][0] || argv[i + 3][0] == '-') {
 		fprintf(stderr, "ops %s: missing DIR (the misc backup goes to DIR/meta/)\n", op);
@@ -734,7 +739,7 @@ int spd_ops_misc_args(int argc, char **argv, int i, struct spd_ops_misc_args *a)
 		/* a BCB is only read on the way up: the ending is a reset */
 		if (a->ending == 0x17) {
 			fprintf(stderr, "ops %s: a %s BCB needs a reset, not --ending power-off\n", op,
-				a->bcb ? "fastboot" : "recovery");
+				a->bcb == 2 ? "wipe" : a->bcb ? "fastboot" : "recovery");
 			return -1;
 		}
 		a->ending = 0x05;

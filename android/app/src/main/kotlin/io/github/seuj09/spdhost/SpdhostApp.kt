@@ -11,6 +11,7 @@ import io.github.seuj09.spdhost.engine.EngineController
 import io.github.seuj09.spdhost.engine.PacRunner
 import io.github.seuj09.spdhost.engine.PlanRunner
 import io.github.seuj09.spdhost.engine.SessionOptionsRepo
+import io.github.seuj09.spdhost.engine.UnlockRepo
 import io.github.seuj09.spdhost.loader.LoaderRepo
 import io.github.seuj09.spdhost.ui.ThemeMode
 import io.github.seuj09.spdhost.update.UpdateRepo
@@ -54,6 +55,9 @@ open class SpdhostApp : Application() {
     /** Automatic GitHub Release update notifier + online FDL metadata checker (v1.1.0). */
     val updates by lazy { UpdateRepo(this) }
 
+    /** Crash-safe Guided Bootloader Unlock & lock status state holder (v1.2.0). */
+    val unlock by lazy { UnlockRepo(this) }
+
     /** Survives Activity recreation while Android 13+ POST_NOTIFICATIONS dialog is visible. */
     @Volatile var pendingStart: PendingEngineStart? = null
 
@@ -67,6 +71,9 @@ open class SpdhostApp : Application() {
 
     private val _welcomeAccepted = MutableStateFlow(false)
     val welcomeAccepted: StateFlow<Boolean> = _welcomeAccepted.asStateFlow()
+
+    private val _showChangelogOnStart = MutableStateFlow(false)
+    val showChangelogOnStart: StateFlow<Boolean> = _showChangelogOnStart.asStateFlow()
 
     private val _core = MutableStateFlow<CoreProbe?>(null)
     val core: StateFlow<CoreProbe?> = _core.asStateFlow()
@@ -89,20 +96,33 @@ open class SpdhostApp : Application() {
     }
 
     fun acceptWelcome() {
-        prefs.edit().putInt(KEY_WELCOME_ACCEPTED_VERSION, WELCOME_VERSION).apply()
+        prefs.edit()
+            .putInt(KEY_WELCOME_ACCEPTED_VERSION, WELCOME_VERSION)
+            .putInt(KEY_LAST_CHANGELOG_CODE, BuildConfig.VERSION_CODE)
+            .apply()
         _welcomeAccepted.value = true
+        _showChangelogOnStart.value = false
+    }
+
+    fun dismissChangelog() {
+        prefs.edit().putInt(KEY_LAST_CHANGELOG_CODE, BuildConfig.VERSION_CODE).apply()
+        _showChangelogOnStart.value = false
     }
 
     override fun onCreate() {
         super.onCreate()
         _themeMode.value = ThemeMode.fromKey(prefs.getString(KEY_THEME_MODE, null))
         _liquidGlass.value = prefs.getBoolean(KEY_LIQUID_GLASS, true)
-        _welcomeAccepted.value = shouldSkipWelcomeGate() ||
+        val welcomed = shouldSkipWelcomeGate() ||
             prefs.getInt(KEY_WELCOME_ACCEPTED_VERSION, 0) >= WELCOME_VERSION
+        _welcomeAccepted.value = welcomed
+        val lastSeenChangelog = prefs.getInt(KEY_LAST_CHANGELOG_CODE, 0)
+        _showChangelogOnStart.value = !shouldSkipWelcomeGate() && welcomed && lastSeenChangelog < BuildConfig.VERSION_CODE
         broker = UsbBroker(this).also { it.start() }
         probeCore()
         loaders.load()
         dumps.load()
+        unlock.load()
         plans.pruneStaleStaging()
         if (shouldAutoCheckUpdates()) {
             updates.checkIfOnlineAndStale()
@@ -129,5 +149,6 @@ open class SpdhostApp : Application() {
         private const val KEY_THEME_MODE = "ui_theme_mode"
         private const val KEY_LIQUID_GLASS = "ui_liquid_glass"
         private const val KEY_WELCOME_ACCEPTED_VERSION = "welcome_accepted_version"
+        private const val KEY_LAST_CHANGELOG_CODE = "last_seen_changelog_code"
     }
 }

@@ -80,18 +80,18 @@ fun OptionsSheet(
 
             // 0. Appearance: Theme & Liquid Glass toggle
             Text("Appearance", style = MaterialTheme.typography.labelLarge)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 ThemeMode.entries.forEach { m ->
-                    FilterChip(
+                    GlassChip(
                         selected = themeMode == m,
                         onClick = { onThemeChange(m) },
-                        label = { Text(m.label) },
+                        label = m.label,
                     )
                 }
             }
             OptionToggleRow(
                 title = "Liquid glass & blur",
-                subtitle = "Translucent cards, specular edges, floating dock, and soft backdrop blur. Turn off for a flat solid UI.",
+                subtitle = "Frosted controls, specular edges, floating bars, and live backdrop blur. Turn off for pure flat AMOLED.",
                 checked = liquidGlass,
                 onCheckedChange = onLiquidGlassChange,
             )
@@ -106,12 +106,12 @@ fun OptionsSheet(
 
             // 1. Hex stub mode
             Text("No-Verify Stub (exec_addr)", style = MaterialTheme.typography.labelLarge)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 HexMode.entries.forEach { mode ->
-                    FilterChip(
+                    GlassChip(
                         selected = options.hexMode == mode,
                         onClick = { onUpdate { it.copy(hexMode = mode) } },
-                        label = { Text(mode.label) },
+                        label = mode.label,
                     )
                 }
             }
@@ -148,15 +148,15 @@ fun OptionsSheet(
 
             // 3. Timeout
             Text("USB Timeout (--timeout ms)", style = MaterialTheme.typography.labelLarge)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 SessionOptions.TIMEOUT_PRESETS.forEach { ms ->
-                    FilterChip(
+                    GlassChip(
                         selected = options.timeoutMs == ms,
                         onClick = {
                             timeoutText = ms.toString()
                             onUpdate { it.copy(timeoutMs = ms) }
                         },
-                        label = { Text(if (ms >= 1000 && ms % 1000 == 0) "${ms / 1000}s" else "${ms}ms") },
+                        label = if (ms >= 1000 && ms % 1000 == 0) "${ms / 1000}s" else "${ms}ms",
                     )
                 }
             }
@@ -182,17 +182,17 @@ fun OptionsSheet(
 
             // 4. Step size
             Text("Transfer Step Size (--step)", style = MaterialTheme.typography.labelLarge)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 SessionOptions.STEP_PRESETS.forEach { bytes ->
                     val label = when (bytes) {
                         0 -> "Auto"
                         0xf800 -> "62 KiB (0xf800)"
                         else -> "${bytes / 1024} KiB"
                     }
-                    FilterChip(
+                    GlassChip(
                         selected = options.stepBytes == bytes,
                         onClick = { onUpdate { it.copy(stepBytes = bytes) } },
-                        label = { Text(label) },
+                        label = label,
                     )
                 }
             }
@@ -203,16 +203,16 @@ fun OptionsSheet(
             Text("Default Post-Session Ending", style = MaterialTheme.typography.labelLarge)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SessionArgs.Ending.entries.forEach { en ->
-                    FilterChip(
+                    GlassChip(
                         selected = options.ending == en,
                         onClick = { onUpdate { it.copy(ending = en) } },
-                        label = { Text(en.label) },
+                        label = en.label,
                     )
                 }
             }
 
             Spacer(Modifier.height(4.dp))
-            OutlinedButton(
+            GlassOutlinedButton(
                 onClick = {
                     onReset()
                     timeoutText = SessionOptions.DEFAULT_TIMEOUT_MS.toString()

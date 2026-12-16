@@ -1,34 +1,14 @@
 package io.github.seuj09.spdhost.engine
 
+import java.io.File
 import java.util.Locale
 
 /**
- * The one place the app builds a core argv for a device session (plan P1-3,
- * E2: the argv must equal what menu.sh would run) and for offline `plan`
- * generation (P2). Pure JVM, so it is unit-tested.
+ * The single validator & builder for core argv (read-only sessions, offline
+ * `plan`, and `--confirm-plan` planned writes). Pure JVM so every rule is
+ * unit-tested without Android.
  *
- *     libspdhost.so --usb-fd-sock <app-private path> --events <path> <commands…>
- *
- * Rules enforced here, not by convention:
- *  - the socket path is a FILESYSTEM path (absolute) shorter than sun_path
- *    (108 bytes, NUL included, so at most 107);
- *  - two strict grammars in [validate]:
- *      1) Read-only mode (no `--confirm-plan`):
- *         [--timeout N] [--keep-going] [--part-xml ABS]
- *         ping
- *       | [exec_addr HEX ABS] fdl ABS HEX fdl ABS HEX
- *           ( parts ABS | ops dump ABS --preset P [--preset P…] ) [reset|power-off]
- *      2) Planned-write mode (`--confirm-plan <64 lowercase hex>`):
- *         [--timeout N] [--keep-going] [--part-xml ABS] --confirm-plan SHA64
- *         [exec_addr HEX ABS] fdl ABS HEX fdl ABS HEX parts ABS
- *         ( write-part NAME ABS
- *         | write-parts|write-parts-a|write-parts-b ABS
- *         | ops misc-reboot recovery|fastboot ABS [--expect SHA64]
- *         | ops set-active a|b ABS [--expect SHA64] [--ending reset|power-off] [--bcb recovery|fastboot]
- *         | verity 0|1 ABS
- *         | frp-reset ABS
- *         | repartition ABS ) [reset|power-off]
- *    No blanket authorization flags or raw destructive verbs are ever accepted.
+ * No blanket authorization flags are ever accepted.
  */
 object EngineArgv {
     /** sizeof(sockaddr_un.sun_path) on Linux/Android. */
@@ -36,7 +16,9 @@ object EngineArgv {
 
     /** Session verbs allowed in read-only mode. */
     val READ_ONLY_COMMANDS: Set<String> = setOf(
-        "ping", "keep_charge", "exec_addr", "exec_addr2", "fdl", "parts", "chip-uid", "ops dump", "reset", "power-off",
+        "ping", "keep_charge", "exec_addr", "exec_addr2", "fdl", "parts",
+        "partition-list", "part-size", "chip-uid", "read-part", "dump",
+        "ops dump", "reset", "power-off",
     )
 
     /** Standalone `--preset` words for `ops dump` (userdata is never offered). */
@@ -45,8 +27,19 @@ object EngineArgv {
     /** Partitions blocked from direct `write-part` in the app. */
     val WRITE_BLOCKED_PARTS: Set<String> = setOf("misc", "splloader", "persist", "frp", "userdata")
 
-    /** Safe non-critical partitions permitted for planned `erase-part` (`--confirm-plan` required). */
+    /** Safe non-critical partitions offered as quick chips for `erase-part`. */
     val SAFE_ERASE_PARTS: Set<String> = setOf("cache", "metadata")
+
+    /** Partitions permanently refused for `erase-part` (matches menu.sh + part_ops.c). */
+    val ERASE_BLOCKED_PARTS: Set<String> = setOf(
+        "persist", "splloader", "splloader_bak", "userdata", "misc", "all", "erase_all",
+    )
+
+    /** U-Boot partition names accepted in Bootloader Unlock cboot/restore flows. */
+    val UNLOCK_UBOOT_PARTS: Set<String> = setOf("uboot", "uboot_a", "uboot_b")
+
+    /** Fixed filenames permitted for single-FDL Bootloader Unlock execution. */
+    val UNLOCK_LOADER_FILES: Set<String> = setOf("spl-unlock.bin", "spl-unlock-legacy.bin")
 
     private val PART_NAME = Regex("[A-Za-z0-9_]{1,36}")
     private val HEX = Regex("0x[0-9a-fA-F]{1,16}")
@@ -62,10 +55,7 @@ object EngineArgv {
         return listOf(core, "--usb-fd-sock", sockPath, "--events", eventsPath) + commands
     }
 
-    /**
-     * Builds the offline `libspdhost.so [opts] plan <bodyCommands>` argv from
-     * an unconfirmed write command template (without `--confirm-plan`).
-     */
+    /** Builds offline `libspdhost.so [opts] plan <bodyCommands>` argv from an unconfirmed write template. */
     fun plan(core: String, templateCommands: List<String>): List<String> {
         require(core.startsWith("/")) { "core path must be absolute" }
         val (opts, body) = splitLeadingOptions(templateCommands)
@@ -74,10 +64,7 @@ object EngineArgv {
         return listOf(core) + opts + listOf("plan") + body
     }
 
-    /**
-     * Inserts `--confirm-plan <planSha256>` into a validated write template so
-     * the resulting command list matches the exact options and body that were planned.
-     */
+    /** Inserts `--confirm-plan <planSha256>` into a validated write template. */
     fun withConfirmPlan(templateCommands: List<String>, planSha256: String): List<String> {
         if (!SHA64.matches(planSha256)) throw Refused("bad --confirm-plan sha256")
         val (opts, body) = splitLeadingOptions(templateCommands)
@@ -161,39 +148,118 @@ object EngineArgv {
         hex: (Int, String) -> String,
     ) {
         var i = start
-        var fdl = 0; var stub = false; var keepCharge = false; var ended = false; var work = false
+        var fdl = 0
+        var firstFdlPath: String? = null
+        var stub = false
+        var keepCharge = false
+        var ended = false
+        var haveParts = false
+        var work = false
+        var unlockBackupSpl = false
         while (i < c.size) {
             val w = c[i]
             if (ended) throw Refused("'$w' after the ending")
             when (w) {
-                "ping" -> { if (fdl > 0 || stub || keepCharge) throw Refused("ping only as a BootROM hello"); i++ }
+                "ping" -> {
+                    if (fdl > 0 || stub || keepCharge) throw Refused("ping only as a BootROM hello")
+                    i++
+                }
                 "keep_charge" -> {
                     if (keepCharge || fdl > 0) throw Refused("keep_charge must come once, before fdl")
                     val v = at(i + 1, "0|1")
                     if (v != "0" && v != "1") throw Refused("keep_charge wants 0 or 1")
-                    keepCharge = true; i += 2
+                    keepCharge = true
+                    i += 2
                 }
                 "exec_addr", "exec_addr2" -> {
                     if (stub || fdl > 0) throw Refused("$w must come once, before fdl")
-                    hex(i + 1, "ADDR"); abs(i + 2, "STUB"); stub = true; i += 3
+                    hex(i + 1, "ADDR")
+                    abs(i + 2, "STUB")
+                    stub = true
+                    i += 3
                 }
-                "fdl" -> { if (++fdl > 2) throw Refused("more than two fdl"); abs(i + 1, "FILE"); hex(i + 2, "ADDR"); i += 3 }
-                "parts" -> { if (fdl != 2 || work) throw Refused("parts needs both fdl, once"); abs(i + 1, "FILE"); work = true; i += 2 }
-                "chip-uid" -> { if (fdl != 2 || work) throw Refused("chip-uid needs both fdl, once"); work = true; i++ }
+                "fdl" -> {
+                    if (++fdl > 2) throw Refused("more than two fdl")
+                    val p = abs(i + 1, "FILE")
+                    if (fdl == 1) firstFdlPath = p
+                    hex(i + 2, "ADDR")
+                    i += 3
+                }
+                "parts" -> {
+                    if (fdl != 2 || haveParts || work) throw Refused("parts needs both fdl, once")
+                    abs(i + 1, "FILE")
+                    haveParts = true
+                    i += 2
+                }
+                "partition-list" -> {
+                    if (fdl != 2 || haveParts || work) throw Refused("partition-list needs both fdl, once")
+                    abs(i + 1, "XML")
+                    work = true
+                    i += 2
+                }
+                "chip-uid" -> {
+                    if (fdl != 2 || work) throw Refused("chip-uid needs both fdl, once")
+                    work = true
+                    i++
+                }
+                "part-size" -> {
+                    if (fdl != 2 || work) throw Refused("part-size needs both fdl, once")
+                    val name = at(i + 1, "PARTITION")
+                    if (!PART_NAME.matches(name)) throw Refused("bad partition name: $name")
+                    work = true
+                    i += 2
+                }
+                "read-part" -> {
+                    if (fdl != 2 || work) throw Refused("read-part needs both fdl, once")
+                    val part = at(i + 1, "PARTITION")
+                    val off = at(i + 2, "OFFSET")
+                    val len = at(i + 3, "SIZE")
+                    abs(i + 4, "OUT_FILE")
+                    val isStatusRead = part == "miscdata" && off == "8192" && len == "64"
+                    val isUnlockSplRead = haveParts && part == "splloader" && off == "0" && len == "262144"
+                    if (!isStatusRead && !isUnlockSplRead) {
+                        throw Refused("read-part is restricted to lock-status or unlock splloader backup")
+                    }
+                    if (isUnlockSplRead) unlockBackupSpl = true else work = true
+                    i += 5
+                }
+                "dump" -> {
+                    // Strictly allowed only immediately after `read-part splloader 0 262144` for Unlock Step 1.
+                    if (!unlockBackupSpl || work) throw Refused("dump is only allowed as part of unlock backup")
+                    val part = at(i + 1, "PARTITION")
+                    if (part != "uboot") throw Refused("unlock backup dump only permits uboot")
+                    abs(i + 2, "DIR")
+                    work = true
+                    i += 3
+                }
                 "ops" -> {
                     if (at(i + 1, "op") != "dump") throw Refused("ops ${c[i + 1]} requires --confirm-plan")
-                    if (fdl != 2 || work) throw Refused("ops dump needs both fdl, once")
-                    abs(i + 2, "DIR"); i += 3
+                    if (fdl != 2 || haveParts || work) throw Refused("ops dump needs both fdl, once")
+                    abs(i + 2, "DIR")
+                    i += 3
                     val presets = ArrayList<String>()
-                    while (c.getOrNull(i) == "--preset") { presets += at(i + 1, "P"); i += 2 }
+                    while (c.getOrNull(i) == "--preset") {
+                        presets += at(i + 1, "P")
+                        i += 2
+                    }
                     checkPresets(presets)
                     work = true
                 }
-                "reset", "power-off" -> { if (fdl == 0) throw Refused("$w needs FDL1"); ended = true; i++ }
+                "reset", "power-off" -> {
+                    if (fdl == 0) throw Refused("$w needs FDL1")
+                    if (unlockBackupSpl && !work) throw Refused("unlock backup must include uboot dump")
+                    ended = true
+                    i++
+                }
                 else -> throw Refused("command '$w' is not allowed without --confirm-plan")
             }
         }
-        if (fdl == 1) throw Refused("only one fdl")
+        if (fdl == 1) {
+            val fname = firstFdlPath?.let { File(it).name }
+            val isUnlockSingleFdl = !haveParts && !work && !ended && fname in UNLOCK_LOADER_FILES
+            if (!isUnlockSingleFdl) throw Refused("only one fdl")
+        }
+        if (unlockBackupSpl && !work) throw Refused("unlock backup must include uboot dump")
     }
 
     private fun validatePlannedWrite(
@@ -205,7 +271,12 @@ object EngineArgv {
         sha64: (Int, String) -> String,
     ) {
         var i = start
-        var fdl = 0; var stub = false; var keepCharge = false; var haveParts = false; var haveWrite = false; var ended = false
+        var fdl = 0
+        var stub = false
+        var keepCharge = false
+        var haveParts = false
+        var haveWrite = false
+        var ended = false
         while (i < c.size) {
             val w = c[i]
             if (ended) throw Refused("'$w' after the ending")
@@ -214,46 +285,98 @@ object EngineArgv {
                     if (keepCharge || fdl > 0) throw Refused("keep_charge must come once, before fdl")
                     val v = at(i + 1, "0|1")
                     if (v != "0" && v != "1") throw Refused("keep_charge wants 0 or 1")
-                    keepCharge = true; i += 2
+                    keepCharge = true
+                    i += 2
                 }
                 "exec_addr", "exec_addr2" -> {
                     if (stub || fdl > 0) throw Refused("$w must come once, before fdl")
-                    hex(i + 1, "ADDR"); abs(i + 2, "STUB"); stub = true; i += 3
+                    hex(i + 1, "ADDR")
+                    abs(i + 2, "STUB")
+                    stub = true
+                    i += 3
                 }
                 "fdl" -> {
                     if (haveParts || ++fdl > 2) throw Refused("fdl must appear twice before parts")
-                    abs(i + 1, "FILE"); hex(i + 2, "ADDR"); i += 3
+                    abs(i + 1, "FILE")
+                    hex(i + 2, "ADDR")
+                    i += 3
                 }
                 "parts" -> {
                     if (fdl != 2 || haveParts || haveWrite) throw Refused("parts must come once after both fdl and before write")
-                    abs(i + 1, "FILE"); haveParts = true; i += 2
+                    abs(i + 1, "FILE")
+                    haveParts = true
+                    i += 2
                 }
                 "write-part" -> {
                     if (!haveParts || haveWrite) throw Refused("write-part must come once after parts")
                     val part = at(i + 1, "PARTITION")
-                    if (!writePartNameOk(part)) throw Refused("partition '$part' is blocked from direct write-part")
-                    abs(i + 2, "IMAGE")
-                    haveWrite = true; i += 3
+                    if (part == "splloader") {
+                        // Unlock Step 6 mandatory restore pair ONLY: write-part splloader SPL write-part uboot* UBOOT
+                        abs(i + 2, "SPL_IMAGE")
+                        if (at(i + 3, "write-part") != "write-part") {
+                            throw Refused("splloader write is only allowed paired with uboot restore")
+                        }
+                        val ubootPart = at(i + 4, "UBOOT_PARTITION")
+                        if (ubootPart !in UNLOCK_UBOOT_PARTS) {
+                            throw Refused("unlock restore second partition must be uboot/uboot_a/uboot_b")
+                        }
+                        abs(i + 5, "UBOOT_IMAGE")
+                        haveWrite = true
+                        i += 6
+                    } else {
+                        if (!writePartNameOk(part)) throw Refused("partition '$part' is blocked from direct write-part")
+                        abs(i + 2, "IMAGE")
+                        haveWrite = true
+                        i += 3
+                    }
+                }
+                "write-part-plain" -> {
+                    // Unlock Step 4 ONLY: flash model-specific fdl2-cboot.bin onto uboot / uboot_a / uboot_b.
+                    if (!haveParts || haveWrite) throw Refused("write-part-plain must come once after parts")
+                    val part = at(i + 1, "PARTITION")
+                    if (part !in UNLOCK_UBOOT_PARTS) {
+                        throw Refused("write-part-plain is restricted to uboot/uboot_a/uboot_b for bootloader unlock")
+                    }
+                    abs(i + 2, "CBOOT_IMAGE")
+                    haveWrite = true
+                    i += 3
+                }
+                "danger-erase" -> {
+                    // Unlock Step 3 ONLY: exact pair `danger-erase splloader_bak danger-erase splloader`.
+                    if (!haveParts || haveWrite) throw Refused("danger-erase must come once after parts")
+                    val p1 = at(i + 1, "PARTITION")
+                    if (p1 != "splloader_bak" ||
+                        c.getOrNull(i + 2) != "danger-erase" ||
+                        c.getOrNull(i + 3) != "splloader"
+                    ) {
+                        throw Refused("danger-erase is strictly restricted to the bootloader unlock splloader pair")
+                    }
+                    haveWrite = true
+                    i += 4
                 }
                 "write-parts", "write-parts-a", "write-parts-b", "write-files" -> {
                     if (!haveParts || haveWrite) throw Refused("$w must come once after parts")
                     abs(i + 1, "DIR")
-                    haveWrite = true; i += 2
+                    haveWrite = true
+                    i += 2
                 }
                 "erase-part" -> {
                     if (!haveParts || haveWrite) throw Refused("erase-part must come once after parts")
                     val part = at(i + 1, "PARTITION")
-                    if (part !in SAFE_ERASE_PARTS) {
-                        throw Refused("erase-part is restricted to ${SAFE_ERASE_PARTS.sorted().joinToString("/")} (refused '$part')")
+                    if (!erasePartNameOk(part)) {
+                        throw Refused("partition '$part' is protected and refused for erase-part")
                     }
-                    haveWrite = true; i += 2
+                    haveWrite = true
+                    i += 2
                 }
                 "ops" -> {
                     if (!haveParts || haveWrite) throw Refused("ops must come once after parts")
                     when (val sub = at(i + 1, "op")) {
                         "misc-reboot" -> {
-                            val target = at(i + 2, "recovery|fastboot")
-                            if (target != "recovery" && target != "fastboot") throw Refused("ops misc-reboot wants recovery or fastboot")
+                            val target = at(i + 2, "recovery|fastboot|wipe")
+                            if (target != "recovery" && target != "fastboot" && target != "wipe") {
+                                throw Refused("ops misc-reboot wants recovery, fastboot, or wipe")
+                            }
                             abs(i + 3, "DIR")
                             i += 4
                             var sawExpect = false
@@ -262,13 +385,14 @@ object EngineArgv {
                                     "--expect" -> {
                                         if (sawExpect) throw Refused("duplicate --expect")
                                         sha64(i + 1, "--expect SHA")
-                                        sawExpect = true; i += 2
+                                        sawExpect = true
+                                        i += 2
                                     }
                                     else -> throw Refused("unknown ops misc-reboot option '${c[i]}'")
                                 }
                             }
                             haveWrite = true
-                            ended = true // ops misc-reboot always finishes with reset
+                            ended = true
                         }
                         "set-active" -> {
                             val slot = at(i + 2, "a|b")
@@ -283,19 +407,26 @@ object EngineArgv {
                                     "--expect" -> {
                                         if (sawExpect) throw Refused("duplicate --expect")
                                         sha64(i + 1, "--expect SHA")
-                                        sawExpect = true; i += 2
+                                        sawExpect = true
+                                        i += 2
                                     }
                                     "--ending" -> {
                                         if (endingOpt != null) throw Refused("duplicate --ending")
                                         val ev = at(i + 1, "reset|power-off")
-                                        if (ev != "reset" && ev != "power-off") throw Refused("ops set-active --ending wants reset or power-off")
-                                        endingOpt = ev; i += 2
+                                        if (ev != "reset" && ev != "power-off") {
+                                            throw Refused("ops set-active --ending wants reset or power-off")
+                                        }
+                                        endingOpt = ev
+                                        i += 2
                                     }
                                     "--bcb" -> {
                                         if (bcbOpt != null) throw Refused("duplicate --bcb")
                                         val bv = at(i + 1, "recovery|fastboot")
-                                        if (bv != "recovery" && bv != "fastboot") throw Refused("ops set-active --bcb wants recovery or fastboot")
-                                        bcbOpt = bv; i += 2
+                                        if (bv != "recovery" && bv != "fastboot") {
+                                            throw Refused("ops set-active --bcb wants recovery or fastboot")
+                                        }
+                                        bcbOpt = bv
+                                        i += 2
                                     }
                                     else -> throw Refused("unknown ops set-active option '${c[i]}'")
                                 }
@@ -314,21 +445,25 @@ object EngineArgv {
                     val mode = at(i + 1, "0|1")
                     if (mode != "0" && mode != "1") throw Refused("verity wants 0 or 1")
                     abs(i + 2, "BACKUP_DIR")
-                    haveWrite = true; i += 3
+                    haveWrite = true
+                    i += 3
                 }
                 "frp-reset" -> {
                     if (!haveParts || haveWrite) throw Refused("frp-reset must come once after parts")
                     abs(i + 1, "BACKUP_FILE")
-                    haveWrite = true; i += 2
+                    haveWrite = true
+                    i += 2
                 }
                 "repartition" -> {
                     if (!haveParts || haveWrite) throw Refused("repartition must come once after parts")
                     abs(i + 1, "XML")
-                    haveWrite = true; i += 2
+                    haveWrite = true
+                    i += 2
                 }
                 "reset", "power-off" -> {
                     if (!haveWrite) throw Refused("$w must come after the write command")
-                    ended = true; i++
+                    ended = true
+                    i++
                 }
                 else -> throw Refused("command '$w' is not allowed in this build")
             }
@@ -344,27 +479,34 @@ object EngineArgv {
         for (x in p) {
             if (x in PRESET_WORDS) continue
             if (!PART_NAME.matches(x)) throw Refused("bad partition name: $x")
-            if (x.startsWith("userdata")) throw Refused("userdata is not offered by the app")
+            if (x.lowercase(Locale.US).startsWith("userdata")) throw Refused("userdata is not offered by the app")
         }
     }
 
-    /** Absolute, and no "." or ".." segment anywhere (P1-5 review note 1). */
+    /** Absolute, and no "." or ".." segment anywhere. */
     fun isCleanAbsPath(p: String): Boolean =
         p.startsWith("/") && p.split('/').none { it == "." || it == ".." }
 
-    /** The app's partition-name rule (stricter than the core's name_ok; fails closed). */
-    fun partNameOk(name: String): Boolean = PART_NAME.matches(name) && !name.lowercase(Locale.US).startsWith("userdata")
+    /** The app's partition-name rule (stricter than core name_ok; fails closed). */
+    fun partNameOk(name: String): Boolean =
+        PART_NAME.matches(name) && !name.lowercase(Locale.US).startsWith("userdata")
 
     /** Direct `write-part` target name rule: valid name and never a blocked critical partition. */
     fun writePartNameOk(name: String): Boolean {
         if (!partNameOk(name)) return false
         val low = name.lowercase(Locale.US)
         if (low in WRITE_BLOCKED_PARTS) return false
-        val base = when {
-            low.endsWith("_a") || low.endsWith("_b") -> low.dropLast(2)
-            else -> low
-        }
+        val base = if (low.endsWith("_a") || low.endsWith("_b")) low.dropLast(2) else low
         return base !in WRITE_BLOCKED_PARTS
+    }
+
+    /** Guarded `erase-part` target name rule (matches menu.sh [10]->[13] + part_ops.c). */
+    fun erasePartNameOk(name: String): Boolean {
+        if (!partNameOk(name)) return false
+        val low = name.lowercase(Locale.US)
+        if (low in ERASE_BLOCKED_PARTS) return false
+        val base = if (low.endsWith("_a") || low.endsWith("_b")) low.dropLast(2) else low
+        return base !in ERASE_BLOCKED_PARTS
     }
 
     fun checkSockPath(path: String) {

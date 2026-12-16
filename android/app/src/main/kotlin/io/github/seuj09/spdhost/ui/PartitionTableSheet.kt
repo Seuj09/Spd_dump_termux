@@ -1,0 +1,258 @@
+package io.github.seuj09.spdhost.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import io.github.seuj09.spdhost.dump.PartRow
+import io.github.seuj09.spdhost.dump.PartsTable
+import io.github.seuj09.spdhost.engine.EngineArgv
+import io.github.seuj09.spdhost.engine.formatBytes
+
+/**
+ * Full searchable Partition Table browser sheet (matches `menu.sh [4]` + `parts.sh`),
+ * showing #, name, human size, exact bytes, slot tag, fixed `splloader` entry,
+ * multi-select checkboxes for individual backup, and live `part-size` probe trigger.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PartitionTableSheet(
+    table: PartsTable,
+    tableSource: String?,
+    selectedParts: List<String>,
+    canRunSession: Boolean,
+    armPrefix: String,
+    onToggleSelect: (String) -> Unit,
+    onClearSelect: () -> Unit,
+    onDumpSelected: () -> Unit,
+    onProbeSize: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sem = LocalSpdhostColors.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var query by rememberSaveable { mutableStateOf("") }
+
+    val displayRows = remember(table) {
+        buildList {
+            if ("splloader" !in table.names) {
+                add(PartRow(0, "splloader", 256L, 262_144L))
+            }
+            addAll(table.rows)
+        }
+    }
+
+    val filtered = remember(displayRows, query) {
+        val q = query.trim()
+        if (q.isEmpty()) displayRows
+        else displayRows.filter { it.name.contains(q, ignoreCase = true) || it.index.toString() == q }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = GlassSheetShape,
+        containerColor = glassSheetContainerColor(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Partition Table (${table.rows.size})", style = MaterialTheme.typography.titleLarge)
+                    val meta = buildString {
+                        append(if (table.verified) "Verified sizes" else "Estimated sizes")
+                        if (table.isAb) append(" · A/B device")
+                        if (!tableSource.isNullOrBlank()) append(" · from $tableSource")
+                    }
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (table.verified) sem.success else sem.warning,
+                    )
+                }
+                TextButton(onClick = onDismiss) { Text("Done") }
+            }
+
+            GlassTextField(
+                value = query,
+                onValueChange = { query = it },
+                label = "Search partitions",
+                placeholder = "boot, vbmeta, super, nv…",
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                trailingIcon = if (query.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                } else null,
+            )
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 180.dp, max = 400.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                items(filtered, key = { "${it.index}-${it.name}" }) { row ->
+                    val allowed = EngineArgv.partNameOk(row.name)
+                    val selected = row.name in selectedParts
+                    val slotTag = when {
+                        row.name.endsWith("_a") -> "A"
+                        row.name.endsWith("_b") -> "B"
+                        row.index == 0 -> "FIXED"
+                        else -> null
+                    }
+                    Surface(
+                        shape = GlassInnerShape,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        } else {
+                            sem.monoSurface.copy(alpha = 0.72f)
+                        },
+                        border = glassSpecularBorder(accent = if (selected) MaterialTheme.colorScheme.primary else null),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(GlassInnerShape)
+                            .clickable(enabled = allowed) { onToggleSelect(row.name) },
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                contentDescription = null,
+                                tint = when {
+                                    !allowed -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                                    selected -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(19.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "#${row.index}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = row.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = if (allowed) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    if (slotTag != null) {
+                                        GlassPill {
+                                            Text(slotTag, style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                }
+                                val sizeStr = buildString {
+                                    append(formatBytes(row.bytes))
+                                    if (row.bytes != null) append(" (${row.bytes} B)")
+                                    if (!allowed) append(" · skipped by app")
+                                }
+                                Text(
+                                    text = sizeStr,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (row.index > 0) {
+                                TextButton(
+                                    onClick = {
+                                        onProbeSize(row.name)
+                                        onDismiss()
+                                    },
+                                    enabled = canRunSession,
+                                ) {
+                                    Text("Size")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GlassButton(
+                    onClick = {
+                        onDumpSelected()
+                        onDismiss()
+                    },
+                    enabled = canRunSession && selectedParts.isNotEmpty(),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        if (selectedParts.isEmpty()) "Tap partitions above to select"
+                        else "${armPrefix}Dump selected (${selectedParts.size})",
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                if (selectedParts.isNotEmpty()) {
+                    TextButton(onClick = onClearSelect) { Text("Clear") }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+        }
+    }
+}

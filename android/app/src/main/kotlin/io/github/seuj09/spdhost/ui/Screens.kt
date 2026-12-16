@@ -6,7 +6,14 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -38,6 +45,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -46,6 +54,7 @@ import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.TableRows
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.UploadFile
@@ -151,17 +160,9 @@ fun AppRoot(
     val snackbarHostState = remember { SnackbarHostState() }
 
     val welcomeAccepted by app.welcomeAccepted.collectAsStateWithLifecycle()
+    val showChangelogOnStart by app.showChangelogOnStart.collectAsStateWithLifecycle()
     var showSafetyReview by rememberSaveable { mutableStateOf(false) }
-
-    if (!welcomeAccepted) {
-        WelcomeGateScreen(reviewMode = false, onAccept = app::acceptWelcome)
-        return
-    }
-    if (showSafetyReview) {
-        BackHandler { showSafetyReview = false }
-        WelcomeGateScreen(reviewMode = true, onAccept = { showSafetyReview = false })
-        return
-    }
+    var showChangelogManual by rememberSaveable { mutableStateOf(false) }
 
     var tab by rememberSaveable { mutableStateOf(AppTab.DEVICE) }
     var showAbout by rememberSaveable { mutableStateOf(false) }
@@ -169,6 +170,9 @@ fun AppRoot(
     var showOptions by rememberSaveable { mutableStateOf(false) }
     var showCustomLoader by rememberSaveable { mutableStateOf(false) }
     var showPacSheet by rememberSaveable { mutableStateOf(false) }
+    var showUnlockWizard by rememberSaveable { mutableStateOf(false) }
+    var showFullTableSheet by rememberSaveable { mutableStateOf(false) }
+    var selectedDumpParts by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     var onboardingDismissed by remember {
         mutableStateOf(
             ctx.getSharedPreferences(PREFS_UI, Context.MODE_PRIVATE)
@@ -186,6 +190,7 @@ fun AppRoot(
     val armed by app.arm.armed.collectAsStateWithLifecycle()
     val planUi by app.plans.state.collectAsStateWithLifecycle()
     val updates by app.updates.state.collectAsStateWithLifecycle()
+    val unlock by app.unlock.state.collectAsStateWithLifecycle()
     val themeMode by app.themeMode.collectAsStateWithLifecycle()
     val liquidGlass by app.liquidGlass.collectAsStateWithLifecycle()
 
@@ -195,7 +200,42 @@ fun AppRoot(
 
     fun openExternalUrl(url: String) {
         runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-            .onFailure { notify("Could not open link: ${it.message}") }
+            .onFailure { notify("Couldn't open browser link") }
+    }
+
+    fun runOrArmWithLoaders(label: String, build: (List<String>, String) -> List<String>) {
+        val dir = app.dumps.dir() ?: return
+        val loaderArgs = runCatching {
+            SessionArgs.activeLoaders(app.loaders.root.absolutePath, loaders, options)
+        }.getOrElse {
+            app.engine.refused(it.message ?: "Pick a model or Custom Loaders first")
+            return
+        }
+        runCatching { build(loaderArgs, dir.absolutePath) }
+            .onSuccess { cmds ->
+                if (usb is UsbState.Opened) onStart(cmds, null)
+                else {
+                    app.arm.arm(label, cmds)
+                    notify("Armed: $label — hold boot key and plug OTG")
+                }
+            }
+            .onFailure { app.engine.refused(it.message ?: "Refused") }
+    }
+
+    fun requestUnlockPlan(title: String, build: (List<String>, String) -> List<String>) {
+        val dir = app.dumps.dir() ?: return
+        val loaderArgs = runCatching {
+            SessionArgs.activeLoaders(app.loaders.root.absolutePath, loaders, options)
+        }.getOrElse {
+            app.engine.refused(it.message ?: "Loader error")
+            return
+        }
+        val cmds = runCatching { build(loaderArgs, dir.absolutePath) }
+            .getOrElse {
+                app.engine.refused(it.message ?: "Refused")
+                return
+            }
+        app.plans.generatePlan(title, cmds, frpPart = null)
     }
 
     // Auto-start armed BROM action the instant UsbBroker opens the phone.
@@ -212,18 +252,46 @@ fun AppRoot(
         if (!engine.running) app.dumps.refresh()
     }
 
-    BackHandler(enabled = showAbout || showLogs || showOptions || showCustomLoader || showPacSheet) {
+    BackHandler(
+        enabled = showAbout || showLogs || showOptions || showCustomLoader || showPacSheet ||
+            showUnlockWizard || showFullTableSheet || showSafetyReview || showChangelogManual,
+    ) {
         showAbout = false
         showLogs = false
         showOptions = false
         showCustomLoader = false
         showPacSheet = false
+        showUnlockWizard = false
+        showFullTableSheet = false
+        showSafetyReview = false
+        showChangelogManual = false
+    }
+
+    val anyModalOpen = !welcomeAccepted || showSafetyReview || showChangelogOnStart || showChangelogManual ||
+        showLogs || showOptions || showCustomLoader || showPacSheet || showUnlockWizard ||
+        showFullTableSheet || planUi.activePlan != null
+
+    if (!welcomeAccepted) {
+        WelcomeGateScreen(reviewMode = false, onAccept = app::acceptWelcome)
+    } else if (showSafetyReview) {
+        WelcomeGateScreen(reviewMode = true, onAccept = { showSafetyReview = false })
+    } else if (showChangelogOnStart) {
+        ChangelogDialog(showAllInitially = false, onDismiss = app::dismissChangelog)
+    } else if (showChangelogManual) {
+        ChangelogDialog(showAllInitially = true, onDismiss = { showChangelogManual = false })
     }
 
     if (showLogs) {
+        val diag = buildString {
+            appendLine("Loader:  ${loaders.activeLabel ?: "none"}")
+            appendLine("Online:  ${updates.isOnline}")
+            appendLine("Table:   ${dumps.table?.rows?.size ?: 0} rows (state=${dumps.hasStateTable})")
+            appendLine("Core:    ${core?.caps?.version ?: "unknown"} (${core?.caps?.caps?.size ?: 0} caps)")
+        }
         LogsSheet(
             usbLog = usbLog,
             engine = engine,
+            diagSummary = diag,
             onClear = app.engine::clearLog,
             onNotify = ::notify,
             onDismiss = { showLogs = false },
@@ -266,6 +334,60 @@ fun AppRoot(
         )
     }
 
+    if (showUnlockWizard) {
+        UnlockWizardSheet(
+            app = app,
+            unlock = unlock,
+            loaders = loaders,
+            dumps = dumps,
+            engine = engine,
+            options = options,
+            planBusy = planUi.busy,
+            onRunReadOnly = ::runOrArmWithLoaders,
+            onRunRawSingleFdl = { label, cmds ->
+                if (usb is UsbState.Opened) onStart(cmds, null)
+                else {
+                    app.arm.arm(label, cmds)
+                    notify("Armed: $label — hold boot key and plug OTG")
+                }
+            },
+            onRequestPlan = ::requestUnlockPlan,
+            onDismiss = { showUnlockWizard = false },
+        )
+    }
+
+    if (showFullTableSheet && dumps.table != null) {
+        val canRunDump = !engine.running &&
+            EngineGate.refusal(core?.caps, BuildConfig.GIT_SHA) == null &&
+            loaders.hasActiveLoader
+        PartitionTableSheet(
+            table = dumps.table!!,
+            tableSource = dumps.tableSource,
+            selectedParts = selectedDumpParts,
+            canRunSession = canRunDump,
+            armPrefix = if (usb is UsbState.Opened) "" else "Arm: ",
+            onToggleSelect = { name ->
+                selectedDumpParts = if (name in selectedDumpParts) selectedDumpParts - name else selectedDumpParts + name
+            },
+            onClearSelect = { selectedDumpParts = emptyList() },
+            onDumpSelected = {
+                if (selectedDumpParts.isNotEmpty()) {
+                    val preset = if (selectedDumpParts.size == 1) SessionArgs.Preset.One(selectedDumpParts.first())
+                    else SessionArgs.Preset.Many(selectedDumpParts)
+                    runOrArmWithLoaders("Dump ${selectedDumpParts.size} partition(s)") { l, dir ->
+                        SessionArgs.dump(l, dir, preset, options.ending, options)
+                    }
+                }
+            },
+            onProbeSize = { name ->
+                runOrArmWithLoaders("part-size $name") { l, dir ->
+                    SessionArgs.partSize(l, dir, name, options.ending, options)
+                }
+            },
+            onDismiss = { showFullTableSheet = false },
+        )
+    }
+
     planUi.activePlan?.let { pending ->
         PlanDialog(
             pending = pending,
@@ -287,36 +409,32 @@ fun AppRoot(
 
     SpdhostBackdrop {
         Scaffold(
+            modifier = Modifier.modalBlurBackdrop(anyModalOpen),
             containerColor = Color.Transparent,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 Column {
-                    TopAppBar(
-                        colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = when {
-                                glass -> Color.Transparent
-                                isAmoled -> Color.Black
-                                else -> MaterialTheme.colorScheme.surface
-                            },
-                            titleContentColor = MaterialTheme.colorScheme.onSurface,
-                            actionIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        ),
-                        navigationIcon = {
-                            if (showAbout) {
-                                IconButton(onClick = { showAbout = false }) {
-                                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                                }
-                            }
-                        },
+                    GlassTopBar(
                         title = {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                if (!showAbout) {
-                                    BrandLogo(size = 28.dp)
+                                if (showAbout) {
+                                    IconButton(
+                                        onClick = { showAbout = false },
+                                        modifier = Modifier.size(34.dp),
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                                    }
+                                } else {
+                                    BrandLogo(size = 26.dp)
                                 }
-                                Text(if (showAbout) "About" else "spdhost")
+                                Text(
+                                    text = if (showAbout) "About" else "spdhost",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
                                 if (!showAbout) UsbBadge(usb)
                             }
                         },
@@ -503,52 +621,76 @@ fun AppRoot(
                         onRetryCore = app::probeCore,
                         onCheckUpdates = app.updates::checkNow,
                         onReviewSafety = { showSafetyReview = true },
+                        onOpenChangelog = { showChangelogManual = true },
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {
-                    when (tab) {
-                        AppTab.DEVICE -> DeviceDumpTab(
-                            app = app,
-                            usb = usb,
-                            core = core,
-                            engine = engine,
-                            loaders = loaders,
-                            dumps = dumps,
-                            options = options,
-                            updates = updates,
-                            showOnboarding = !onboardingDismissed,
-                            onDismissOnboarding = {
-                                onboardingDismissed = true
-                                ctx.getSharedPreferences(PREFS_UI, Context.MODE_PRIVATE)
-                                    .edit().putBoolean(KEY_ONBOARDING_DISMISSED, true).apply()
-                            },
-                            onStart = onStart,
-                            onStop = onStop,
-                            onImport = onImport,
-                            onOpenCustomLoader = { showCustomLoader = true },
-                            onOpenOptions = { showOptions = true },
-                            onNotify = ::notify,
-                            modifier = Modifier.weight(1f),
-                        )
-                        AppTab.FLASH -> FlashTab(
-                            app = app,
-                            dumps = dumps,
-                            engine = engine,
-                            core = core,
-                            loaders = loaders,
-                            options = options,
-                            planUi = planUi,
-                            onGoToDevice = { tab = AppTab.DEVICE },
-                            modifier = Modifier.weight(1f),
-                        )
-                        AppTab.DUMPS -> DumpsTab(
-                            app = app,
-                            dumps = dumps,
-                            engine = engine,
-                            onOpenPac = { showPacSheet = true },
-                            onGoToDevice = { tab = AppTab.DEVICE },
-                            modifier = Modifier.weight(1f),
-                        )
+                    AnimatedContent(
+                        targetState = tab,
+                        transitionSpec = {
+                            (fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 28 }) togetherWith
+                                (fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it / 36 })
+                        },
+                        modifier = Modifier.weight(1f),
+                        label = "tabSwitch",
+                    ) { activeTab ->
+                        when (activeTab) {
+                            AppTab.DEVICE -> DeviceDumpTab(
+                                app = app,
+                                usb = usb,
+                                core = core,
+                                engine = engine,
+                                loaders = loaders,
+                                dumps = dumps,
+                                options = options,
+                                updates = updates,
+                                selectedParts = selectedDumpParts,
+                                onSelectedPartsChange = { selectedDumpParts = it },
+                                onOpenFullTable = { showFullTableSheet = true },
+                                showOnboarding = !onboardingDismissed,
+                                onDismissOnboarding = {
+                                    onboardingDismissed = true
+                                    ctx.getSharedPreferences(PREFS_UI, Context.MODE_PRIVATE)
+                                        .edit().putBoolean(KEY_ONBOARDING_DISMISSED, true).apply()
+                                },
+                                onStart = onStart,
+                                onStop = onStop,
+                                onImport = onImport,
+                                onOpenCustomLoader = { showCustomLoader = true },
+                                onOpenOptions = { showOptions = true },
+                                onNotify = ::notify,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            AppTab.FLASH -> FlashTab(
+                                app = app,
+                                dumps = dumps,
+                                engine = engine,
+                                usb = usb,
+                                core = core,
+                                loaders = loaders,
+                                options = options,
+                                planUi = planUi,
+                                unlock = unlock,
+                                onStart = onStart,
+                                onOpenUnlockWizard = { showUnlockWizard = true },
+                                onGoToDevice = { tab = AppTab.DEVICE },
+                                onNotify = ::notify,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            AppTab.DUMPS -> DumpsTab(
+                                app = app,
+                                dumps = dumps,
+                                engine = engine,
+                                onOpenPac = { showPacSheet = true },
+                                onGoToDevice = { tab = AppTab.DEVICE },
+                                onFlashImage = { file, name ->
+                                    app.plans.stageLocalImage(file, name)
+                                    tab = AppTab.FLASH
+                                    notify("Staged $name on Flash tab")
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
                     }
                 }
             }
@@ -596,6 +738,9 @@ private fun DeviceDumpTab(
     dumps: DumpState,
     options: SessionOptions,
     updates: UpdateState,
+    selectedParts: List<String>,
+    onSelectedPartsChange: (List<String>) -> Unit,
+    onOpenFullTable: () -> Unit,
     showOnboarding: Boolean,
     onDismissOnboarding: () -> Unit,
     onStart: (List<String>, String?) -> Unit,
@@ -664,6 +809,9 @@ private fun DeviceDumpTab(
             core = core,
             loaders = loaders,
             options = options,
+            selectedParts = selectedParts,
+            onSelectedPartsChange = onSelectedPartsChange,
+            onOpenFullTable = onOpenFullTable,
             onStart = onStart,
             onNotify = onNotify,
         )
@@ -762,16 +910,16 @@ private fun UsbCard(s: UsbState, broker: UsbBroker, engineRunning: Boolean) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             when (s) {
                 is UsbState.Found, is UsbState.Denied, is UsbState.PermissionRequested ->
-                    Button(onClick = broker::requestPermission) {
+                    GlassButton(onClick = broker::requestPermission) {
                         Text(if (s is UsbState.PermissionRequested) "Retry Grant USB" else "Grant USB")
                     }
                 is UsbState.Granted, is UsbState.OpenFailed ->
-                    Button(onClick = broker::open) { Text("Open") }
+                    GlassButton(onClick = broker::open) { Text("Open") }
                 is UsbState.Opened ->
-                    OutlinedButton(onClick = broker::close, enabled = !engineRunning) { Text("Close") }
+                    GlassOutlinedButton(onClick = broker::close, enabled = !engineRunning) { Text("Close") }
                 else -> Unit
             }
-            OutlinedButton(onClick = broker::userRescan, enabled = !engineRunning) {
+            GlassOutlinedButton(onClick = broker::userRescan, enabled = !engineRunning) {
                 Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.size(4.dp))
                 Text("Rescan")
@@ -806,14 +954,16 @@ private fun SessionProgressCard(
         badge = if (e.running) "Active" else null,
     ) {
         val gate = EngineGate.refusal(core?.caps, BuildConfig.GIT_SHA)
+        val okCount = e.view.files.count { it.state == "ok" }
         val (text, color) = when {
-            e.stopping -> "Stopping (SIGINT sent)…" to sem.warning
+            e.stopping -> "Stopping session…" to sem.warning
             e.running -> e.view.notificationText() to sem.info
-            e.refusal != null && e.lastRc == null -> "Refused: ${e.refusal}" to sem.danger
-            e.lastRc != null -> "Last run exited rc=${e.lastRc}" to if (e.lastRc == 0) sem.success else sem.danger
-            gate != null -> "Caps gate: $gate" to sem.danger
+            e.refusal != null && e.lastRc == null -> e.refusal to sem.danger
+            e.lastRc != null -> UserMessages.sessionSummary(e.lastRc, stopped = false, logTail = e.log, okFiles = okCount) to
+                if (e.lastRc == 0) sem.success else sem.danger
+            gate != null -> "Core check failed: $gate" to sem.danger
             usb !is UsbState.Opened -> "Unplugged — tap any action to Arm & Wait" to MaterialTheme.colorScheme.onSurfaceVariant
-            else -> "Ready" to sem.success
+            else -> "Connected & ready" to sem.success
         }
         Text(text, color = color, fontWeight = FontWeight.Bold)
 
@@ -842,7 +992,7 @@ private fun SessionProgressCard(
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             val canTrigger = !e.running && gate == null
-            Button(
+            GlassButton(
                 onClick = {
                     val cmds = SessionArgs.hello(options)
                     if (usb is UsbState.Opened) onStart(cmds, null)
@@ -857,13 +1007,33 @@ private fun SessionProgressCard(
                 Spacer(Modifier.size(4.dp))
                 Text(if (usb is UsbState.Opened) "Hello (ping)" else "Arm Hello")
             }
-            OutlinedButton(
+            GlassOutlinedButton(
+                onClick = {
+                    val dir = app.dumps.dir() ?: return@GlassOutlinedButton
+                    val loaderArgs = runCatching {
+                        SessionArgs.activeLoaders(app.loaders.root.absolutePath, loaders, options)
+                    }.getOrElse { app.engine.refused(it.message ?: "Pick a model first"); return@GlassOutlinedButton }
+                    val cmds = runCatching { SessionArgs.smokeTest(loaderArgs, dir.absolutePath, options.ending, options) }
+                        .getOrElse { app.engine.refused(it.message ?: "Refused"); return@GlassOutlinedButton }
+                    if (usb is UsbState.Opened) onStart(cmds, null)
+                    else {
+                        app.arm.arm("Smoke Test (parts + chip-uid)", cmds)
+                        onNotify("Armed Smoke Test — plug phone now")
+                    }
+                },
+                enabled = canTrigger && loaders.hasActiveLoader,
+            ) {
+                Icon(Icons.Rounded.HealthAndSafety, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.size(4.dp))
+                Text(if (usb is UsbState.Opened) "Smoke Test" else "Arm Smoke Test")
+            }
+            GlassOutlinedButton(
                 onClick = {
                     val loaderArgs = runCatching {
                         SessionArgs.activeLoaders(app.loaders.root.absolutePath, loaders, options)
-                    }.getOrElse { app.engine.refused(it.message ?: "loader error"); return@OutlinedButton }
+                    }.getOrElse { app.engine.refused(it.message ?: "loader error"); return@GlassOutlinedButton }
                     val cmds = runCatching { SessionArgs.chipUid(loaderArgs, options.ending, options) }
-                        .getOrElse { app.engine.refused(it.message ?: "refused"); return@OutlinedButton }
+                        .getOrElse { app.engine.refused(it.message ?: "refused"); return@GlassOutlinedButton }
                     if (usb is UsbState.Opened) onStart(cmds, null)
                     else {
                         app.arm.arm("Read Chip UID", cmds)
@@ -876,7 +1046,7 @@ private fun SessionProgressCard(
                 Spacer(Modifier.size(4.dp))
                 Text(if (usb is UsbState.Opened) "Chip UID" else "Arm Chip UID")
             }
-            OutlinedButton(onClick = onStop, enabled = e.running && !e.stopping) {
+            GlassOutlinedButton(onClick = onStop, enabled = e.running && !e.stopping) {
                 Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.size(4.dp))
                 Text("Stop")
@@ -1027,7 +1197,7 @@ private fun LoaderCard(
         // Primary actions: Online FDL Update, Offline SAF Zip Import, or Custom Loaders (BYO)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (updates.isOnline) {
-                Button(onClick = onDownloadOnline, enabled = !s.busy && !updates.checking) {
+                GlassButton(onClick = onDownloadOnline, enabled = !s.busy && !updates.checking) {
                     Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.size(6.dp))
                     Text(
@@ -1036,16 +1206,17 @@ private fun LoaderCard(
                             s.index == null -> "Download Online"
                             hasOnlineUpdate -> "Update Online (${updates.latest?.tagName ?: "new"})"
                             else -> "Re-sync Online"
-                        }
+                        },
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
             }
-            OutlinedButton(onClick = onImport, enabled = !s.busy) {
+            GlassOutlinedButton(onClick = onImport, enabled = !s.busy) {
                 Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.size(6.dp))
                 Text("Offline ZIP (SAF)")
             }
-            OutlinedButton(onClick = onOpenCustom, enabled = !s.busy) {
+            GlassOutlinedButton(onClick = onOpenCustom, enabled = !s.busy) {
                 Icon(Icons.Rounded.Build, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.size(6.dp))
                 Text(if (s.custom != null) "Edit Custom (BYO)" else "Custom (BYO)")
@@ -1055,15 +1226,15 @@ private fun LoaderCard(
         // Quick switch between Installed Pack & Custom when both exist
         if (s.custom != null && s.index != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
+                GlassChip(
                     selected = !s.useCustom,
                     onClick = { onSelectCustom(false) },
-                    label = { Text(if (s.packSource == PackSource.ONLINE_RELEASE) "Online pack" else "Pinned pack") },
+                    label = if (s.packSource == PackSource.ONLINE_RELEASE) "Online pack" else "Pinned pack",
                 )
-                FilterChip(
+                GlassChip(
                     selected = s.useCustom,
                     onClick = { onSelectCustom(true) },
-                    label = { Text("Custom (${s.custom.label})") },
+                    label = "Custom (${s.custom.label})",
                 )
             }
         }
@@ -1212,27 +1383,31 @@ private fun DumpCard(
     core: CoreProbe?,
     loaders: LoaderState,
     options: SessionOptions,
+    selectedParts: List<String>,
+    onSelectedPartsChange: (List<String>) -> Unit,
+    onOpenFullTable: () -> Unit,
     onStart: (List<String>, String?) -> Unit,
     onNotify: (String) -> Unit,
 ) {
+    val sem = LocalSpdhostColors.current
     val ending = options.ending
     Section(
         title = "Partition Table & Backup",
         icon = Icons.Rounded.Save,
         badge = d.table?.let { "${it.rows.size} parts" },
     ) {
-        var selectedParts by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
         var showTable by rememberSaveable { mutableStateOf(false) }
         var partFilter by rememberSaveable { mutableStateOf("") }
+        var manualPartInput by rememberSaveable { mutableStateOf("") }
         var showJson by rememberSaveable { mutableStateOf(false) }
 
         val caps = core?.caps?.caps.orEmpty()
         val gate = EngineGate.refusal(core?.caps, BuildConfig.GIT_SHA)
         val why = when {
             e.running -> "A session is running"
-            gate != null -> "Caps gate: $gate"
+            gate != null -> "Core check failed: $gate"
             !loaders.hasActiveLoader -> "Pick a model or configure Custom Loaders above first"
-            "ops-dump" !in caps -> "This core lacks ops-dump cap"
+            "ops-dump" !in caps -> "This core lacks ops-dump support"
             else -> null
         }
 
@@ -1243,10 +1418,10 @@ private fun DumpCard(
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SessionArgs.Ending.entries.forEach { en ->
-                FilterChip(
+                GlassChip(
                     selected = en == ending,
                     onClick = { app.options.update { it.copy(ending = en) } },
-                    label = { Text(en.label) },
+                    label = en.label,
                 )
             }
         }
@@ -1254,7 +1429,7 @@ private fun DumpCard(
         fun runOrArm(label: String, build: (List<String>, String) -> List<String>) {
             val dir = app.dumps.dir() ?: return
             val l = runCatching { SessionArgs.activeLoaders(app.loaders.root.absolutePath, loaders, options) }
-                .getOrElse { app.engine.refused(it.message ?: "loader error"); return }
+                .getOrElse { app.engine.refused(it.message ?: "Pick a model first"); return }
             runCatching { build(l, dir.absolutePath) }
                 .onSuccess { cmds ->
                     if (usb is UsbState.Opened) onStart(cmds, null)
@@ -1263,18 +1438,165 @@ private fun DumpCard(
                         onNotify("Armed: $label — plug phone in BROM mode")
                     }
                 }
-                .onFailure { app.engine.refused(it.message ?: "refused") }
+                .onFailure { app.engine.refused(it.message ?: "Refused") }
         }
 
         val prefix = if (usb is UsbState.Opened) "" else "Arm: "
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Button(
+            GlassButton(
                 onClick = { runOrArm("Read partition table") { l, dir -> SessionArgs.parts(l, dir, ending, options) } },
                 enabled = why == null,
-            ) { Text("${prefix}Read partition table") }
-            OutlinedButton(onClick = { app.dumps.newFolder() }, enabled = !e.running) { Text("New folder") }
+            ) { Text("${prefix}Read partition table", fontWeight = FontWeight.SemiBold) }
+            GlassOutlinedButton(onClick = { app.dumps.newFolder() }, enabled = !e.running) { Text("New folder") }
         }
 
+        // Always-available Individual / Multi-Partition Backup (works before or after reading table)
+        HorizontalDivider(Modifier.padding(vertical = 2.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        Text("Individual Partition Backup", style = MaterialTheme.typography.labelLarge)
+        Text(
+            "Type one or more partition names (space or comma separated), or pick from the table below.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        val typedNames = manualPartInput
+            .split(Regex("""[\s,]+"""))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        val invalidTyped = typedNames.filter { !EngineArgv.partNameOk(it) }
+        GlassTextField(
+            value = manualPartInput,
+            onValueChange = { manualPartInput = it },
+            label = "Partition name(s)",
+            placeholder = "boot_a vbmeta_a splloader",
+            trailingIcon = if (manualPartInput.isNotEmpty()) {
+                { TextButton(onClick = { manualPartInput = "" }) { Text("Clear") } }
+            } else null,
+        )
+        if (invalidTyped.isNotEmpty()) {
+            Text(
+                "Invalid or skipped name(s): ${invalidTyped.joinToString(", ")}",
+                style = MaterialTheme.typography.bodySmall,
+                color = sem.danger,
+            )
+        }
+        if (typedNames.isNotEmpty() && invalidTyped.isEmpty()) {
+            GlassButton(
+                onClick = {
+                    val preset = if (typedNames.size == 1) SessionArgs.Preset.One(typedNames.first())
+                    else SessionArgs.Preset.Many(typedNames)
+                    runOrArm("Dump ${typedNames.joinToString(", ")}") { l, dir ->
+                        SessionArgs.dump(l, dir, preset, ending, options)
+                    }
+                },
+                enabled = why == null,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("${prefix}Dump ${typedNames.size} named partition(s)", fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        // Partition Table viewer & picker
+        val table = d.table
+        LaunchedEffect(table) {
+            val valid = (table?.names.orEmpty()) + "splloader"
+            val filtered = selectedParts.filter { it in valid }
+            if (filtered != selectedParts) onSelectedPartsChange(filtered)
+        }
+        if (table != null) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Table: ${table.rows.size} rows · " + if (table.verified) "verified" else "ESTIMATE",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (table.verified) sem.success else sem.warning,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    TextButton(onClick = onOpenFullTable) {
+                        Icon(Icons.Rounded.TableRows, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(4.dp))
+                        Text("Full table")
+                    }
+                    TextButton(onClick = { showTable = !showTable }) {
+                        Text(if (showTable) "Hide" else "Quick pick")
+                    }
+                    TextButton(onClick = { showJson = !showJson }) {
+                        Text(if (showJson) "Hide JSON" else "JSON")
+                    }
+                }
+            }
+            GlassReveal(visible = showJson) { Mono(table.toJson()) }
+            GlassReveal(visible = showTable) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GlassTextField(
+                        value = partFilter,
+                        onValueChange = { partFilter = it },
+                        label = "Filter partitions",
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    )
+                    val rows = table.rows.filter {
+                        !it.name.startsWith("userdata") &&
+                            (partFilter.isBlank() || it.name.contains(partFilter, ignoreCase = true))
+                    }
+                    val visible = if (partFilter.isBlank()) rows.take(DUMP_PART_LIMIT) else rows
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if ("splloader" !in table.names && (partFilter.isBlank() || "splloader".contains(partFilter, ignoreCase = true))) {
+                            val picked = "splloader" in selectedParts
+                            GlassChip(
+                                selected = picked,
+                                onClick = {
+                                    onSelectedPartsChange(if (picked) selectedParts - "splloader" else selectedParts + "splloader")
+                                },
+                                label = "splloader (256 KiB)",
+                            )
+                        }
+                        visible.forEach { r ->
+                            val allowed = EngineArgv.partNameOk(r.name)
+                            val picked = r.name in selectedParts
+                            GlassChip(
+                                selected = picked,
+                                enabled = allowed,
+                                onClick = {
+                                    onSelectedPartsChange(if (picked) selectedParts - r.name else selectedParts + r.name)
+                                },
+                                label = "${r.name} (${formatBytes(r.bytes)})",
+                            )
+                        }
+                    }
+                    val hiddenCount = rows.size - visible.size
+                    if (hiddenCount > 0) {
+                        Text(
+                            "+$hiddenCount more — filter above or open Full table",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            if (selectedParts.isNotEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    GlassButton(
+                        onClick = {
+                            val preset = if (selectedParts.size == 1) SessionArgs.Preset.One(selectedParts.first())
+                            else SessionArgs.Preset.Many(selectedParts)
+                            runOrArm("Dump ${selectedParts.size} partition(s)") { l, dir ->
+                                SessionArgs.dump(l, dir, preset, ending, options)
+                            }
+                        },
+                        enabled = why == null,
+                    ) {
+                        Text("${prefix}Dump selected (${selectedParts.size})", fontWeight = FontWeight.SemiBold)
+                    }
+                    TextButton(onClick = { onSelectedPartsChange(emptyList()) }) { Text("Clear") }
+                }
+            }
+        }
+
+        HorizontalDivider(Modifier.padding(vertical = 2.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
         Text("Backup Presets", style = MaterialTheme.typography.labelLarge)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             DUMP_PRESETS.forEach { p ->
@@ -1283,16 +1605,12 @@ private fun DumpCard(
                 val accent = if (p.primary) MaterialTheme.colorScheme.primary else null
                 Surface(
                     color = when {
-                        accent != null -> accent.copy(alpha = if (isDark) 0.11f else 0.09f)
-                        glass && isDark -> Color.White.copy(alpha = 0.045f)
+                        accent != null -> accent.copy(alpha = if (isDark) 0.13f else 0.10f)
+                        glass && isDark -> Color.White.copy(alpha = 0.055f)
                         else -> MaterialTheme.colorScheme.surfaceContainerHigh
                     },
                     shape = GlassInnerShape,
-                    border = BorderStroke(
-                        1.dp,
-                        accent?.copy(alpha = 0.28f)
-                            ?: if (glass && isDark) Color.White.copy(alpha = 0.08f) else MaterialTheme.colorScheme.outlineVariant,
-                    ),
+                    border = glassSpecularBorder(accent = accent),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
@@ -1309,100 +1627,17 @@ private fun DumpCard(
                             )
                         }
                         if (p.primary) {
-                            Button(
+                            GlassButton(
                                 onClick = { runOrArm(p.armLabel) { l, dir -> SessionArgs.dump(l, dir, p.preset, ending, options) } },
                                 enabled = why == null,
-                            ) { Text("${prefix}Run") }
+                            ) { Text("${prefix}Run", fontWeight = FontWeight.SemiBold) }
                         } else {
-                            OutlinedButton(
+                            GlassOutlinedButton(
                                 onClick = { runOrArm(p.armLabel) { l, dir -> SessionArgs.dump(l, dir, p.preset, ending, options) } },
                                 enabled = why == null,
                             ) { Text("${prefix}Run") }
                         }
                     }
-                }
-            }
-        }
-
-        val table = d.table
-        LaunchedEffect(d.dir, table) {
-            val valid = table?.names.orEmpty()
-            selectedParts = selectedParts.filter { it in valid }
-        }
-        if (table != null) {
-            HorizontalDivider(Modifier.padding(vertical = 4.dp))
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "Table: ${table.rows.size} rows · " + if (table.verified) "verified" else "ESTIMATE",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = { showTable = !showTable }) {
-                        Text(if (showTable) "Hide list" else "Select partitions")
-                    }
-                    TextButton(onClick = { showJson = !showJson }) {
-                        Text(if (showJson) "Hide JSON" else "JSON")
-                    }
-                }
-            }
-            if (showJson) Mono(table.toJson())
-            if (showTable) {
-                OutlinedTextField(
-                    value = partFilter,
-                    onValueChange = { partFilter = it },
-                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                    label = { Text("Search partitions") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                val rows = table.rows.filter {
-                    !it.name.startsWith("userdata") &&
-                        (partFilter.isBlank() || it.name.contains(partFilter, ignoreCase = true))
-                }
-                val visible = if (partFilter.isBlank()) rows.take(DUMP_PART_LIMIT) else rows
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    visible.forEach { r ->
-                        val allowed = EngineArgv.partNameOk(r.name)
-                        val picked = r.name in selectedParts
-                        FilterChip(
-                            selected = picked,
-                            enabled = allowed,
-                            onClick = {
-                                selectedParts = if (picked) selectedParts - r.name else selectedParts + r.name
-                            },
-                            label = { Text("${r.name} (${formatBytes(r.bytes)})") },
-                        )
-                    }
-                }
-                val hiddenCount = rows.size - visible.size
-                if (hiddenCount > 0) {
-                    Text(
-                        "+$hiddenCount more partitions — search to filter",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            if (selectedParts.isNotEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = {
-                            val preset = if (selectedParts.size == 1) SessionArgs.Preset.One(selectedParts.first())
-                            else SessionArgs.Preset.Many(selectedParts)
-                            runOrArm("Dump ${selectedParts.size} partition(s)") { l, dir ->
-                                SessionArgs.dump(l, dir, preset, ending, options)
-                            }
-                        },
-                        enabled = why == null,
-                    ) {
-                        Text("${prefix}Dump selected (${selectedParts.size})")
-                    }
-                    TextButton(onClick = { selectedParts = emptyList() }) { Text("Clear") }
                 }
             }
         }

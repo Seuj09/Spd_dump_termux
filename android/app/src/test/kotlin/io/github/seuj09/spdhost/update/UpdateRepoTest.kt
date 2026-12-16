@@ -92,10 +92,11 @@ class UpdateRepoTest {
         repo.dismissAppUpdate("1.2.0")
         assertFalse(repo.state.value.showAppUpdateBanner)
 
-        // Offline manual check reports clean offline message without calling HTTP.
+        // Offline manual check reports clean friendly offline message without calling HTTP.
         online = false
         repo.checkNow()
         assertEquals(3, calls)
-        assertTrue(repo.state.value.error.orEmpty().contains("Offline"))
+        assertTrue(repo.state.value.error.orEmpty().contains("offline", ignoreCase = true))
+        assertTrue(repo.state.value.error.orEmpty().contains("internet", ignoreCase = true))
     }
 }
