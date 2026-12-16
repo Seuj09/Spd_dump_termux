@@ -102,6 +102,19 @@ android {
             // Tests read src/main files (manifest, device_filter.xml,
             // sources) relative to the module dir.
             it.workingDir = projectDir
+            // Use Google's Maven Central GCS mirror by default so Robolectric's
+            // MavenArtifactFetcher does not flake on repo1.maven.org rate limits.
+            it.systemProperty(
+                "robolectric.dependency.repo.url",
+                System.getProperty(
+                    "robolectric.dependency.repo.url",
+                    "https://maven-central.storage-download.googleapis.com/maven2",
+                ),
+            )
+            it.systemProperty(
+                "robolectric.dependency.repo.id",
+                System.getProperty("robolectric.dependency.repo.id", "maven-central-gcs"),
+            )
         }
     }
 }
