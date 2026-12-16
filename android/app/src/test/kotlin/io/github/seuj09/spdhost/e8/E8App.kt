@@ -10,6 +10,9 @@ import org.robolectric.Shadows.shadowOf
  * not, so grant it before SpdhostApp.onCreate starts the broker.
  */
 class E8App : SpdhostApp() {
+    override fun shouldAutoCheckUpdates(): Boolean = false
+    override fun shouldSkipWelcomeGate(): Boolean = true
+
     override fun onCreate() {
         shadowOf(this).grantPermissions("$packageName.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
         super.onCreate()

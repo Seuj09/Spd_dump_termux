@@ -94,9 +94,11 @@ fun LogsSheet(
         scroll.scrollTo(scroll.maxValue)
     }
 
+    val isAmoled = LocalIsAmoled.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        containerColor = if (isAmoled) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surface,
     ) {
         Column(
             modifier = Modifier

@@ -21,9 +21,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+enum class ThemeMode(val key: String, val label: String) {
+    AMOLED("amoled", "AMOLED"),
+    DARK("dark", "Dark"),
+    LIGHT("light", "Light"),
+    SYSTEM("system", "System");
+
+    companion object {
+        fun fromKey(raw: String?): ThemeMode =
+            entries.firstOrNull { it.key == raw } ?: AMOLED
+    }
+}
+
 /**
- * Semantic status palette tuned for both Light and Dark themes so no UI screen
- * ever hardcodes light-only hex colors.
+ * Semantic status palette tuned for Light, Dark, and true-black AMOLED themes so
+ * no UI screen ever hardcodes light-only hex colors.
  */
 @Immutable
 data class SpdhostSemanticColors(
@@ -43,6 +55,8 @@ data class SpdhostSemanticColors(
     val onDanger: Color,
     val dangerContainer: Color,
     val onDangerContainer: Color,
+    val monoSurface: Color,
+    val monoBorder: Color,
 )
 
 private val LightSemanticColors = SpdhostSemanticColors(
@@ -62,6 +76,8 @@ private val LightSemanticColors = SpdhostSemanticColors(
     onDanger = Color(0xFFFFFFFF),
     dangerContainer = Color(0xFFFEE2E2),
     onDangerContainer = Color(0xFF5C0A0A),
+    monoSurface = Color(0xFFF1F5F2),
+    monoBorder = Color(0xFFD2DDD5),
 )
 
 private val DarkSemanticColors = SpdhostSemanticColors(
@@ -81,23 +97,48 @@ private val DarkSemanticColors = SpdhostSemanticColors(
     onDanger = Color(0xFF5F0A0A),
     dangerContainer = Color(0xFF5A1616),
     onDangerContainer = Color(0xFFFFCDD2),
+    monoSurface = Color(0xFF161D19),
+    monoBorder = Color(0xFF2B3630),
 )
 
-val LocalSpdhostColors = staticCompositionLocalOf { LightSemanticColors }
+private val AmoledSemanticColors = SpdhostSemanticColors(
+    success = Color(0xFF4ADE80),
+    onSuccess = Color(0xFF002910),
+    successContainer = Color(0xFF0A2614),
+    onSuccessContainer = Color(0xFFBBF7D0),
+    warning = Color(0xFFFBBF24),
+    onWarning = Color(0xFF331D00),
+    warningContainer = Color(0xFF281904),
+    onWarningContainer = Color(0xFFFDE68A),
+    info = Color(0xFF60A5FA),
+    onInfo = Color(0xFF002447),
+    infoContainer = Color(0xFF091D36),
+    onInfoContainer = Color(0xFFBFDBFE),
+    danger = Color(0xFFF87171),
+    onDanger = Color(0xFF3D0609),
+    dangerContainer = Color(0xFF2B0A0D),
+    onDangerContainer = Color(0xFFFECACA),
+    monoSurface = Color(0xFF050806),
+    monoBorder = Color(0xFF1D2B22),
+)
+
+val LocalSpdhostColors = staticCompositionLocalOf { AmoledSemanticColors }
+val LocalIsAmoled = staticCompositionLocalOf { true }
+val LocalIsDarkTheme = staticCompositionLocalOf { true }
 
 private val LightScheme = lightColorScheme(
-    primary = Color(0xFF1B5E20),
+    primary = Color(0xFF15803D),
     onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFC8E6C9),
-    onPrimaryContainer = Color(0xFF072B0B),
-    secondary = Color(0xFF435E46),
+    primaryContainer = Color(0xFFDCFCE7),
+    onPrimaryContainer = Color(0xFF052E16),
+    secondary = Color(0xFF3F5E48),
     onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFD5E8D6),
-    onSecondaryContainer = Color(0xFF132917),
-    tertiary = Color(0xFF1565C0),
+    secondaryContainer = Color(0xFFD8E9DC),
+    onSecondaryContainer = Color(0xFF112618),
+    tertiary = Color(0xFF1D4ED8),
     onTertiary = Color(0xFFFFFFFF),
-    tertiaryContainer = Color(0xFFD6E6FB),
-    onTertiaryContainer = Color(0xFF0A3061),
+    tertiaryContainer = Color(0xFFDBEAFE),
+    onTertiaryContainer = Color(0xFF0C2352),
     error = Color(0xFFB91C1C),
     errorContainer = Color(0xFFFEE2E2),
     onErrorContainer = Color(0xFF5C0A0A),
@@ -121,13 +162,55 @@ private val DarkScheme = darkColorScheme(
     onErrorContainer = Color(0xFFFFCDD2),
 )
 
+/**
+ * True-black AMOLED color scheme: `#000000` canvas, ultra-dark elevated card
+ * tiers with subtle emerald-tinted outlines, and vivid accessible accents.
+ */
+private val AmoledScheme = darkColorScheme(
+    primary = Color(0xFF4ADE80),
+    onPrimary = Color(0xFF002910),
+    primaryContainer = Color(0xFF0C2E19),
+    onPrimaryContainer = Color(0xFFBBF7D0),
+    secondary = Color(0xFF86EFAC),
+    onSecondary = Color(0xFF052E16),
+    secondaryContainer = Color(0xFF12231A),
+    onSecondaryContainer = Color(0xFFD1FAE5),
+    tertiary = Color(0xFF60A5FA),
+    onTertiary = Color(0xFF002247),
+    tertiaryContainer = Color(0xFF0B223D),
+    onTertiaryContainer = Color(0xFFBFDBFE),
+    background = Color(0xFF000000),
+    onBackground = Color(0xFFF1F5F2),
+    surface = Color(0xFF000000),
+    onSurface = Color(0xFFF1F5F2),
+    surfaceVariant = Color(0xFF121815),
+    onSurfaceVariant = Color(0xFF9CAFA2),
+    surfaceContainerLowest = Color(0xFF000000),
+    surfaceContainerLow = Color(0xFF0A0E0C),
+    surfaceContainer = Color(0xFF0F1512),
+    surfaceContainerHigh = Color(0xFF151D18),
+    surfaceContainerHighest = Color(0xFF1C2620),
+    outline = Color(0xFF2F4036),
+    outlineVariant = Color(0xFF1B2620),
+    error = Color(0xFFF87171),
+    onError = Color(0xFF3D0609),
+    errorContainer = Color(0xFF2B0A0D),
+    onErrorContainer = Color(0xFFFECACA),
+)
+
 private val SpdhostShapes = Shapes(
     small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(14.dp),
-    large = RoundedCornerShape(18.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(20.dp),
 )
 
 private val SpdhostTypography = Typography(
+    headlineSmall = TextStyle(
+        fontWeight = FontWeight.Bold,
+        fontSize = 22.sp,
+        lineHeight = 28.sp,
+        letterSpacing = (-0.2).sp,
+    ),
     titleLarge = TextStyle(
         fontWeight = FontWeight.SemiBold,
         fontSize = 20.sp,
@@ -135,28 +218,46 @@ private val SpdhostTypography = Typography(
     ),
     titleMedium = TextStyle(
         fontWeight = FontWeight.SemiBold,
-        fontSize = 16.sp,
-        lineHeight = 22.sp,
+        fontSize = 15.sp,
+        lineHeight = 21.sp,
     ),
     labelLarge = TextStyle(
-        fontWeight = FontWeight.Medium,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 13.5.sp,
+        lineHeight = 19.sp,
     ),
 )
 
 @Composable
-fun SpdhostTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
+fun SpdhostTheme(
+    mode: ThemeMode = ThemeMode.AMOLED,
+    content: @Composable () -> Unit,
+) {
+    val systemDark = isSystemInDarkTheme()
     val ctx = LocalContext.current
+    val isAmoled = mode == ThemeMode.AMOLED
+    val isDark = when (mode) {
+        ThemeMode.AMOLED, ThemeMode.DARK -> true
+        ThemeMode.LIGHT -> false
+        ThemeMode.SYSTEM -> systemDark
+    }
     val scheme = when {
+        isAmoled -> AmoledScheme
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
-            if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
-        dark -> DarkScheme
+            if (isDark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
+        isDark -> DarkScheme
         else -> LightScheme
     }
-    val semantics = if (dark) DarkSemanticColors else LightSemanticColors
-    CompositionLocalProvider(LocalSpdhostColors provides semantics) {
+    val semantics = when {
+        isAmoled -> AmoledSemanticColors
+        isDark -> DarkSemanticColors
+        else -> LightSemanticColors
+    }
+    CompositionLocalProvider(
+        LocalSpdhostColors provides semantics,
+        LocalIsAmoled provides isAmoled,
+        LocalIsDarkTheme provides isDark,
+    ) {
         MaterialTheme(
             colorScheme = scheme,
             typography = SpdhostTypography,

@@ -1,6 +1,35 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp" android:height="108dp"
-    android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#FFFFFF" android:pathData="M44,26h20v14h6v22a16,16 0,0 1,-16 16h0a16,16 0,0 1,-16 -16v-22h6z M48,30v10h4v-10z M56,30v10h4v-10z M50,78h8v8h-8z" />
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- IC pins (top, bottom, left, right) inside the 66dp adaptive safe zone -->
+    <path
+        android:fillColor="#4ADE80"
+        android:pathData="M41.5,25h3v7h-3z M52.5,25h3v7h-3z M63.5,25h3v7h-3z M41.5,76h3v7h-3z M52.5,76h3v7h-3z M63.5,76h3v7h-3z M25,41.5h7v3h-7z M25,52.5h7v3h-7z M25,63.5h7v3h-7z M76,41.5h7v3h-7z M76,52.5h7v3h-7z M76,63.5h7v3h-7z" />
+    <!-- Outer emerald bezel of the SoC chip -->
+    <path
+        android:fillColor="#4ADE80"
+        android:pathData="M39,32h30a7,7 0,0 1,7 7v30a7,7 0,0 1,-7 7h-30a7,7 0,0 1,-7 -7v-30a7,7 0,0 1,7 -7z" />
+    <!-- Dark silicon die core -->
+    <path
+        android:fillColor="#08130C"
+        android:pathData="M40.5,35h27a5.5,5.5 0,0 1,5.5 5.5v27a5.5,5.5 0,0 1,-5.5 5.5h-27a5.5,5.5 0,0 1,-5.5 -5.5v-27a5.5,5.5 0,0 1,5.5 -5.5z" />
+    <!-- Subtle inner highlight corner -->
+    <path
+        android:fillColor="#153924"
+        android:pathData="M40.5,35h27a5.5,5.5 0,0 1,5.5 5.5v9L35,60v-19.5a5.5,5.5 0,0 1,5.5 -5.5z" />
+    <!-- Pin-1 orientation marker dot -->
+    <path
+        android:fillColor="#4ADE80"
+        android:pathData="M41.5,41.5m-2,0a2,2 0,1 1,4 0a2,2 0,1 1,-4 0" />
+    <!-- High-contrast flash bolt (BROM / OTG flash emblem) -->
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M56.5,40L44.5,56h8.2L50.8,68L63.5,52h-8.2z" />
+    <!-- Emerald accent edge on the bolt -->
+    <path
+        android:fillColor="#86EFAC"
+        android:pathData="M56.5,40L54.2,52h9.3L50.8,68L54.8,55.5h-4.5z" />
 </vector>

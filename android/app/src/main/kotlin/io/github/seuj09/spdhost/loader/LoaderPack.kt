@@ -40,11 +40,18 @@ data class LoaderIndex(
 object LoaderPack {
     class Refused(msg: String) : Exception(msg)
 
+    data class ImportedPack(
+        val index: LoaderIndex,
+        val packSha256: String,
+        val indexSha256: String,
+    )
+
     const val MAX_FILE_BYTES = 16L shl 20 // the core's LOADER_MAX_BYTES
     const val MAX_TOTAL_BYTES = 64L shl 20
     const val MAX_ENTRIES = 512
-    /** Cap on the raw SAF file copied to .incoming.zip.tmp before the pin check. */
+    /** Cap on the raw SAF/online file copied to .incoming.zip.tmp before the pin check. */
     const val MAX_PACK_BYTES = 64L shl 20
+    private val SHA256_RE = Regex("""^[0-9a-f]{64}$""")
 
     /**
      * Soft 2: a crash between "fdl -> .old" and ".staging -> fdl" leaves no
@@ -65,18 +72,43 @@ object LoaderPack {
      * equal [indexPin]; every indexed file must be present with its sha256 and
      * nothing else may be in the pack.
      */
-    fun import(zip: InputStream, root: File, packPin: String = LoaderPin.PACK_SHA256,
-               indexPin: String = LoaderPin.INDEX_SHA256): LoaderIndex {
+    fun import(
+        zip: InputStream,
+        root: File,
+        packPin: String = LoaderPin.PACK_SHA256,
+        indexPin: String = LoaderPin.INDEX_SHA256,
+    ): LoaderIndex = importVerified(zip, root, expectedPackSha256 = packPin, expectedIndexSha256 = indexPin).index
+
+    /**
+     * Dual-mode verified pack importer used by both offline pinned SAF imports
+     * (`expectedIndexSha256 = LoaderPin.INDEX_SHA256`) and online GitHub Release
+     * updates (`expectedPackSha256` parsed from HTTPS `SHA256SUMS`, with every
+     * extracted file still verified against `fdl/index`).
+     */
+    fun importVerified(
+        zip: InputStream,
+        root: File,
+        expectedPackSha256: String,
+        expectedIndexSha256: String? = null,
+        totalBytesHint: Long = -1L,
+        onProgress: ((bytesRead: Long, totalBytes: Long) -> Unit)? = null,
+    ): ImportedPack {
+        val normPackPin = expectedPackSha256.trim().lowercase(Locale.US)
+        if (!SHA256_RE.matches(normPackPin)) throw Refused("invalid expected pack sha256")
+        val normIndexPin = expectedIndexSha256?.trim()?.lowercase(Locale.US)
+        if (normIndexPin != null && !SHA256_RE.matches(normIndexPin)) throw Refused("invalid expected fdl/index sha256")
+
         root.mkdirs()
         restoreOld(root)
         val incoming = File(root, ".incoming.zip.tmp")
         val staging = File(root, ".staging")
         try {
-            // #37 D1: copy + hash the SAF stream first (capped); no zip parsing
-            // and no .staging until the whole file matches the pin.
+            // #37 D1: copy + hash the stream first (capped); no zip parsing
+            // and no .staging until the whole file matches expectedPackSha256.
             incoming.delete()
             val zipMd = MessageDigest.getInstance("SHA-256")
             var size = 0L
+            var lastReported = 0L
             incoming.outputStream().use { o ->
                 val buf = ByteArray(64 * 1024)
                 while (true) {
@@ -85,10 +117,15 @@ object LoaderPack {
                     size += r
                     if (size > MAX_PACK_BYTES) throw Refused("pack file is larger than ${MAX_PACK_BYTES shr 20} MiB")
                     zipMd.update(buf, 0, r); o.write(buf, 0, r)
+                    if (onProgress != null && size - lastReported >= 128 * 1024) {
+                        lastReported = size
+                        onProgress(size, totalBytesHint)
+                    }
                 }
             }
+            onProgress?.invoke(size, if (totalBytesHint > 0) totalBytesHint else size)
             val packSha = sha256Hex(zipMd.digest())
-            if (packSha != packPin) throw Refused("pack sha256 $packSha is not the pinned $packPin")
+            if (packSha != normPackPin) throw Refused("pack sha256 $packSha is not the pinned $normPackPin")
             staging.deleteRecursively()
             if (!staging.mkdirs()) throw Refused("cannot create ${staging.path}")
             val shas = HashMap<String, String>()
@@ -125,7 +162,9 @@ object LoaderPack {
                 }
             }
             val idxSha = shas["index"] ?: throw Refused("no fdl/index in the pack")
-            if (idxSha != indexPin) throw Refused("fdl/index sha256 $idxSha is not the pinned $indexPin")
+            if (normIndexPin != null && idxSha != normIndexPin) {
+                throw Refused("fdl/index sha256 $idxSha is not the pinned $normIndexPin")
+            }
             val index = parseIndex(File(staging, "index").readText())
             for ((rel, want) in index.files) {
                 val got = shas[rel] ?: throw Refused("missing $rel")
@@ -140,7 +179,7 @@ object LoaderPack {
             if (dest.exists() && !dest.renameTo(old)) throw Refused("cannot move the old pack aside")
             if (!staging.renameTo(dest)) { old.renameTo(dest); throw Refused("cannot install the pack") }
             old.deleteRecursively()
-            return index
+            return ImportedPack(index = index, packSha256 = packSha, indexSha256 = idxSha)
         } finally {
             staging.deleteRecursively()
             incoming.delete()

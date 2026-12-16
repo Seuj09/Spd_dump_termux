@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Android 13+ Material You monochrome themed icon: SoC chip + pins + lightning cutout -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M41.5,25h3v7h-3z M52.5,25h3v7h-3z M63.5,25h3v7h-3z M41.5,76h3v7h-3z M52.5,76h3v7h-3z M63.5,76h3v7h-3z M25,41.5h7v3h-7z M25,52.5h7v3h-7z M25,63.5h7v3h-7z M76,41.5h7v3h-7z M76,52.5h7v3h-7z M76,63.5h7v3h-7z M39,32h30a7,7 0,0 1,7 7v30a7,7 0,0 1,-7 7h-30a7,7 0,0 1,-7 -7v-30a7,7 0,0 1,7 -7z M56.5,39.5L44,56h8.4L50.5,68.5L64,52h-8.4z" />
+</vector>

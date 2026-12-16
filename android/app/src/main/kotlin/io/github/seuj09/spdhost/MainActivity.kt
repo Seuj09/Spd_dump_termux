@@ -3,16 +3,22 @@ package io.github.seuj09.spdhost
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.seuj09.spdhost.engine.EngineLaunchPolicy
 import io.github.seuj09.spdhost.engine.EngineService
 import io.github.seuj09.spdhost.ui.AppRoot
+import io.github.seuj09.spdhost.ui.LocalIsDarkTheme
 import io.github.seuj09.spdhost.ui.SpdhostTheme
 
 /**
@@ -61,13 +67,26 @@ class MainActivity : ComponentActivity() {
     fun importLoaderPack() = packPicker.launch(arrayOf("application/zip", "application/octet-stream", "application/x-zip-compressed"))
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+        )
         super.onCreate(savedInstanceState)
         // Only a fresh launch carries a new attach intent; a recreation
         // (rotation) replays the old one, which the broker would just rescan.
         if (savedInstanceState == null) app.broker.handleIntent(intent)
         setContent {
-            SpdhostTheme {
+            val themeMode by app.themeMode.collectAsStateWithLifecycle()
+            SpdhostTheme(mode = themeMode) {
+                val isDark = LocalIsDarkTheme.current
+                LaunchedEffect(isDark) {
+                    val barStyle = if (isDark) {
+                        SystemBarStyle.dark(Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                    }
+                    enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+                }
                 AppRoot(
                     app = app,
                     onStart = { cmds, frp -> startEngine(cmds, frp) },
@@ -88,5 +107,9 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // Catch attach/detach that happened while we were in the background.
         app.broker.rescan()
+        app.updates.refreshConnectivity()
+        if (app.shouldAutoCheckUpdates()) {
+            app.updates.checkIfOnlineAndStale()
+        }
     }
 }

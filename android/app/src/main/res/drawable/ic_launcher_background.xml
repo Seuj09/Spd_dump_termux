@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Deep obsidian AMOLED-inspired base -->
+    <path
+        android:fillColor="@color/ic_launcher_background"
+        android:pathData="M0,0h108v108h-108z" />
+    <!-- Subtle diagonal dark-emerald sheen -->
+    <path
+        android:fillColor="#0B1F13"
+        android:pathData="M0,0h108v52L0,84z" />
+    <!-- Soft emerald center glow plate -->
+    <path
+        android:fillColor="#10321E"
+        android:pathData="M54,18a36,36 0,1 1,0 72a36,36 0,1 1,0 -72z" />
+    <path
+        android:fillColor="#143F26"
+        android:pathData="M54,28a26,26 0,1 1,0 52a26,26 0,1 1,0 -52z" />
+    <!-- Precision PCB circuit traces -->
+    <path
+        android:strokeColor="#1D5434"
+        android:strokeWidth="1.4"
+        android:strokeLineCap="round"
+        android:pathData="M10,24h14l8,8 M98,24h-14l-8,8 M10,84h14l8,-8 M98,84h-14l-8,-8 M54,8v12 M54,88v12 M8,54h12 M88,54h12" />
+    <!-- Tiny PCB via pads -->
+    <path
+        android:fillColor="#266E44"
+        android:pathData="M10,24m-2.2,0a2.2,2.2 0,1 1,4.4 0a2.2,2.2 0,1 1,-4.4 0 M98,24m-2.2,0a2.2,2.2 0,1 1,4.4 0a2.2,2.2 0,1 1,-4.4 0 M10,84m-2.2,0a2.2,2.2 0,1 1,4.4 0a2.2,2.2 0,1 1,-4.4 0 M98,84m-2.2,0a2.2,2.2 0,1 1,4.4 0a2.2,2.2 0,1 1,-4.4 0" />
+</vector>

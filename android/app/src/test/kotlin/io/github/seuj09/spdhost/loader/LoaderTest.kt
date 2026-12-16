@@ -161,6 +161,34 @@ class LoaderTest {
         assertTrue(runCatching { LoadersCheck.argvFor("/c", "rel/root", ix, pair) }.isFailure)
     }
 
+    @Test fun onlineVerifiedImportAcceptsReleaseShaWithoutHardcodedIndexPin() {
+        val root = tmp.newFolder()
+        val z = pack()
+        val expectedPackSha = sha(z)
+        val expectedIdxSha = sha(index(good))
+        var lastRead = 0L
+        val res = LoaderPack.importVerified(
+            zip = ByteArrayInputStream(z),
+            root = root,
+            expectedPackSha256 = expectedPackSha,
+            expectedIndexSha256 = null,
+            totalBytesHint = z.size.toLong(),
+            onProgress = { read, _ -> lastRead = read },
+        )
+        assertEquals(expectedPackSha, res.packSha256)
+        assertEquals(expectedIdxSha, res.indexSha256)
+        assertEquals(z.size.toLong(), lastRead)
+        assertEquals(1, res.index.pairs.size)
+        assertEquals(res.index, LoaderPack.installed(root, res.indexSha256))
+        // Still refuses invalid expected hash or tampered content.
+        assertTrue(refused {
+            LoaderPack.importVerified(ByteArrayInputStream(z), root, "not-a-sha")
+        }.contains("invalid expected pack"))
+        assertTrue(refused {
+            LoaderPack.importVerified(ByteArrayInputStream(z), root, "0".repeat(64))
+        }.contains("pack sha256"))
+    }
+
     @Test fun noLoaderIsBundledInTheApk() {
         val bins = File("src/main").walkTopDown()
             .filter { it.isFile && (it.extension == "bin" || it.name.startsWith("fdl") || it.name == "index") }.toList()

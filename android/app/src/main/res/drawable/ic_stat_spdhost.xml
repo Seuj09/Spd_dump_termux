@@ -4,7 +4,9 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
+    <!-- Minimalist SoC + lightning bolt silhouette for status bar notifications -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M9,4h6v4h2v6a5,5 0,0 1,-5 5h0a5,5 0,0 1,-5 -5v-6h2z M10.5,5.5v2.5h1v-2.5z M12.5,5.5v2.5h1v-2.5z M11,19h2v2.5h-2z" />
+        android:fillType="evenOdd"
+        android:pathData="M8.5,2h1.5v3h-1.5z M11.25,2h1.5v3h-1.5z M14,2h1.5v3h-1.5z M8.5,19h1.5v3h-1.5z M11.25,19h1.5v3h-1.5z M14,19h1.5v3h-1.5z M2,8.5h3v1.5h-3z M2,11.25h3v1.5h-3z M2,14h3v1.5h-3z M19,8.5h3v1.5h-3z M19,11.25h3v1.5h-3z M19,14h3v1.5h-3z M7,5h10a2,2 0,0 1,2 2v10a2,2 0,0 1,-2 2h-10a2,2 0,0 1,-2 -2v-10a2,2 0,0 1,2 -2z M13,7.5L8.6,13h3L10.8,16.5L15.4,11h-3z" />
 </vector>

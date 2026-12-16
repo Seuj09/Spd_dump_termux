@@ -34,6 +34,8 @@ class ManifestAndSourceRulesTest {
     @Test fun fgsPermissionsDeclared() {
         val perms = elements("uses-permission").map { it.getAttributeNS(ns, "name") }.toSet()
         for (p in listOf(
+            "INTERNET",
+            "ACCESS_NETWORK_STATE",
             "FOREGROUND_SERVICE",
             "FOREGROUND_SERVICE_CONNECTED_DEVICE",
             "FOREGROUND_SERVICE_DATA_SYNC",
@@ -43,6 +45,9 @@ class ManifestAndSourceRulesTest {
             assertTrue(p, "android.permission.$p" in perms)
         // Storage is app-dir + SAF only (decision 5): no broad storage permission.
         assertFalse(perms.any { it.contains("EXTERNAL_STORAGE") })
+        // HTTPS-only network policy for update checks & online FDL downloads.
+        val appEl = elements("application").single()
+        assertEquals("false", appEl.getAttributeNS(ns, "usesCleartextTraffic"))
     }
 
     private val sources = File("src/main/kotlin").walkTopDown().filter { it.extension == "kt" }.toList()

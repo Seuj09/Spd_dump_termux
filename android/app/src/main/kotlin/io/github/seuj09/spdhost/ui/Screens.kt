@@ -3,8 +3,14 @@ package io.github.seuj09.spdhost.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -15,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -24,6 +31,7 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -31,10 +39,13 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.UploadFile
@@ -61,6 +72,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -92,6 +104,8 @@ import io.github.seuj09.spdhost.engine.formatBytes
 import io.github.seuj09.spdhost.loader.LoaderPair
 import io.github.seuj09.spdhost.loader.LoaderPin
 import io.github.seuj09.spdhost.loader.LoaderState
+import io.github.seuj09.spdhost.loader.PackSource
+import io.github.seuj09.spdhost.update.UpdateState
 import io.github.seuj09.spdhost.usb.DeviceInfo
 import io.github.seuj09.spdhost.usb.UsbBroker
 import io.github.seuj09.spdhost.usb.UsbState
@@ -135,8 +149,22 @@ fun AppRoot(
 ) {
     val ctx = LocalContext.current
     val sem = LocalSpdhostColors.current
+    val isAmoled = LocalIsAmoled.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    val welcomeAccepted by app.welcomeAccepted.collectAsStateWithLifecycle()
+    var showSafetyReview by rememberSaveable { mutableStateOf(false) }
+
+    if (!welcomeAccepted) {
+        WelcomeGateScreen(reviewMode = false, onAccept = app::acceptWelcome)
+        return
+    }
+    if (showSafetyReview) {
+        BackHandler { showSafetyReview = false }
+        WelcomeGateScreen(reviewMode = true, onAccept = { showSafetyReview = false })
+        return
+    }
 
     var tab by rememberSaveable { mutableStateOf(AppTab.DEVICE) }
     var showAbout by rememberSaveable { mutableStateOf(false) }
@@ -160,9 +188,16 @@ fun AppRoot(
     val options by app.options.state.collectAsStateWithLifecycle()
     val armed by app.arm.armed.collectAsStateWithLifecycle()
     val planUi by app.plans.state.collectAsStateWithLifecycle()
+    val updates by app.updates.state.collectAsStateWithLifecycle()
+    val themeMode by app.themeMode.collectAsStateWithLifecycle()
 
     fun notify(msg: String) {
         scope.launch { snackbarHostState.showSnackbar(msg) }
+    }
+
+    fun openExternalUrl(url: String) {
+        runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+            .onFailure { notify("Could not open link: ${it.message}") }
     }
 
     // Auto-start armed BROM action the instant UsbBroker opens the phone.
@@ -200,6 +235,8 @@ fun AppRoot(
     if (showOptions) {
         OptionsSheet(
             options = options,
+            themeMode = themeMode,
+            onThemeChange = app::setThemeMode,
             onUpdate = app.options::update,
             onReset = {
                 app.options.resetDefaults()
@@ -249,50 +286,95 @@ fun AppRoot(
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            TopAppBar(
-                navigationIcon = {
-                    if (showAbout) {
-                        IconButton(onClick = { showAbout = false }) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+            Column {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = if (isAmoled) Color.Black else MaterialTheme.colorScheme.surface,
+                        titleContentColor = MaterialTheme.colorScheme.onSurface,
+                        actionIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    ),
+                    navigationIcon = {
+                        if (showAbout) {
+                            IconButton(onClick = { showAbout = false }) {
+                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                            }
                         }
-                    }
-                },
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(if (showAbout) "About Spdhost" else "Spdhost")
-                        if (!showAbout) UsbBadge(usb)
-                    }
-                },
-                actions = {
-                    if (!showAbout) {
-                        IconButton(onClick = { showLogs = true }) {
-                            Icon(Icons.Rounded.Terminal, contentDescription = "Logs")
+                    },
+                    title = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (!showAbout) {
+                                BrandLogo(size = 28.dp)
+                            }
+                            Text(if (showAbout) "About spdhost" else "spdhost")
+                            if (!showAbout) UsbBadge(usb)
                         }
-                        IconButton(onClick = { showOptions = true }) {
-                            Icon(Icons.Rounded.Tune, contentDescription = "Options")
+                    },
+                    actions = {
+                        if (!showAbout) {
+                            IconButton(onClick = { showLogs = true }) {
+                                Box {
+                                    Icon(Icons.Rounded.Terminal, contentDescription = "Logs")
+                                    if (engine.running || engine.refusal != null) {
+                                        Box(
+                                            Modifier
+                                                .size(7.dp)
+                                                .align(Alignment.TopEnd)
+                                                .background(
+                                                    if (engine.running) sem.info else sem.danger,
+                                                    CircleShape,
+                                                )
+                                        )
+                                    }
+                                }
+                            }
+                            IconButton(onClick = { showOptions = true }) {
+                                Icon(Icons.Rounded.Tune, contentDescription = "Options")
+                            }
+                            IconButton(onClick = { showAbout = true }) {
+                                Box {
+                                    Icon(Icons.Rounded.Info, contentDescription = "About")
+                                    if (updates.hasAppUpdate) {
+                                        Box(
+                                            Modifier
+                                                .size(7.dp)
+                                                .align(Alignment.TopEnd)
+                                                .background(sem.success, CircleShape)
+                                        )
+                                    }
+                                }
+                            }
                         }
-                        IconButton(onClick = { showAbout = true }) {
-                            Icon(Icons.Rounded.Info, contentDescription = "About")
-                        }
-                    }
-                },
-            )
+                    },
+                )
+                if (isAmoled) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
+            }
         },
         bottomBar = {
             if (!showAbout) {
-                NavigationBar {
-                    AppTab.entries.forEach { t ->
-                        NavigationBarItem(
-                            selected = tab == t,
-                            onClick = { tab = t },
-                            icon = { Icon(t.icon, contentDescription = t.label) },
-                            label = { Text(t.label, maxLines = 1) },
-                        )
+                Column {
+                    if (isAmoled) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                    NavigationBar(
+                        containerColor = if (isAmoled) Color.Black else MaterialTheme.colorScheme.surfaceContainer,
+                        tonalElevation = if (isAmoled) 0.dp else 3.dp,
+                    ) {
+                        AppTab.entries.forEach { t ->
+                            NavigationBarItem(
+                                selected = tab == t,
+                                onClick = { tab = t },
+                                icon = { Icon(t.icon, contentDescription = t.label) },
+                                label = { Text(t.label, maxLines = 1) },
+                            )
+                        }
                     }
                 }
             }
@@ -300,10 +382,66 @@ fun AppRoot(
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             if (!showAbout) {
+                // Automatic App Update Notifier Banner (when online & newer release found)
+                AnimatedVisibility(visible = updates.showAppUpdateBanner) {
+                    val rel = updates.latest
+                    if (rel != null && rel.latestAppVersion != null) {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = sem.successContainer),
+                            border = BorderStroke(1.dp, sem.success.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    .fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.SystemUpdate,
+                                    contentDescription = null,
+                                    tint = sem.success,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = "App v${rel.latestAppVersion} available (${rel.tagName})",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = sem.onSuccessContainer,
+                                    )
+                                    Text(
+                                        text = "Tap Download to get the latest release on GitHub.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = sem.onSuccessContainer.copy(alpha = 0.85f),
+                                    )
+                                }
+                                TextButton(onClick = { openExternalUrl(rel.htmlUrl) }) {
+                                    Text("Download", fontWeight = FontWeight.Bold)
+                                }
+                                IconButton(
+                                    onClick = { app.updates.dismissAppUpdate(rel.latestAppVersion) },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = "Dismiss update banner",
+                                        tint = sem.onSuccessContainer,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Persistent cross-tab refusal/error banner (fixes silent refusals on FlashTab).
                 if (engine.refusal != null && engine.lastRc == null && !engine.running) {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = sem.dangerContainer),
+                        border = BorderStroke(1.dp, sem.danger.copy(alpha = 0.4f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 4.dp),
@@ -345,6 +483,7 @@ fun AppRoot(
                 armed?.let { a ->
                     Card(
                         colors = CardDefaults.cardColors(containerColor = sem.infoContainer),
+                        border = BorderStroke(1.dp, sem.info.copy(alpha = 0.45f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 4.dp),
@@ -375,7 +514,12 @@ fun AppRoot(
             if (showAbout) {
                 AboutScreen(
                     core = core,
+                    updates = updates,
+                    themeMode = themeMode,
+                    onThemeChange = app::setThemeMode,
                     onRetryCore = app::probeCore,
+                    onCheckUpdates = app.updates::checkNow,
+                    onReviewSafety = { showSafetyReview = true },
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
@@ -388,6 +532,7 @@ fun AppRoot(
                         loaders = loaders,
                         dumps = dumps,
                         options = options,
+                        updates = updates,
                         showOnboarding = !onboardingDismissed,
                         onDismissOnboarding = {
                             onboardingDismissed = true
@@ -427,24 +572,36 @@ fun AppRoot(
     }
 }
 
+private data class UsbBadgeStyle(val label: String, val dot: Color, val bg: Color, val fg: Color)
+
 @Composable
 private fun UsbBadge(usb: UsbState) {
     val sem = LocalSpdhostColors.current
-    val (label, bg, fg) = when (usb) {
-        is UsbState.Opened -> Triple("USB OK", sem.successContainer, sem.onSuccessContainer)
-        is UsbState.Multiple, is UsbState.Denied, is UsbState.OpenFailed -> Triple("USB ERR", sem.dangerContainer, sem.onDangerContainer)
-        is UsbState.PermissionRequested, is UsbState.Granted, is UsbState.Found -> Triple("USB…", sem.infoContainer, sem.onInfoContainer)
-        is UsbState.Unsupported, is UsbState.Detached -> Triple("USB !", sem.warningContainer, sem.onWarningContainer)
-        UsbState.NoDevice -> Triple("No USB", MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
+    val style = when (usb) {
+        is UsbState.Opened -> UsbBadgeStyle("USB OK", sem.success, sem.successContainer, sem.onSuccessContainer)
+        is UsbState.Multiple, is UsbState.Denied, is UsbState.OpenFailed -> UsbBadgeStyle("USB ERR", sem.danger, sem.dangerContainer, sem.onDangerContainer)
+        is UsbState.PermissionRequested, is UsbState.Granted, is UsbState.Found -> UsbBadgeStyle("USB…", sem.info, sem.infoContainer, sem.onInfoContainer)
+        is UsbState.Unsupported, is UsbState.Detached -> UsbBadgeStyle("USB !", sem.warning, sem.warningContainer, sem.onWarningContainer)
+        UsbState.NoDevice -> UsbBadgeStyle("No USB", MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.colorScheme.onSurfaceVariant)
     }
-    Surface(color = bg, shape = RoundedCornerShape(10.dp)) {
-        Text(
-            label,
-            color = fg,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-        )
+    Surface(
+        color = style.bg,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, style.dot.copy(alpha = 0.35f)),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+        ) {
+            Box(Modifier.size(6.dp).background(style.dot, CircleShape))
+            Text(
+                style.label,
+                color = style.fg,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
     }
 }
 
@@ -457,6 +614,7 @@ private fun DeviceDumpTab(
     loaders: LoaderState,
     dumps: DumpState,
     options: SessionOptions,
+    updates: UpdateState,
     showOnboarding: Boolean,
     onDismissOnboarding: () -> Unit,
     onStart: (List<String>, String?) -> Unit,
@@ -494,7 +652,24 @@ private fun DeviceDumpTab(
         )
         LoaderCard(
             s = loaders,
+            updates = updates,
             onImport = onImport,
+            onDownloadOnline = {
+                val rel = updates.latest
+                val sha = updates.remoteFdlSha256
+                when {
+                    !updates.isOnline -> onNotify("Offline — use Offline ZIP (SAF) or connect to internet")
+                    rel != null && rel.fdlPackUrl != null && sha != null -> {
+                        app.loaders.importOnline(rel, sha)
+                        onNotify("Downloading online FDL pack (${rel.tagName})…")
+                    }
+                    else -> {
+                        app.updates.checkNow()
+                        onNotify("Checking latest GitHub Release for FDL pack…")
+                    }
+                }
+            },
+            onCheckOnline = app.updates::checkNow,
             onPick = app.loaders::pick,
             onOpenCustom = onOpenCustomLoader,
             onSelectCustom = app.loaders::selectCustom,
@@ -511,7 +686,11 @@ private fun DeviceDumpTab(
             onStart = onStart,
             onNotify = onNotify,
         )
-        Section("Native Core (libspdhost.so)") {
+        Section(
+            title = "Native Core (libspdhost.so)",
+            icon = Icons.Rounded.Memory,
+            badge = core?.caps?.version?.let { "v$it" },
+        ) {
             val statusText = when {
                 core == null -> "Probing caps…"
                 !core.present -> "Missing in APK: ${core.error}"
@@ -594,7 +773,11 @@ private fun headline(s: UsbState): Pair<String, Color> {
 @Composable
 private fun UsbCard(s: UsbState, broker: UsbBroker, engineRunning: Boolean) {
     var showDetails by rememberSaveable { mutableStateOf(false) }
-    Section("USB Connection") {
+    Section(
+        title = "USB Connection",
+        icon = Icons.Rounded.Usb,
+        badge = s.device?.vidPid,
+    ) {
         val (text, color) = headline(s)
         Text(text, color = color, fontWeight = FontWeight.Bold)
         if (s is UsbState.Multiple) {
@@ -643,7 +826,11 @@ private fun SessionProgressCard(
     onNotify: (String) -> Unit,
 ) {
     val sem = LocalSpdhostColors.current
-    Section("Session & Diagnostics") {
+    Section(
+        title = "Session & Diagnostics",
+        icon = Icons.Rounded.Bolt,
+        badge = if (e.running) "Active" else null,
+    ) {
         val gate = EngineGate.refusal(core?.caps, BuildConfig.GIT_SHA)
         val (text, color) = when {
             e.stopping -> "Stopping (SIGINT sent)…" to sem.warning
@@ -744,7 +931,10 @@ private fun SessionProgressCard(
 @Composable
 private fun LoaderCard(
     s: LoaderState,
+    updates: UpdateState,
     onImport: () -> Unit,
+    onDownloadOnline: () -> Unit,
+    onCheckOnline: () -> Unit,
     onPick: (LoaderPair) -> Unit,
     onOpenCustom: () -> Unit,
     onSelectCustom: (Boolean) -> Unit,
@@ -757,12 +947,25 @@ private fun LoaderCard(
     var socFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var modelQuery by rememberSaveable { mutableStateOf("") }
 
-    Section("Loaders (fdl-pack & BYO)") {
+    val hasOnlineUpdate = updates.hasFdlUpdateFor(s.installedPackSha256)
+    val packBadge = when {
+        s.useCustom && s.custom != null -> "Custom BYO"
+        s.packSource == PackSource.ONLINE_RELEASE -> "Online · ${s.installedReleaseTag ?: "latest"}"
+        s.index != null -> "Offline pinned"
+        else -> null
+    }
+
+    Section(
+        title = "Loaders (Online, Offline & BYO)",
+        icon = Icons.Rounded.CloudDownload,
+        badge = packBadge,
+    ) {
         // Active status banner
         if (s.useCustom && s.custom != null) {
             Surface(
                 color = sem.warningContainer,
                 shape = MaterialTheme.shapes.small,
+                border = BorderStroke(1.dp, sem.warning.copy(alpha = 0.35f)),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
@@ -791,6 +994,7 @@ private fun LoaderCard(
             Surface(
                 color = sem.successContainer,
                 shape = MaterialTheme.shapes.small,
+                border = BorderStroke(1.dp, sem.success.copy(alpha = 0.35f)),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
@@ -817,31 +1021,93 @@ private fun LoaderCard(
             }
         }
 
+        if (s.busy) {
+            val prog = s.downloadProgress
+            if (prog != null && prog > 0f) {
+                LinearProgressIndicator(progress = { prog }, modifier = Modifier.fillMaxWidth())
+            } else {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            s.message?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+
         if (s.error && (s.selected != null || s.useCustom)) {
             s.message?.let { Text(it, color = sem.danger, style = MaterialTheme.typography.bodySmall) }
         }
 
-        // Primary actions: Import fdl-pack + Custom Loaders (BYO)
+        // Online FDL update banner when connected & newer pack (or no pack installed yet)
+        AnimatedVisibility(visible = updates.isOnline && hasOnlineUpdate && !s.busy) {
+            val rel = updates.latest
+            if (rel != null) {
+                Surface(
+                    color = sem.infoContainer,
+                    shape = MaterialTheme.shapes.small,
+                    border = BorderStroke(1.dp, sem.info.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp).fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = if (s.index == null) "Online FDL pack ready (${rel.tagName})"
+                                else "New FDL pack available (${rel.tagName})",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = sem.onInfoContainer,
+                            )
+                            Text(
+                                text = "Verified over HTTPS via release SHA256SUMS + fdl/index",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = sem.onInfoContainer.copy(alpha = 0.85f),
+                            )
+                        }
+                        TextButton(onClick = onDownloadOnline) {
+                            Text("Update", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Primary actions: Online FDL Update, Offline SAF Zip Import, or Custom Loaders (BYO)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (updates.isOnline) {
+                Button(onClick = onDownloadOnline, enabled = !s.busy && !updates.checking) {
+                    Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.size(6.dp))
+                    Text(
+                        when {
+                            updates.checking -> "Checking…"
+                            s.index == null -> "Download Online"
+                            hasOnlineUpdate -> "Update Online (${updates.latest?.tagName ?: "new"})"
+                            else -> "Re-sync Online"
+                        }
+                    )
+                }
+            }
             OutlinedButton(onClick = onImport, enabled = !s.busy) {
                 Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.size(6.dp))
-                Text("Import fdl-pack…")
+                Text("Offline ZIP (SAF)")
             }
             OutlinedButton(onClick = onOpenCustom, enabled = !s.busy) {
                 Icon(Icons.Rounded.Build, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.size(6.dp))
-                Text(if (s.custom != null) "Edit Custom (BYO)" else "Custom Loaders (BYO)")
+                Text(if (s.custom != null) "Edit Custom (BYO)" else "Custom (BYO)")
             }
         }
 
-        // Quick switch between Pinned Pack & Custom when both exist
+        // Quick switch between Installed Pack & Custom when both exist
         if (s.custom != null && s.index != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
                     selected = !s.useCustom,
                     onClick = { onSelectCustom(false) },
-                    label = { Text("Pinned pack") },
+                    label = { Text(if (s.packSource == PackSource.ONLINE_RELEASE) "Online pack" else "Pinned pack") },
                 )
                 FilterChip(
                     selected = s.useCustom,
@@ -859,32 +1125,46 @@ private fun LoaderCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                if (s.index != null) "Pinned pack details (${s.index.socs.size} SoCs · ${s.index.pairs.size} models)"
-                else "Download matching fdl-pack from GitHub Releases",
+                if (s.index != null) "Pack details (${s.index.socs.size} SoCs · ${s.index.pairs.size} models)"
+                else if (updates.isOnline) "Download online above or import fdl-pack zip offline"
+                else "Offline — download fdl-pack from GitHub Releases and import via SAF",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
             )
-            if (s.index != null) {
-                TextButton(onClick = { showPackInfo = !showPackInfo }) {
-                    Icon(
-                        if (showPackInfo) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(if (showPackInfo) "Hide SHA" else "Pack SHA")
+            Row {
+                if (updates.isOnline && !updates.checking && !s.busy) {
+                    TextButton(onClick = onCheckOnline) { Text("Check") }
+                }
+                if (s.index != null) {
+                    TextButton(onClick = { showPackInfo = !showPackInfo }) {
+                        Icon(
+                            if (showPackInfo) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(if (showPackInfo) "Hide SHA" else "Pack SHA")
+                    }
                 }
             }
         }
         if (detailsOpen) {
+            val activeSha = s.installedPackSha256 ?: LoaderPin.PACK_SHA256
             Text(
                 "https://github.com/Seuj09/Spd_dump_termux/releases",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Mono("pack  ${LoaderPin.PACK_SHA256}\nindex ${LoaderPin.INDEX_SHA256.take(16)}…")
+            Mono(
+                buildString {
+                    appendLine("pack   $activeSha")
+                    append("pinned ${LoaderPin.PACK_SHA256.take(16)}…  index ${LoaderPin.INDEX_SHA256.take(16)}…")
+                    updates.remoteFdlSha256?.let { append("\nremote ${it.take(16)}… (${updates.latest?.tagName ?: "?"})") }
+                }
+            )
             TextButton(onClick = {
-                copyToClipboard(ctx, "fdl-pack SHA-256", LoaderPin.PACK_SHA256)
-                onNotify("Pinned fdl-pack SHA-256 copied")
+                copyToClipboard(ctx, "fdl-pack SHA-256", activeSha)
+                onNotify("fdl-pack SHA-256 copied")
             }) {
                 Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.size(4.dp))
@@ -985,7 +1265,11 @@ private fun DumpCard(
     onNotify: (String) -> Unit,
 ) {
     val ending = options.ending
-    Section("Partition Table & Backup") {
+    Section(
+        title = "Partition Table & Backup",
+        icon = Icons.Rounded.Save,
+        badge = d.table?.let { "${it.entries.size} parts" },
+    ) {
         var selectedParts by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
         var showTable by rememberSaveable { mutableStateOf(false) }
         var partFilter by rememberSaveable { mutableStateOf("") }
@@ -1207,10 +1491,68 @@ private fun CoreDetails(p: CoreProbe, onRetry: () -> Unit) {
 }
 
 @Composable
-internal fun Section(title: String, content: @Composable () -> Unit) {
-    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors()) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
+internal fun Section(
+    title: String,
+    icon: ImageVector? = null,
+    badge: String? = null,
+    content: @Composable () -> Unit,
+) {
+    val isAmoled = LocalIsAmoled.current
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(
+            containerColor = if (isAmoled) {
+                MaterialTheme.colorScheme.surfaceContainerLow
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerLow
+            },
+        ),
+        border = BorderStroke(
+            width = if (isAmoled) 1.dp else 0.75.dp,
+            color = MaterialTheme.colorScheme.outlineVariant,
+        ),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    if (icon != null) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                if (!badge.isNullOrBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Text(
+                            badge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+            }
             content()
         }
     }
@@ -1218,8 +1560,23 @@ internal fun Section(title: String, content: @Composable () -> Unit) {
 
 @Composable
 internal fun Mono(text: String) {
-    SelectionContainer {
-        Text(text, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 16.sp)
+    val sem = LocalSpdhostColors.current
+    Surface(
+        color = sem.monoSurface,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, sem.monoBorder),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        SelectionContainer {
+            Text(
+                text = text,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(10.dp),
+            )
+        }
     }
 }
 

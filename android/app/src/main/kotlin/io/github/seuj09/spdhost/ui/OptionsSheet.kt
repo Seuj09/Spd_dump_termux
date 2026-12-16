@@ -41,10 +41,13 @@ import io.github.seuj09.spdhost.engine.SessionOptions
 @Composable
 fun OptionsSheet(
     options: SessionOptions,
+    themeMode: ThemeMode,
+    onThemeChange: (ThemeMode) -> Unit,
     onUpdate: ((SessionOptions) -> SessionOptions) -> Unit,
     onReset: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val isAmoled = LocalIsAmoled.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var timeoutText by remember(options.timeoutMs) { mutableStateOf(options.timeoutMs.toString()) }
     val parsedTimeout = timeoutText.trim().toIntOrNull()
@@ -54,6 +57,7 @@ fun OptionsSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        containerColor = if (isAmoled) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surface,
     ) {
         Column(
             modifier = Modifier
@@ -68,12 +72,36 @@ fun OptionsSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Session & Compatibility Options", style = MaterialTheme.typography.titleLarge)
+                Text("Appearance & Session Options", style = MaterialTheme.typography.titleLarge)
                 TextButton(onClick = onDismiss) { Text("Done") }
             }
 
+            // 0. Theme / AMOLED Appearance selector
+            Text("Appearance (Theme)", style = MaterialTheme.typography.labelLarge)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                ThemeMode.entries.forEach { m ->
+                    FilterChip(
+                        selected = themeMode == m,
+                        onClick = { onThemeChange(m) },
+                        label = { Text(m.label) },
+                    )
+                }
+            }
             Text(
-                "Persisted across sessions. Defaults produce standard E2 command traces; adjust only if a specific phone hangs or times out.",
+                when (themeMode) {
+                    ThemeMode.AMOLED -> "True #000000 black canvas with bordered dark cards for OLED displays."
+                    ThemeMode.DARK -> "Standard Material 3 dark palette (Material You dynamic on Android 12+)."
+                    ThemeMode.LIGHT -> "Bright Material 3 light palette."
+                    ThemeMode.SYSTEM -> "Follows Android system Light/Dark mode."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            HorizontalDivider()
+
+            Text(
+                "Session options persist across runs. Defaults produce standard E2 command traces; adjust only if a specific phone hangs or times out.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

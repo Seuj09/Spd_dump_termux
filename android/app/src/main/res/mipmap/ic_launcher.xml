@@ -1,8 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Pre-26 launcher icon (vector, API 21+): a green tile with a USB plug. -->
+<!-- Pre-26 launcher icon (API 24-25): obsidian tile with emerald SoC chip and flash bolt. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="48dp" android:height="48dp"
-    android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#1B5E20" android:pathData="M14,6h80a8,8 0,0 1,8 8v80a8,8 0,0 1,-8 8h-80a8,8 0,0 1,-8 -8v-80a8,8 0,0 1,8 -8z" />
-    <path android:fillColor="#FFFFFF" android:pathData="M44,26h20v14h6v22a16,16 0,0 1,-16 16h0a16,16 0,0 1,-16 -16v-22h6z M48,30v10h4v-10z M56,30v10h4v-10z M50,78h8v8h-8z" />
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#08140D"
+        android:pathData="M18,6h72a12,12 0,0 1,12 12v72a12,12 0,0 1,-12 12h-72a12,12 0,0 1,-12 -12v-72a12,12 0,0 1,12 -12z" />
+    <path
+        android:fillColor="#113320"
+        android:pathData="M54,20a34,34 0,1 1,0 68a34,34 0,1 1,0 -68z" />
+    <path
+        android:fillColor="#4ADE80"
+        android:pathData="M41.5,22h3v8h-3z M52.5,22h3v8h-3z M63.5,22h3v8h-3z M41.5,78h3v8h-3z M52.5,78h3v8h-3z M63.5,78h3v8h-3z M22,41.5h8v3h-8z M22,52.5h8v3h-8z M22,63.5h8v3h-8z M78,41.5h8v3h-8z M78,52.5h8v3h-8z M78,63.5h8v3h-8z" />
+    <path
+        android:fillColor="#4ADE80"
+        android:pathData="M37,30h34a7,7 0,0 1,7 7v34a7,7 0,0 1,-7 7h-34a7,7 0,0 1,-7 -7v-34a7,7 0,0 1,7 -7z" />
+    <path
+        android:fillColor="#08130C"
+        android:pathData="M39,33.5h30a5.5,5.5 0,0 1,5.5 5.5v30a5.5,5.5 0,0 1,-5.5 5.5h-30a5.5,5.5 0,0 1,-5.5 -5.5v-30a5.5,5.5 0,0 1,5.5 -5.5z" />
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M56.5,39L44,56h8.5L50.5,69L64,52h-8.5z" />
 </vector>

@@ -3,8 +3,11 @@ package io.github.seuj09.spdhost.ui
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,10 +18,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -33,14 +45,24 @@ import androidx.compose.ui.unit.dp
 import io.github.seuj09.spdhost.BuildConfig
 import io.github.seuj09.spdhost.engine.CoreProbe
 import io.github.seuj09.spdhost.engine.formatBytes
+import io.github.seuj09.spdhost.update.GitHubHosts
+import io.github.seuj09.spdhost.update.UpdateState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private const val REPO_URL = "https://github.com/Seuj09/Spd_dump_termux"
-private const val RELEASES_URL = "https://github.com/Seuj09/Spd_dump_termux/releases"
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AboutScreen(
     core: CoreProbe?,
+    updates: UpdateState,
+    themeMode: ThemeMode,
+    onThemeChange: (ThemeMode) -> Unit,
     onRetryCore: () -> Unit,
+    onCheckUpdates: () -> Unit,
+    onReviewSafety: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val ctx = LocalContext.current
@@ -66,12 +88,27 @@ fun AboutScreen(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Section("Spdhost Android App") {
-            Text(
-                "Rootless Unisoc / Spreadtrum BROM partition backup, inspection, and safety-gated flashing over USB OTG.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        // Brand & Build Identity
+        Section(title = "Spdhost Android App", badge = "v${BuildConfig.VERSION_NAME}") {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                BrandLogo(size = 56.dp, showGlow = true)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "spdhost",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        "Rootless Unisoc / Spreadtrum BROM partition backup, inspection, and safety-gated flashing over USB OTG.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             Mono(
                 buildString {
                     appendLine("App version  ${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})")
@@ -88,6 +125,10 @@ fun AboutScreen(
             Surface(
                 color = if (shaMatches) sem.successContainer else sem.warningContainer,
                 shape = MaterialTheme.shapes.small,
+                border = BorderStroke(
+                    1.dp,
+                    (if (shaMatches) sem.success else sem.warning).copy(alpha = 0.35f),
+                ),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
@@ -114,13 +155,13 @@ fun AboutScreen(
                     )
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedButton(onClick = { openUrl(REPO_URL) }) {
                     Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.size(6.dp))
                     Text("GitHub")
                 }
-                OutlinedButton(onClick = { openUrl(RELEASES_URL) }) {
+                OutlinedButton(onClick = { openUrl(GitHubHosts.RELEASES_WEB_URL) }) {
                     Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.size(6.dp))
                     Text("Releases")
@@ -130,11 +171,94 @@ fun AboutScreen(
                     Spacer(Modifier.size(4.dp))
                     Text("Re-probe")
                 }
+                OutlinedButton(onClick = onReviewSafety) {
+                    Icon(Icons.Rounded.Security, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.size(6.dp))
+                    Text("Safety Warning")
+                }
+            }
+        }
+
+        // App & Release Updates
+        Section(
+            title = "App & FDL Updates",
+            icon = Icons.Rounded.SystemUpdate,
+            badge = if (updates.isOnline) "Online" else "Offline",
+        ) {
+            if (updates.checking) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            val rel = updates.latest
+            val statusMsg = when {
+                updates.checking -> "Checking GitHub Releases…"
+                updates.error != null -> updates.error
+                rel == null && !updates.isOnline -> "Offline — connect to check for new APK or FDL pack releases."
+                rel == null -> "Not checked yet."
+                updates.hasAppUpdate -> "New App v${rel.latestAppVersion} available (${rel.tagName})"
+                else -> "Up to date (latest release: ${rel.tagName}, App v${rel.latestAppVersion ?: BuildConfig.VERSION_NAME})"
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = if (updates.isOnline) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
+                    contentDescription = null,
+                    tint = if (updates.hasAppUpdate) sem.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    statusMsg,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (updates.hasAppUpdate) FontWeight.Bold else FontWeight.Medium,
+                    color = when {
+                        updates.error != null -> sem.danger
+                        updates.hasAppUpdate -> sem.success
+                        else -> MaterialTheme.colorScheme.onSurface
+                    },
+                )
+            }
+            if (updates.lastCheckedMs > 0L) {
+                val ts = remember(updates.lastCheckedMs) {
+                    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(updates.lastCheckedMs))
+                }
+                Text(
+                    "Last checked: $ts",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (updates.hasAppUpdate && rel != null) {
+                    Button(onClick = { openUrl(rel.htmlUrl) }) {
+                        Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text("Download v${rel.latestAppVersion}")
+                    }
+                }
+                OutlinedButton(onClick = onCheckUpdates, enabled = !updates.checking) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.size(6.dp))
+                    Text("Check for updates")
+                }
+            }
+        }
+
+        // Quick Theme Switcher
+        Section(title = "Appearance", icon = Icons.Rounded.Palette, badge = themeMode.label) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                ThemeMode.entries.forEach { m ->
+                    FilterChip(
+                        selected = themeMode == m,
+                        onClick = { onThemeChange(m) },
+                        label = { Text(m.label) },
+                    )
+                }
             }
         }
 
         if (caps != null) {
-            Section("Core Capabilities (${caps.caps.size})") {
+            Section(title = "Core Capabilities", icon = Icons.Rounded.Memory, badge = "${caps.caps.size}") {
                 Mono(caps.caps.sorted().joinToString("  "))
             }
         }

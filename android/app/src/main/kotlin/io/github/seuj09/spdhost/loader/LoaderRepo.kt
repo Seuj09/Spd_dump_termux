@@ -3,14 +3,30 @@ package io.github.seuj09.spdhost.loader
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import io.github.seuj09.spdhost.BuildConfig
 import io.github.seuj09.spdhost.engine.CoreEnv
 import io.github.seuj09.spdhost.engine.CoreRunner
+import io.github.seuj09.spdhost.engine.formatBytes
+import io.github.seuj09.spdhost.update.GitHubHosts
+import io.github.seuj09.spdhost.update.ReleaseInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.Executors
+
+enum class PackSource(val key: String, val label: String) {
+    PINNED_OFFLINE("pinned_offline", "Offline pinned"),
+    ONLINE_RELEASE("online_release", "Online release");
+
+    companion object {
+        fun fromKey(raw: String?): PackSource? = entries.firstOrNull { it.key == raw }
+    }
+}
 
 data class LoaderState(
     val busy: Boolean = false,
@@ -22,8 +38,16 @@ data class LoaderState(
     val lastCheck: LoadersCheck.Verdict? = null,
     /** Saved BYO custom loader config under filesDir/loaders/custom/, if any. */
     val custom: CustomLoaderConfig? = null,
-    /** True when the user chose BYO custom loaders over the pinned pack. */
+    /** True when the user chose BYO custom loaders over the installed pack. */
     val useCustom: Boolean = false,
+    /** Provenance of the installed pack (offline pinned SAF vs online GitHub Release). */
+    val packSource: PackSource? = null,
+    /** Verified SHA-256 of the installed `fdl-pack-*.zip`, if installed. */
+    val installedPackSha256: String? = null,
+    /** Release tag of an online-updated pack (e.g. `v2.0.0`), if applicable. */
+    val installedReleaseTag: String? = null,
+    /** Live download/verify fraction `0f..1f` during online FDL pack download; null when idle. */
+    val downloadProgress: Float? = null,
 ) {
     val hasActiveLoader: Boolean
         get() = (useCustom && custom != null) || (selected != null && index != null)
@@ -37,11 +61,11 @@ data class LoaderState(
 }
 
 /**
- * App-side loader pack (P1-4) + BYO custom loaders (v1.0.0):
- *  - Pinned pack lives in filesDir/loaders/fdl (app-private), imported from SAF zip
- *    and checked via `loaders check`.
- *  - BYO custom loaders live in filesDir/loaders/custom/, persisted in SharedPreferences,
- *    clearly badged as unverified in UI while still SHA-256 bound by `spdhost plan`.
+ * App-side loader pack (P1-4) + BYO custom loaders (v1.0.0) + Online FDL updater (v1.1.0):
+ *  - Offline pinned pack lives in filesDir/loaders/fdl (imported from SAF zip against LoaderPin).
+ *  - Online pack downloads `fdl-pack-*.zip` from official GitHub Releases over HTTPS, verifies
+ *    against release `SHA256SUMS` + per-file `fdl/index` SHA-256, and runs `loaders check`.
+ *  - BYO custom loaders live in filesDir/loaders/custom/, persisted in SharedPreferences.
  * Runs on a single-thread executor with atomic `_state.update`. Nothing talks to USB.
  */
 class LoaderRepo(private val ctx: Context) {
@@ -53,7 +77,34 @@ class LoaderRepo(private val ctx: Context) {
     val state: StateFlow<LoaderState> = _state.asStateFlow()
 
     fun load() = worker.execute {
-        val ix = runCatching { LoaderPack.installed(root) }.getOrNull()
+        val savedSource = PackSource.fromKey(prefs.getString(KEY_PACK_SOURCE, null))
+        val savedIndexSha = prefs.getString(KEY_PACK_INDEX_SHA, null)
+        val savedPackSha = prefs.getString(KEY_PACK_ZIP_SHA, null)
+        val savedTag = prefs.getString(KEY_PACK_RELEASE_TAG, null)
+
+        val expectedIndexSha = if (savedSource == PackSource.ONLINE_RELEASE && !savedIndexSha.isNullOrBlank()) {
+            savedIndexSha
+        } else {
+            LoaderPin.INDEX_SHA256
+        }
+        val ix = runCatching { LoaderPack.installed(root, expectedIndexSha) }.getOrNull()
+            ?: if (expectedIndexSha != LoaderPin.INDEX_SHA256) {
+                runCatching { LoaderPack.installed(root, LoaderPin.INDEX_SHA256) }.getOrNull()
+            } else {
+                null
+            }
+        val resolvedSource = when {
+            ix == null -> null
+            savedSource == PackSource.ONLINE_RELEASE && !savedIndexSha.isNullOrBlank() -> PackSource.ONLINE_RELEASE
+            else -> PackSource.PINNED_OFFLINE
+        }
+        val resolvedPackSha = when {
+            ix == null -> null
+            resolvedSource == PackSource.ONLINE_RELEASE -> savedPackSha
+            else -> LoaderPin.PACK_SHA256
+        }
+        val resolvedTag = if (resolvedSource == PackSource.ONLINE_RELEASE) savedTag else null
+
         val custom = loadCustomFromPrefs()
         val useCustom = custom != null && prefs.getBoolean(KEY_USE_CUSTOM, false)
         _state.update {
@@ -61,8 +112,13 @@ class LoaderRepo(private val ctx: Context) {
                 index = ix,
                 custom = custom,
                 useCustom = useCustom,
+                packSource = resolvedSource,
+                installedPackSha256 = resolvedPackSha,
+                installedReleaseTag = resolvedTag,
                 message = when {
                     useCustom -> "Using custom loaders (${custom.label}) — unverified"
+                    ix != null && resolvedSource == PackSource.ONLINE_RELEASE ->
+                        "Online pack ${resolvedTag ?: ""} installed (${ix.pairs.size} models)".trim()
                     ix != null -> "Pinned pack installed (${ix.pairs.size} models)"
                     custom != null -> "Custom loaders saved (${custom.label})"
                     else -> "No loader pack imported"
@@ -76,26 +132,34 @@ class LoaderRepo(private val ctx: Context) {
         }
     }
 
+    /** Offline SAF zip import (strictly verified against compile-time [LoaderPin]). */
     fun import(uri: Uri) = worker.execute {
-        _state.update { it.copy(busy = true, message = "Importing…", error = false) }
+        _state.update { it.copy(busy = true, downloadProgress = null, message = "Importing offline pack…", error = false) }
         val imported = try {
-            val ix = ctx.contentResolver.openInputStream(uri)?.use { LoaderPack.import(it, root) }
-                ?: throw LoaderPack.Refused("cannot open the picked file")
+            val res = ctx.contentResolver.openInputStream(uri)?.use {
+                LoaderPack.importVerified(it, root, LoaderPin.PACK_SHA256, LoaderPin.INDEX_SHA256)
+            } ?: throw LoaderPack.Refused("cannot open the picked file")
+            persistPackMeta(PackSource.PINNED_OFFLINE, res.packSha256, res.indexSha256, releaseTag = null)
             _state.update {
                 it.copy(
                     busy = false,
-                    index = ix,
-                    message = "Imported: ${ix.pairs.size} models, pinned SHA-256 verified",
+                    index = res.index,
+                    packSource = PackSource.PINNED_OFFLINE,
+                    installedPackSha256 = res.packSha256,
+                    installedReleaseTag = null,
+                    downloadProgress = null,
+                    message = "Imported offline: ${res.index.pairs.size} models, pinned SHA-256 verified",
                     error = false,
                 )
             }
-            ix
+            res.index
         } catch (e: Exception) {
-            val existing = runCatching { LoaderPack.installed(root) }.getOrNull()
+            val existing = reloadInstalledIndex()
             _state.update {
                 it.copy(
                     busy = false,
                     index = existing,
+                    downloadProgress = null,
                     message = "Refused: ${e.message}",
                     error = true,
                 )
@@ -107,6 +171,139 @@ class LoaderRepo(private val ctx: Context) {
             val savedPair = savedId?.let { id -> imported.pairs.firstOrNull { it.id == id } }
             if (savedPair != null) verifyPairNow(imported, savedPair, switchToPack = !_state.value.useCustom)
         }
+    }
+
+    /**
+     * Online FDL pack updater: downloads `fdl-pack-*.zip` over HTTPS from an official
+     * GitHub Release, verifies its SHA-256 against the release's `SHA256SUMS` (plus
+     * `LoaderPin.INDEX_SHA256` when the pack matches the built-in pin), validates every
+     * extracted file against `fdl/index`, and swaps atomically into `filesDir/loaders/fdl`.
+     */
+    fun importOnline(release: ReleaseInfo, expectedPackSha256: String) = worker.execute {
+        val url = release.fdlPackUrl
+        if (url.isNullOrBlank() || !GitHubHosts.isAllowedHttpsUrl(url)) {
+            _state.update { it.copy(error = true, message = "Refused: release has no trusted fdl-pack URL") }
+            return@execute
+        }
+        _state.update {
+            it.copy(
+                busy = true,
+                downloadProgress = 0f,
+                message = "Downloading ${release.fdlPackName ?: "fdl-pack"} (${release.tagName})…",
+                error = false,
+            )
+        }
+        val imported = try {
+            val conn = openAllowedHttpsStream(url)
+            try {
+                val totalHint = conn.contentLengthLong
+                val expectedIdx = if (expectedPackSha256.equals(LoaderPin.PACK_SHA256, ignoreCase = true)) {
+                    LoaderPin.INDEX_SHA256
+                } else {
+                    null
+                }
+                val res = conn.inputStream.use { stream ->
+                    LoaderPack.importVerified(
+                        zip = stream,
+                        root = root,
+                        expectedPackSha256 = expectedPackSha256,
+                        expectedIndexSha256 = expectedIdx,
+                        totalBytesHint = totalHint,
+                        onProgress = { read, total ->
+                            val frac = if (total > 0L) (read.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
+                            _state.update { cur ->
+                                cur.copy(
+                                    downloadProgress = frac,
+                                    message = if (total > 0L) {
+                                        "Downloading ${release.tagName}: ${formatBytes(read)} / ${formatBytes(total)}"
+                                    } else {
+                                        "Downloading ${release.tagName}: ${formatBytes(read)}"
+                                    },
+                                )
+                            }
+                        },
+                    )
+                }
+                persistPackMeta(PackSource.ONLINE_RELEASE, res.packSha256, res.indexSha256, releaseTag = release.tagName)
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        index = res.index,
+                        packSource = PackSource.ONLINE_RELEASE,
+                        installedPackSha256 = res.packSha256,
+                        installedReleaseTag = release.tagName,
+                        downloadProgress = null,
+                        message = "Updated online (${release.tagName}): ${res.index.pairs.size} models verified",
+                        error = false,
+                    )
+                }
+                res.index
+            } finally {
+                conn.disconnect()
+            }
+        } catch (e: Exception) {
+            val existing = reloadInstalledIndex()
+            _state.update {
+                it.copy(
+                    busy = false,
+                    index = existing,
+                    downloadProgress = null,
+                    message = "Online FDL update failed: ${e.message}",
+                    error = true,
+                )
+            }
+            null
+        }
+        if (imported != null) {
+            val savedId = prefs.getString(KEY_SELECTED_PAIR, null)
+            val savedPair = savedId?.let { id -> imported.pairs.firstOrNull { it.id == id } }
+            if (savedPair != null) verifyPairNow(imported, savedPair, switchToPack = !_state.value.useCustom)
+        }
+    }
+
+    private fun openAllowedHttpsStream(initialUrl: String): HttpURLConnection {
+        var current = initialUrl
+        for (hop in 0 until 5) {
+            if (!GitHubHosts.isAllowedHttpsUrl(current)) {
+                throw IOException("Refused untrusted redirect host")
+            }
+            val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+                connectTimeout = 12_000
+                readTimeout = 30_000
+                setRequestProperty("User-Agent", "spdhost-android/${BuildConfig.VERSION_NAME}")
+            }
+            val code = conn.responseCode
+            if (code in 301..303 || code == 307 || code == 308) {
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (loc.isNullOrBlank()) throw IOException("HTTP $code without Location")
+                current = URL(URL(current), loc).toString()
+                continue
+            }
+            if (code !in 200..299) {
+                conn.disconnect()
+                throw IOException("Download failed with HTTP $code")
+            }
+            return conn
+        }
+        throw IOException("Too many redirects")
+    }
+
+    private fun persistPackMeta(source: PackSource, packSha: String, indexSha: String, releaseTag: String?) {
+        prefs.edit()
+            .putString(KEY_PACK_SOURCE, source.key)
+            .putString(KEY_PACK_ZIP_SHA, packSha)
+            .putString(KEY_PACK_INDEX_SHA, indexSha)
+            .putString(KEY_PACK_RELEASE_TAG, releaseTag)
+            .apply()
+    }
+
+    private fun reloadInstalledIndex(): LoaderIndex? {
+        val savedIdx = prefs.getString(KEY_PACK_INDEX_SHA, null)
+        return (savedIdx?.let { runCatching { LoaderPack.installed(root, it) }.getOrNull() })
+            ?: runCatching { LoaderPack.installed(root, LoaderPin.INDEX_SHA256) }.getOrNull()
     }
 
     fun pick(pair: LoaderPair) = worker.execute {
@@ -386,6 +583,10 @@ class LoaderRepo(private val ctx: Context) {
         private const val PREFS_NAME = "spdhost_prefs"
         private const val KEY_SELECTED_PAIR = "selected_loader_pair"
         private const val KEY_USE_CUSTOM = "use_custom_loader"
+        private const val KEY_PACK_SOURCE = "installed_pack_source"
+        private const val KEY_PACK_ZIP_SHA = "installed_pack_zip_sha"
+        private const val KEY_PACK_INDEX_SHA = "installed_pack_index_sha"
+        private const val KEY_PACK_RELEASE_TAG = "installed_pack_release_tag"
         private const val KEY_CUSTOM_LABEL = "custom_loader_label"
         private const val KEY_CUSTOM_FDL1_ADDR = "custom_loader_fdl1_addr"
         private const val KEY_CUSTOM_FDL2_ADDR = "custom_loader_fdl2_addr"
