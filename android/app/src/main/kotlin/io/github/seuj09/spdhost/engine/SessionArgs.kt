@@ -439,8 +439,10 @@ object SessionArgs {
         if (pl >= 0 && pl + 1 < commands.size) File(commands[pl + 1]).parent?.let { out += it }
         val rp = commands.indexOf("read-part")
         if (rp >= 0 && rp + 4 < commands.size) File(commands[rp + 4]).parent?.let { out += it }
-        val dm = commands.indexOf("dump")
-        if (dm >= 0 && dm + 2 < commands.size) out += commands[dm + 2]
+        val dm = commands.indices.firstOrNull { idx ->
+            commands[idx] == "dump" && (idx == 0 || commands[idx - 1] != "ops")
+        }
+        if (dm != null && dm + 2 < commands.size) out += commands[dm + 2]
         return out.toList()
     }
 }
