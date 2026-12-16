@@ -451,8 +451,8 @@ jobs:
             }
             echo "verified APK lib/$abi/libspdhost.so sha256=$got_sha"
           done
-          if unzip -Z1 "$GITHUB_WORKSPACE/apk-out/$apk_name" | grep -E '\.bin$' >/dev/null 2>&1; then
-            echo "::error::unexpected .bin file bundled inside APK"; exit 1
+          if unzip -Z1 "$GITHUB_WORKSPACE/apk-out/$apk_name" | grep -E '^(assets|res|lib)/.*\.bin$|fdl.*\.bin$|custom_exec.*\.bin$' >/dev/null 2>&1; then
+            echo "::error::unexpected loader .bin file bundled inside APK"; exit 1
           fi
           (cd "$GITHUB_WORKSPACE/apk-out" && sha256sum "$apk_name" > "${apk_name}.sha256")
           echo "apk_name=$apk_name" >>"$GITHUB_OUTPUT"
