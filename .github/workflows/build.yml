@@ -42,6 +42,11 @@ on:
         type: string
         required: false
         default: ''
+      app_version:
+        description: 'Optional Android App version override (reads android/gradle.properties if empty)'
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -112,7 +117,8 @@ jobs:
         run: |
           for t in tests/proto-frame.sh tests/write-seq.sh tests/gpt-seq.sh \
                    tests/audit-fixes-seq.sh tests/confirm-plan.sh \
-                   tests/spd-dump-unit.sh tests/phase1-audit-regressions.sh; do
+                   tests/spd-dump-unit.sh tests/phase1-audit-regressions.sh \
+                   tests/v2-core-regressions.sh; do
             echo "=== ASan+UBSan: $t ==="
             "$t"
           done
@@ -125,7 +131,7 @@ jobs:
           for t in tests/*.sh; do
             name=$(basename "$t" .sh)
             case $name in
-              proto-frame|write-seq|gpt-seq|audit-fixes-seq|confirm-plan|spd-dump-unit|phase1-audit-regressions)
+              proto-frame|write-seq|gpt-seq|audit-fixes-seq|confirm-plan|spd-dump-unit|phase1-audit-regressions|v2-core-regressions)
                 continue ;;
             esac
             out=$("$t" 2>&1); rc=$?
@@ -271,6 +277,14 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
 
+      - name: Cache Robolectric runtime JARs
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ runner.os }}-robolectric-${{ hashFiles('android/gradle/libs.versions.toml', 'android/app/src/test/**/LifecycleE8Test.kt', 'android/app/src/test/**/FakeChildE8Test.kt') }}
+          restore-keys: |
+            ${{ runner.os }}-robolectric-
+
       - name: Run unit tests and Android Lint
         working-directory: android
         run: ./gradlew --no-daemon testDebugUnitTest lintDebug
@@ -282,6 +296,7 @@ jobs:
     timeout-minutes: 40
     outputs:
       apk_name: ${{ steps.gradle.outputs.apk_name }}
+      app_version: ${{ steps.gradle.outputs.app_version }}
       signed: ${{ steps.gradle.outputs.signed }}
     steps:
       - uses: actions/checkout@v7
@@ -351,8 +366,7 @@ jobs:
         id: gradle
         working-directory: android
         env:
-          SHORT_SHA: ${{ steps.core.outputs.short }}
-          RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
+          INPUT_APP_VERSION: ${{ inputs.app_version || '' }}
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -366,15 +380,16 @@ jobs:
           rm -f app/src/main/jniLibs/SHA256SUMS
 
           gradle_args=(--no-daemon)
-          label=$SHORT_SHA
-          if [[ $GITHUB_REF == refs/tags/v* ]]; then
-            ver=${GITHUB_REF_NAME#v}
-            gradle_args+=("-PspdhostVersionName=$ver")
-            label=$ver
-          elif [[ ${RELEASE_TAG:-} == v[0-9]* ]]; then
-            ver=${RELEASE_TAG#v}
-            gradle_args+=("-PspdhostVersionName=$ver")
-            label=$ver
+          if [ -n "${INPUT_APP_VERSION:-}" ]; then
+            app_ver=${INPUT_APP_VERSION#v}
+            [[ $app_ver =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::invalid app_version input: $INPUT_APP_VERSION"; exit 1; }
+            gradle_args+=("-PspdhostVersionName=$app_ver")
+          else
+            app_ver=$(sed -n 's/^spdhostVersionName=//p' gradle.properties | tr -d '\r' | awk 'NF && !done { print $1; done=1 }')
+            if [ -z "$app_ver" ]; then
+              app_ver=1.0.0
+              gradle_args+=("-PspdhostVersionName=$app_ver")
+            fi
           fi
 
           ks_tmp=''
@@ -408,11 +423,12 @@ jobs:
           apk=${apks[0]:-}
           [ -n "$apk" ] || { echo "::error::assemble ($variant) produced no signed APK"; exit 1; }
 
-          apk_name="spdhost-${label}-${variant}.apk"
+          apk_name="spdhost-app-${app_ver}-${variant}.apk"
           mkdir -p "$GITHUB_WORKSPACE/apk-out"
           cp "$apk" "$GITHUB_WORKSPACE/apk-out/$apk_name"
           (cd "$GITHUB_WORKSPACE/apk-out" && sha256sum "$apk_name" > "${apk_name}.sha256")
           echo "apk_name=$apk_name" >>"$GITHUB_OUTPUT"
+          echo "app_version=$app_ver" >>"$GITHUB_OUTPUT"
           echo "signed=$([ "$variant" = release ] && echo true || echo false)" >>"$GITHUB_OUTPUT"
 
       - name: Upload APK artifact
@@ -458,6 +474,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.build.outputs.release_tag }}
           APK_NAME: ${{ needs.apk-build.outputs.apk_name }}
+          APP_VER: ${{ needs.apk-build.outputs.app_version }}
           RELEASE_MODE: ${{ inputs.release_mode || '' }}
         run: |
           set -euo pipefail
@@ -501,9 +518,16 @@ jobs:
             sha256sum "${sum_files[@]}" > SHA256SUMS
           )
 
-          prev_tag=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)
-          if [ "$prev_tag" = "$TAG" ]; then
-            prev_tag=$(git tag --sort=-creatordate | awk -v cur="$TAG" '$0 != cur { print; exit }' || true)
+          if [ "$is_prerelease" = 0 ]; then
+            prev_tag=$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null || true)
+            if [ "$prev_tag" = "$TAG" ]; then
+              prev_tag=$(git tag --list 'v*' --sort=-creatordate | awk -v cur="$TAG" '$0 != cur && !done { print; done=1 }' || true)
+            fi
+          else
+            prev_tag=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)
+            if [ "$prev_tag" = "$TAG" ]; then
+              prev_tag=$(git tag --sort=-creatordate | awk -v cur="$TAG" '$0 != cur && !done { print; done=1 }' || true)
+            fi
           fi
 
           notes_args=(
@@ -513,21 +537,25 @@ jobs:
             --repo "$GITHUB_REPOSITORY"
             --dist-dir stage
           )
+          [ -n "${APP_VER:-}" ] && notes_args+=(--app-version "$APP_VER")
           [ -n "$apk_path" ] && notes_args+=(--apk "$apk_path")
           [ "$is_prerelease" = 1 ] && notes_args+=(--prerelease)
           [ -n "$prev_tag" ] && notes_args+=(--prev-tag "$prev_tag")
           bash .github/scripts/release-notes.sh "${notes_args[@]}" > "$RUNNER_TEMP/release-notes.md"
 
-          subject=$(git log -1 --pretty=%s)
-          summary=$(printf '%s' "$subject" | cut -c1-60)
-          if [ "${#subject}" -gt 60 ]; then
-            trimmed=$(printf '%s' "$summary" | sed -E 's/[[:space:]]+[^[:space:]]*$//')
-            [ -n "$trimmed" ] && summary=$trimmed
-          fi
+          app_ver_clean=${APP_VER#v}
           if [ "$is_prerelease" = 1 ]; then
-            title="spdhost $TAG ($summary)"
+            if [ -n "$app_ver_clean" ]; then
+              title="spdhost pre-release $TAG (CLI + App v${app_ver_clean})"
+            else
+              title="spdhost pre-release $TAG"
+            fi
           else
-            title="spdhost $TAG"
+            if [ -n "$app_ver_clean" ]; then
+              title="spdhost CLI $TAG / Android App v${app_ver_clean}"
+            else
+              title="spdhost $TAG"
+            fi
           fi
 
           assets=(

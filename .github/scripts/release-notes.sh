@@ -3,11 +3,11 @@
 #
 # Usage:
 #   release-notes.sh --tag TAG --sha SHA --branch BRANCH --repo OWNER/REPO \
-#     --dist-dir DIR [--apk FILE] [--prerelease] [--prev-tag TAG]
+#     --dist-dir DIR [--app-version VER] [--apk FILE] [--prerelease] [--prev-tag TAG]
 set -euo pipefail
 
 usage() {
-	echo "usage: release-notes.sh --tag TAG --sha SHA --branch BRANCH --repo OWNER/REPO --dist-dir DIR [--apk FILE] [--prerelease] [--prev-tag TAG]" >&2
+	echo "usage: release-notes.sh --tag TAG --sha SHA --branch BRANCH --repo OWNER/REPO --dist-dir DIR [--app-version VER] [--apk FILE] [--prerelease] [--prev-tag TAG]" >&2
 	exit 2
 }
 
@@ -23,22 +23,24 @@ sha=''
 branch=''
 repo=''
 dist_dir=''
+app_version=''
 apk=''
 prerelease=0
 prev_tag=''
 
 while [ $# -gt 0 ]; do
 	case $1 in
-	--tag)        need_val "$1" "$#"; tag=$2; shift 2 ;;
-	--sha)        need_val "$1" "$#"; sha=$2; shift 2 ;;
-	--branch)     need_val "$1" "$#"; branch=$2; shift 2 ;;
-	--repo)       need_val "$1" "$#"; repo=$2; shift 2 ;;
-	--dist-dir)   need_val "$1" "$#"; dist_dir=$2; shift 2 ;;
-	--apk)        need_val "$1" "$#"; apk=$2; shift 2 ;;
-	--prerelease) prerelease=1; shift ;;
-	--prev-tag)   need_val "$1" "$#"; prev_tag=$2; shift 2 ;;
-	-h|--help)    usage ;;
-	*)            echo "release-notes: unknown argument: $1" >&2; usage ;;
+	--tag)         need_val "$1" "$#"; tag=$2; shift 2 ;;
+	--sha)         need_val "$1" "$#"; sha=$2; shift 2 ;;
+	--branch)      need_val "$1" "$#"; branch=$2; shift 2 ;;
+	--repo)        need_val "$1" "$#"; repo=$2; shift 2 ;;
+	--dist-dir)    need_val "$1" "$#"; dist_dir=$2; shift 2 ;;
+	--app-version) need_val "$1" "$#"; app_version=${2#v}; shift 2 ;;
+	--apk)         need_val "$1" "$#"; apk=$2; shift 2 ;;
+	--prerelease)  prerelease=1; shift ;;
+	--prev-tag)    need_val "$1" "$#"; prev_tag=$2; shift 2 ;;
+	-h|--help)     usage ;;
+	*)             echo "release-notes: unknown argument: $1" >&2; usage ;;
 	esac
 done
 
@@ -76,9 +78,17 @@ if [ -z "$changelog" ]; then
 fi
 
 if [ "$prerelease" = 1 ]; then
-	printf 'Pre-release `%s` from `%s` @ `%s`.\n\n' "$tag" "$branch" "$sha"
+	if [ -n "$app_version" ]; then
+		printf 'Pre-release **CLI `%s`** / **Android App `v%s`** from `%s` @ `%s`.\n\n' "$tag" "$app_version" "$branch" "$sha"
+	else
+		printf 'Pre-release **CLI `%s`** from `%s` @ `%s`.\n\n' "$tag" "$branch" "$sha"
+	fi
 else
-	printf 'Release `%s` from `%s` @ `%s`.\n\n' "$tag" "$branch" "$sha"
+	if [ -n "$app_version" ]; then
+		printf 'Release **CLI `%s`** / **Android App `v%s`** from `%s` @ `%s`.\n\n' "$tag" "$app_version" "$branch" "$sha"
+	else
+		printf 'Release **CLI `%s`** from `%s` @ `%s`.\n\n' "$tag" "$branch" "$sha"
+	fi
 fi
 
 cat <<EOF
@@ -86,13 +96,20 @@ Static musl builds of \`spdhost\` and vendored \`spd_dump\` (with the interactiv
 
 ### Build
 
-\`\`\`
-tag      $tag
-branch   $branch
-commit   $sha
-built    $built
-runner   $runner
-\`\`\`
+| Field | Value |
+| --- | --- |
+| **CLI Version** | \`$tag\` |
+EOF
+
+if [ -n "$app_version" ]; then
+	printf '| **Android App** | `v%s` |\n' "$app_version"
+fi
+
+cat <<EOF
+| **Branch** | \`$branch\` |
+| **Commit** | \`$sha\` |
+| **Built** | \`$built\` |
+| **Runner** | \`$runner\` |
 
 ### Changes
 
@@ -107,7 +124,7 @@ ${changelog:-- No commit history available}
 EOF
 
 if [ -n "$apk_base" ]; then
-	printf -- '- `%s` (+ `.sha256`) — %s\n' "$apk_base" "$apk_kind"
+	printf -- '- `%s` (+ `.sha256`) — %s%s\n' "$apk_base" "$apk_kind" "${app_version:+ (v$app_version)}"
 fi
 
 cat <<EOF
@@ -120,14 +137,35 @@ if [ -f "$dist_dir/SHA256SUMS" ]; then
 	printf '```\n'
 fi
 
+if [ -n "$apk_base" ]; then
+	apk_hint=$apk_base
+elif [ -n "$app_version" ]; then
+	apk_hint="spdhost-app-${app_version}-*.apk"
+else
+	apk_hint='spdhost-app-*.apk'
+fi
+
+if [ "$prerelease" = 1 ]; then
+	termux_install_cmd="curl -fsSL https://raw.githubusercontent.com/${repo}/${tag}/no-root/scripts/install-termux.sh | bash -s -- --tag ${tag}"
+else
+	termux_install_cmd="curl -fsSL https://raw.githubusercontent.com/${repo}/${tag}/no-root/scripts/install-termux.sh | bash"
+fi
+
 cat <<EOF
+
+### Android App Install
+
+1. Download \`${apk_hint}\` and \`fdl-pack-${short}.zip\` from **Assets** above (verify checksums against \`SHA256SUMS\`).
+2. Install the APK on your Android host phone (Android 7.0+ / API 24+, USB OTG required; allow *Install unknown apps* if prompted).
+3. Open **spdhost**, tap **Import loader pack**, and pick \`fdl-pack-${short}.zip\` — or use **Custom Loaders** to supply your own \`FDL1\`/\`FDL2\` (and optional bypass stub) for unlisted chips.
+4. Connect the powered-off target phone via USB OTG while holding its download-mode key combo and tap **Allow** on the USB prompt.
 
 ### Termux Quick Install
 
 Auto-detects \`arm64\` vs \`arm32\`, installs Termux dependencies, downloads this release zip, and verifies \`SHA256SUMS\`:
 
 \`\`\`sh
-curl -fsSL https://raw.githubusercontent.com/${repo}/${tag}/no-root/scripts/install-termux.sh | bash -s -- --tag ${tag}
+${termux_install_cmd}
 \`\`\`
 
 To launch again later:
