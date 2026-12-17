@@ -3,9 +3,14 @@ package io.github.seuj09.spdhost.ui
 import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -20,19 +25,23 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -57,27 +66,37 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Locale
 
 /** Unified corner radius tokens used across every card, sheet, dialog, and control. */
 object GlassRadius {
     val Card = 24.dp
+    val Bento = 20.dp
     val Sheet = 28.dp
     val Dialog = 26.dp
     val Inner = 16.dp
     val Button = 14.dp
-    val Dock = 30.dp
+    val IconTile = 13.dp
+    val Dock = 32.dp
     val TopBar = 22.dp
 }
 
 val GlassCardShape = RoundedCornerShape(GlassRadius.Card)
+val GlassBentoShape = RoundedCornerShape(GlassRadius.Bento)
 val GlassSheetShape = RoundedCornerShape(topStart = GlassRadius.Sheet, topEnd = GlassRadius.Sheet)
 val GlassDialogShape = RoundedCornerShape(GlassRadius.Dialog)
 val GlassInnerShape = RoundedCornerShape(GlassRadius.Inner)
 val GlassButtonShape = RoundedCornerShape(GlassRadius.Button)
+val GlassIconTileShape = RoundedCornerShape(GlassRadius.IconTile)
 
 /** Subtle spring tactile scale on press. */
 fun Modifier.glassPressScale(interactionSource: MutableInteractionSource, enabled: Boolean = true): Modifier = composed {
@@ -796,11 +815,442 @@ fun GlassModalCard(
     }
 }
 
+/**
+ * Rounded-square tinted glass icon tile (`13.dp` radius) with accent fill
+ * (18% dark / 13% light), luminous 1.dp accent rim, and centered crisp icon.
+ */
+@Composable
+fun GlassIconTile(
+    icon: ImageVector,
+    accent: Color = MaterialTheme.colorScheme.primary,
+    size: Dp = 38.dp,
+    iconSize: Dp = 20.dp,
+    modifier: Modifier = Modifier,
+) {
+    val glass = LocalLiquidGlass.current
+    val isDark = LocalIsDarkTheme.current
+
+    val fillColor = accent.copy(alpha = if (isDark) 0.18f else 0.13f)
+    val rimBorder = if (glass) {
+        BorderStroke(
+            width = 1.dp,
+            brush = Brush.verticalGradient(
+                listOf(
+                    accent.copy(alpha = if (isDark) 0.54f else 0.42f),
+                    accent.copy(alpha = if (isDark) 0.22f else 0.18f),
+                )
+            ),
+        )
+    } else {
+        BorderStroke(1.dp, accent.copy(alpha = if (isDark) 0.36f else 0.28f))
+    }
+    val topSheen = if (glass) {
+        Brush.verticalGradient(
+            listOf(
+                Color.White.copy(alpha = if (isDark) 0.11f else 0.34f),
+                Color.Transparent,
+            )
+        )
+    } else {
+        null
+    }
+
+    Surface(
+        modifier = modifier.size(size),
+        shape = GlassIconTileShape,
+        color = fillColor,
+        border = rimBorder,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (topSheen != null) Modifier.background(topSheen) else Modifier),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(iconSize),
+            )
+        }
+    }
+}
+
+/**
+ * Tappable `20.dp` rounded Bento frosted action tile with specular rim, spring
+ * press feedback, top icon tile + optional status badge pill, bold title,
+ * muted subtitle, and a crisp `0.50f` alpha disabled state.
+ */
+@Composable
+fun BentoActionTile(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    accent: Color = MaterialTheme.colorScheme.primary,
+    enabled: Boolean = true,
+    badge: String? = null,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val glass = LocalLiquidGlass.current
+    val isDark = LocalIsDarkTheme.current
+    val isAmoled = LocalIsAmoled.current
+    val interaction = remember { MutableInteractionSource() }
+    val shape = GlassBentoShape
+
+    val fillBrush = if (glass) {
+        val top = when {
+            enabled && isDark -> accent.copy(alpha = 0.16f)
+            enabled -> accent.copy(alpha = 0.11f)
+            isDark -> Color.White.copy(alpha = 0.05f)
+            else -> Color.White.copy(alpha = 0.72f)
+        }
+        val mid = when {
+            isAmoled -> Color(0xFF0B1310).copy(alpha = 0.64f)
+            isDark -> MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.70f)
+            else -> Color.White.copy(alpha = 0.76f)
+        }
+        val bottom = when {
+            isAmoled -> Color(0xFF101C16).copy(alpha = 0.72f)
+            isDark -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.76f)
+            else -> Color.White.copy(alpha = 0.86f)
+        }
+        Brush.verticalGradient(listOf(top, mid, bottom))
+    } else {
+        null
+    }
+
+    val solidColor = when {
+        glass -> Color.Transparent
+        enabled -> accent.copy(alpha = if (isDark) 0.08f else 0.06f)
+        else -> MaterialTheme.colorScheme.surfaceContainerLow
+    }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .glassPressScale(interaction, enabled)
+            .clip(shape)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick,
+            ),
+        shape = shape,
+        color = solidColor,
+        border = glassSpecularBorder(accent = if (enabled) accent else null),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 108.dp)
+                .then(if (fillBrush != null) Modifier.background(fillBrush) else Modifier)
+                .padding(14.dp)
+                .graphicsLayer { alpha = if (enabled) 1f else 0.50f },
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top,
+            ) {
+                GlassIconTile(
+                    icon = icon,
+                    accent = accent,
+                    size = 38.dp,
+                    iconSize = 20.dp,
+                )
+                if (!badge.isNullOrBlank()) {
+                    GlassPill(accent = accent) {
+                        Text(
+                            text = badge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = accent,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Full-width pill-shaped frosted segmented control with an animated glowing
+ * capsule thumb and crisp single-line high-contrast labels.
+ */
+@Composable
+fun GlassSegmentedControl(
+    items: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (items.isEmpty()) return
+    val glass = LocalLiquidGlass.current
+    val isDark = LocalIsDarkTheme.current
+    val isAmoled = LocalIsAmoled.current
+    val safeIndex = selectedIndex.coerceIn(0, items.lastIndex)
+
+    val trackBrush = if (glass) {
+        Brush.verticalGradient(
+            when {
+                isAmoled -> listOf(
+                    Color(0xFF0C1511).copy(alpha = 0.82f),
+                    Color(0xFF14211B).copy(alpha = 0.72f),
+                )
+                isDark -> listOf(
+                    MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.84f),
+                    MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.74f),
+                )
+                else -> listOf(
+                    Color(0xFFE3ECE6).copy(alpha = 0.88f),
+                    Color.White.copy(alpha = 0.80f),
+                )
+            }
+        )
+    } else {
+        null
+    }
+
+    val trackSolid = when {
+        glass -> Color.Transparent
+        isAmoled -> Color(0xFF0A0F0D)
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+
+    val thumbBrush = if (glass) {
+        Brush.verticalGradient(
+            listOf(
+                MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.34f else 0.22f),
+                MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.16f else 0.11f),
+            )
+        )
+    } else {
+        null
+    }
+
+    val thumbBorder = BorderStroke(
+        width = 1.dp,
+        brush = if (glass) {
+            Brush.verticalGradient(
+                listOf(
+                    MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.78f else 0.56f),
+                    MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.26f else 0.22f),
+                )
+            )
+        } else {
+            Brush.verticalGradient(
+                listOf(
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.46f),
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.46f),
+                )
+            )
+        },
+    )
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = CircleShape,
+        color = trackSolid,
+        border = glassSpecularBorder(),
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (trackBrush != null) Modifier.background(trackBrush) else Modifier)
+                .padding(4.dp)
+                .height(38.dp),
+        ) {
+            val segmentWidth = maxWidth / items.size
+            val thumbOffset by animateDpAsState(
+                targetValue = segmentWidth * safeIndex,
+                animationSpec = spring(
+                    stiffness = Spring.StiffnessMediumLow,
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                ),
+                label = "segmentedThumbOffset",
+            )
+
+            Surface(
+                modifier = Modifier
+                    .offset(x = thumbOffset)
+                    .width(segmentWidth)
+                    .fillMaxHeight(),
+                shape = CircleShape,
+                color = if (glass) {
+                    Color.Transparent
+                } else {
+                    MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.22f else 0.16f)
+                },
+                border = thumbBorder,
+                shadowElevation = if (glass) 4.dp else 0.dp,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(if (thumbBrush != null) Modifier.background(thumbBrush) else Modifier),
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                items.forEachIndexed { idx, label ->
+                    val isSelected = idx == safeIndex
+                    val interaction = remember { MutableInteractionSource() }
+                    val targetFg = when {
+                        isSelected && isDark -> Color(0xFFFFFFFF)
+                        isSelected -> MaterialTheme.colorScheme.onPrimaryContainer
+                        isDark -> Color(0xFFC8D7CE)
+                        else -> Color(0xFF334155)
+                    }
+                    val fg by animateColorAsState(
+                        targetValue = targetFg,
+                        animationSpec = tween(180),
+                        label = "segmentedFg",
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .semantics {
+                                role = Role.Tab
+                                selected = isSelected
+                            }
+                            .clickable(
+                                interactionSource = interaction,
+                                indication = null,
+                                onClick = { onSelect(idx) },
+                            )
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            color = fg,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontSize = 13.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Crisp circular status indicator dot with a subtle breathing halo via
+ * [rememberInfiniteTransition] when [pulsing] is true.
+ */
+@Composable
+fun PulsingStatusDot(
+    color: Color,
+    pulsing: Boolean = false,
+    size: Dp = 7.dp,
+    modifier: Modifier = Modifier,
+) {
+    val containerSize = size + 6.dp
+    Box(
+        modifier = modifier.size(containerSize),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (pulsing) {
+            val transition = rememberInfiniteTransition(label = "pulsingStatusDot")
+            val haloScale by transition.animateFloat(
+                initialValue = 1.0f,
+                targetValue = 1.85f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "dotHaloScale",
+            )
+            val haloAlpha by transition.animateFloat(
+                initialValue = 0.52f,
+                targetValue = 0.10f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "dotHaloAlpha",
+            )
+            Box(
+                modifier = Modifier
+                    .size(size)
+                    .graphicsLayer {
+                        scaleX = haloScale
+                        scaleY = haloScale
+                        alpha = haloAlpha
+                    }
+                    .background(color, CircleShape),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(size)
+                .background(color, CircleShape),
+        )
+    }
+}
+
+/** Tracked uppercase micro-label for grouping Bento sections and panels. */
+@Composable
+fun GlassSectionLabel(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        text = text.uppercase(Locale.ROOT),
+        modifier = modifier,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        fontSize = 11.sp,
+        lineHeight = 14.sp,
+        letterSpacing = 0.8.sp,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
 data class NavDockItem(val label: String, val icon: ImageVector)
 
 /**
- * Floating frosted liquid-glass bottom dock when [LocalLiquidGlass] is enabled,
- * or a crisp flat rounded bottom bar when disabled.
+ * Detached Dribbble-style floating island liquid-glass dock (`32.dp` radius,
+ * luminous top specular rim, gradient active capsule) when [LocalLiquidGlass]
+ * is enabled, or a crisp flat rounded bottom bar on pure `#000000` AMOLED when
+ * disabled.
  */
 @Composable
 fun GlassFloatingNavBar(
@@ -817,7 +1267,7 @@ fun GlassFloatingNavBar(
         modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 18.dp, vertical = 10.dp)
+            .padding(horizontal = 20.dp, vertical = 12.dp)
     } else {
         modifier
             .fillMaxWidth()
@@ -833,21 +1283,44 @@ fun GlassFloatingNavBar(
     val fillBrush = if (glass) {
         Brush.verticalGradient(
             when {
-                isAmoled -> listOf(Color(0xFF1D2D25).copy(alpha = 0.72f), Color(0xFF0A110E).copy(alpha = 0.86f))
-                isDark -> listOf(
-                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.82f),
-                    MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.90f),
+                isAmoled -> listOf(
+                    Color(0xFF1F3128).copy(alpha = 0.78f),
+                    Color(0xFF0C1511).copy(alpha = 0.88f),
+                    Color(0xFF080E0B).copy(alpha = 0.92f),
                 )
-                else -> listOf(Color.White.copy(alpha = 0.86f), Color.White.copy(alpha = 0.76f))
+                isDark -> listOf(
+                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.86f),
+                    MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.92f),
+                )
+                else -> listOf(
+                    Color.White.copy(alpha = 0.90f),
+                    Color(0xFFF3F8F5).copy(alpha = 0.82f),
+                )
             }
         )
     } else {
         null
     }
 
+    val dockBorder = if (glass) {
+        BorderStroke(
+            width = 1.dp,
+            brush = Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.0f to if (isDark) Color.White.copy(alpha = 0.46f) else Color.White.copy(alpha = 0.96f),
+                    0.35f to if (isDark) Color.White.copy(alpha = 0.14f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f),
+                    0.80f to if (isDark) Color.White.copy(alpha = 0.05f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
+                    1.0f to if (isDark) MaterialTheme.colorScheme.primary.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.80f),
+                ),
+            ),
+        )
+    } else {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    }
+
     val solidColor = when {
         glass -> Color.Transparent
-        isAmoled -> Color(0xFF090D0B)
+        isAmoled -> Color(0xFF080C0A)
         else -> MaterialTheme.colorScheme.surfaceContainer
     }
 
@@ -855,8 +1328,8 @@ fun GlassFloatingNavBar(
         modifier = outerMod,
         shape = shape,
         color = solidColor,
-        border = glassSpecularBorder(strong = glass),
-        shadowElevation = if (glass) 14.dp else 0.dp,
+        border = dockBorder,
+        shadowElevation = if (glass) 16.dp else 0.dp,
     ) {
         Row(
             modifier = Modifier
@@ -867,45 +1340,81 @@ fun GlassFloatingNavBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             items.forEachIndexed { idx, item ->
-                val selected = idx == selectedIndex
+                val isSelected = idx == selectedIndex
                 val interaction = remember { MutableInteractionSource() }
-                val activeBg by animateColorAsState(
-                    targetValue = if (selected) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = if (glass) 0.26f else 0.18f)
+                val activeProgress by animateFloatAsState(
+                    targetValue = if (isSelected) 1f else 0f,
+                    animationSpec = tween(200),
+                    label = "dockActiveProgress",
+                )
+                val activeCapsuleBrush = if (glass && activeProgress > 0.01f) {
+                    Brush.verticalGradient(
+                        listOf(
+                            MaterialTheme.colorScheme.primary.copy(alpha = (if (isDark) 0.34f else 0.22f) * activeProgress),
+                            MaterialTheme.colorScheme.primary.copy(alpha = (if (isDark) 0.16f else 0.10f) * activeProgress),
+                        )
+                    )
+                } else {
+                    null
+                }
+                val activeSolidBg by animateColorAsState(
+                    targetValue = if (!glass && isSelected) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.20f else 0.15f)
                     } else {
                         Color.Transparent
                     },
                     animationSpec = tween(180),
-                    label = "dockBg",
+                    label = "dockSolidBg",
                 )
-                val activeBorder by animateColorAsState(
-                    targetValue = if (selected) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = if (glass) 0.55f else 0.28f)
-                    } else {
-                        Color.Transparent
-                    },
-                    animationSpec = tween(180),
-                    label = "dockBorder",
-                )
-                val inactiveFg = if (isDark) Color(0xFFD6E2DA) else Color(0xFF334155)
+                val activeBorder = if (isSelected) {
+                    BorderStroke(
+                        width = 1.dp,
+                        brush = if (glass) {
+                            Brush.verticalGradient(
+                                listOf(
+                                    MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.76f else 0.54f),
+                                    MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.26f else 0.20f),
+                                )
+                            )
+                        } else {
+                            Brush.verticalGradient(
+                                listOf(
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.38f),
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.38f),
+                                )
+                            )
+                        },
+                    )
+                } else {
+                    null
+                }
+
+                val activeFg = if (isDark) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onPrimaryContainer
+                val inactiveFg = if (isDark) Color(0xFFDDE7E1) else Color(0xFF1E293B)
                 val fg by animateColorAsState(
-                    targetValue = if (selected) MaterialTheme.colorScheme.primary else inactiveFg,
+                    targetValue = if (isSelected) activeFg else inactiveFg,
                     animationSpec = tween(180),
                     label = "dockFg",
                 )
 
                 Surface(
                     shape = CircleShape,
-                    color = activeBg,
-                    border = if (selected) BorderStroke(1.dp, activeBorder) else null,
+                    color = activeSolidBg,
+                    border = activeBorder,
                     modifier = Modifier
                         .weight(1f)
                         .glassPressScale(interaction)
                         .clip(CircleShape)
+                        .semantics {
+                            role = Role.Tab
+                            selected = isSelected
+                        }
                         .clickable(interactionSource = interaction, indication = null) { onSelect(idx) },
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
+                        modifier = Modifier
+                            .then(if (activeCapsuleBrush != null) Modifier.background(activeCapsuleBrush) else Modifier)
+                            .padding(horizontal = 8.dp, vertical = 9.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -919,8 +1428,10 @@ fun GlassFloatingNavBar(
                             text = item.label,
                             color = fg,
                             fontSize = 12.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                             maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(start = 5.dp),
                         )
                     }

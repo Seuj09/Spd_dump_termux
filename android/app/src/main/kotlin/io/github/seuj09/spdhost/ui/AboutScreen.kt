@@ -7,10 +7,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -19,6 +22,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.OpenInNew
@@ -27,6 +32,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -90,44 +96,49 @@ fun AboutScreen(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Brand & Build Identity
-        Section(title = "Spdhost Android App", badge = "v${BuildConfig.VERSION_NAME}") {
+        // App hero card
+        GlassCard(accent = MaterialTheme.colorScheme.primary) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                BrandLogo(size = 52.dp, showGlow = true)
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                BrandLogo(size = 56.dp, showGlow = true)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "spdhost",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        GlassPill(accent = MaterialTheme.colorScheme.primary) {
+                            Text(
+                                text = "v${BuildConfig.VERSION_NAME}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
                     Text(
-                        "spdhost",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        "Rootless Unisoc / Spreadtrum BROM backup, inspection, and safety-gated flashing over USB OTG.",
+                        text = "Rootless Unisoc / Spreadtrum BROM backup, inspection, and safety-gated flashing over USB OTG.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
-            Mono(
-                buildString {
-                    appendLine("App version  ${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})")
-                    appendLine("Core CLI     ${caps?.version ?: "unknown"} (protocol ${caps?.protocol ?: "?"})")
-                    appendLine("Package      ${BuildConfig.APPLICATION_ID}")
-                    appendLine("Device ABI   $abi (API ${Build.VERSION.SDK_INT})")
-                    appendLine("APK commit   ${BuildConfig.GIT_SHA.take(12)}")
-                    appendLine("Core commit  ${caps?.buildSha?.take(12) ?: "unavailable"}")
-                    if (core != null && core.present) {
-                        appendLine("Core binary  ${formatBytes(core.sizeBytes)} (${core.elapsedMs} ms)")
-                    }
-                }.trimEnd()
-            )
+
+            // Core match badge
             GlassBanner(accent = if (shaMatches) sem.success else sem.warning) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Icon(
                         imageVector = if (shaMatches) Icons.Rounded.CheckCircle else Icons.Rounded.Warning,
@@ -145,44 +156,134 @@ fun AboutScreen(
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
                     )
                 }
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                GlassOutlinedButton(onClick = onOpenChangelog) {
-                    Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.size(6.dp))
-                    Text("Changelog")
-                }
-                GlassOutlinedButton(onClick = onReviewSafety) {
-                    Icon(Icons.Rounded.Security, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.size(6.dp))
-                    Text("Quick Guide")
-                }
-                GlassOutlinedButton(onClick = { openUrl(REPO_URL) }) {
-                    Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.size(6.dp))
-                    Text("GitHub")
-                }
-                GlassOutlinedButton(onClick = { openUrl(GitHubHosts.RELEASES_WEB_URL) }) {
-                    Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.size(6.dp))
-                    Text("Releases")
-                }
-                GlassOutlinedButton(onClick = onRetryCore) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.size(4.dp))
-                    Text("Re-probe")
-                }
+
+            Mono(
+                buildString {
+                    appendLine("App version  ${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})")
+                    appendLine("Core CLI     ${caps?.version ?: "unknown"} (protocol ${caps?.protocol ?: "?"})")
+                    appendLine("Package      ${BuildConfig.APPLICATION_ID}")
+                    appendLine("Device ABI   $abi (API ${Build.VERSION.SDK_INT})")
+                    appendLine("APK commit   ${BuildConfig.GIT_SHA.take(12)}")
+                    appendLine("Core commit  ${caps?.buildSha?.take(12) ?: "unavailable"}")
+                    if (core != null && core.present) {
+                        appendLine("Core binary  ${formatBytes(core.sizeBytes)} (${core.elapsedMs} ms)")
+                    }
+                }.trimEnd()
+            )
+
+            GlassOutlinedButton(onClick = onRetryCore) {
+                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.size(6.dp))
+                Text("Re-probe")
             }
         }
 
-        // App & Release Updates
-        Section(
-            title = "App & FDL Updates",
-            icon = Icons.Rounded.SystemUpdate,
-            badge = if (updates.isOnline) "Online" else "Offline",
-        ) {
+        // 2x2 Bento quick-link grid
+        GlassSectionLabel("Quick links")
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Max),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                BentoActionTile(
+                    title = "Changelog",
+                    subtitle = "What's new & release history",
+                    icon = Icons.Rounded.History,
+                    accent = MaterialTheme.colorScheme.primary,
+                    badge = "v${BuildConfig.VERSION_NAME.substringBefore('-')}",
+                    onClick = onOpenChangelog,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                )
+                BentoActionTile(
+                    title = "Quick Guide",
+                    subtitle = "BROM steps & safety primer",
+                    icon = Icons.Rounded.Security,
+                    accent = sem.info,
+                    onClick = onReviewSafety,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Max),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                BentoActionTile(
+                    title = "GitHub",
+                    subtitle = "Source code & issues",
+                    icon = Icons.Rounded.Code,
+                    accent = sem.success,
+                    onClick = { openUrl(REPO_URL) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                )
+                BentoActionTile(
+                    title = "Releases",
+                    subtitle = "Signed APKs & FDL packs",
+                    icon = Icons.Rounded.OpenInNew,
+                    accent = sem.warning,
+                    onClick = { openUrl(GitHubHosts.RELEASES_WEB_URL) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                )
+            }
+        }
+
+        // App & FDL Updates
+        GlassSectionLabel("Updates")
+        GlassCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    GlassIconTile(
+                        icon = Icons.Rounded.SystemUpdate,
+                        accent = if (updates.hasAppUpdate) sem.success else MaterialTheme.colorScheme.primary,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            text = "App & FDL Updates",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "GitHub release check",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                GlassPill(accent = if (updates.isOnline) sem.success else null) {
+                    Text(
+                        text = if (updates.isOnline) "Online" else "Offline",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (updates.isOnline) sem.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+
             GlassReveal(visible = updates.checking) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
@@ -246,17 +347,61 @@ fun AboutScreen(
             }
         }
 
-        // Appearance: Theme & Liquid Glass toggle
-        Section(title = "Appearance", icon = Icons.Rounded.Palette, badge = themeMode.label) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                ThemeMode.entries.forEach { m ->
-                    GlassChip(
-                        selected = themeMode == m,
-                        onClick = { onThemeChange(m) },
-                        label = m.label,
+        // Grouped Appearance & Startup settings
+        GlassSectionLabel("Appearance & startup")
+        GlassCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    GlassIconTile(
+                        icon = Icons.Rounded.Palette,
+                        accent = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = "Appearance & Startup",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                GlassPill {
+                    Text(
+                        text = themeMode.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Theme",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ThemeMode.entries.forEach { m ->
+                        GlassChip(
+                            selected = themeMode == m,
+                            onClick = { onThemeChange(m) },
+                            label = m.label,
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -272,6 +417,9 @@ fun AboutScreen(
                 }
                 Switch(checked = liquidGlass, onCheckedChange = onLiquidGlassChange)
             }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -289,13 +437,62 @@ fun AboutScreen(
             }
         }
 
+        // Core Capabilities
         if (caps != null) {
-            Section(title = "Core Capabilities", icon = Icons.Rounded.Memory, badge = "${caps.caps.size}") {
+            GlassSectionLabel("Diagnostics")
+            GlassCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        GlassIconTile(
+                            icon = Icons.Rounded.Memory,
+                            accent = sem.info,
+                        )
+                        Text(
+                            text = "Core Capabilities",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    GlassPill(accent = sem.info) {
+                        Text(
+                            text = "${caps.caps.size}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = sem.info,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
                 Mono(caps.caps.sorted().joinToString("  "))
             }
         }
 
-        Section("Open-Source Notices & Licenses") {
+        // Notices
+        GlassSectionLabel("Legal")
+        GlassCard {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                GlassIconTile(
+                    icon = Icons.Rounded.Description,
+                    accent = MaterialTheme.colorScheme.secondary,
+                )
+                Text(
+                    text = "Open-Source Notices & Licenses",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
             Mono(noticeText)
         }
     }

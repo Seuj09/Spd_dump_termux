@@ -4,9 +4,11 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,19 +18,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Error
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +37,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import io.github.seuj09.spdhost.loader.CustomLoader
 import io.github.seuj09.spdhost.loader.CustomLoaderConfig
 
@@ -105,198 +105,297 @@ fun CustomLoaderDialog(
     }
     val canSave = !busy && label.isNotBlank() && hasFdl1 && hasFdl2 && fdl1AddrValid && fdl2AddrValid && stubValid
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        shape = GlassDialogShape,
-        containerColor = glassDialogContainerColor(),
-        title = { Text("Custom loaders") },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                GlassBanner(accent = sem.warning) {
-                    Row(
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            Icons.Rounded.Warning,
-                            contentDescription = null,
-                            tint = sem.warning,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            "Custom loaders are unverified. Write plans still SHA-256 bind every loader before running.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-
-                OutlinedTextField(
-                    value = label,
-                    onValueChange = { label = it },
-                    label = { Text("Device / Chip Label") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                Text("Quick address presets:", style = MaterialTheme.typography.labelMedium)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    ADDR_PRESETS.forEach { p ->
-                        AssistChip(
-                            onClick = {
-                                fdl1Addr = p.fdl1
-                                fdl2Addr = p.fdl2
-                                if (hasStubFile) stubAddr = p.stub
-                            },
-                            label = { Text(p.label) },
-                        )
-                    }
-                }
-
-                HorizontalDivider()
-
-                // FDL1
-                Text("FDL1 (required)", style = MaterialTheme.typography.labelLarge)
-                OutlinedButton(
-                    onClick = { pickFdl1.launch(arrayOf("*/*")) },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.size(6.dp))
-                    Text(
-                        when {
-                            fdl1Uri != null -> "New FDL1 picked"
-                            existing != null -> "Keep ${existing.fdl1Name} (${existing.fdl1Sha256.take(8)}…)"
-                            else -> "Pick FDL1 binary…"
-                        }
-                    )
-                }
-                OutlinedTextField(
-                    value = fdl1Addr,
-                    onValueChange = { fdl1Addr = it },
-                    label = { Text("FDL1 load address (0x hex)") },
-                    singleLine = true,
-                    isError = !fdl1AddrValid,
-                    supportingText = { if (!fdl1AddrValid) Text("Must start with 0x (e.g. 0x65000800 or 0x5500)") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                HorizontalDivider()
-
-                // FDL2
-                Text("FDL2 (required)", style = MaterialTheme.typography.labelLarge)
-                OutlinedButton(
-                    onClick = { pickFdl2.launch(arrayOf("*/*")) },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.size(6.dp))
-                    Text(
-                        when {
-                            fdl2Uri != null -> "New FDL2 picked"
-                            existing != null -> "Keep ${existing.fdl2Name} (${existing.fdl2Sha256.take(8)}…)"
-                            else -> "Pick FDL2 binary…"
-                        }
-                    )
-                }
-                OutlinedTextField(
-                    value = fdl2Addr,
-                    onValueChange = { fdl2Addr = it },
-                    label = { Text("FDL2 load address (0x hex)") },
-                    singleLine = true,
-                    isError = !fdl2AddrValid,
-                    supportingText = { if (!fdl2AddrValid) Text("Must start with 0x (usually 0x9efffe00)") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                HorizontalDivider()
-
-                // Optional stub
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 20.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            GlassModalCard {
+                // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text("No-Verify Stub (optional)", style = MaterialTheme.typography.labelLarge)
-                    if (hasStubFile || stubAddrTrim.isNotEmpty()) {
-                        TextButton(onClick = {
-                            stubUri = null
-                            stubAddr = ""
-                            clearStub = true
-                        }) { Text("Clear stub") }
+                    GlassIconTile(
+                        icon = Icons.Rounded.Memory,
+                        accent = MaterialTheme.colorScheme.primary,
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Custom Loaders",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "Stage FDL1, FDL2 & optional no-verify stub",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
-                OutlinedButton(
-                    onClick = { pickStub.launch(arrayOf("*/*")) },
-                    modifier = Modifier.fillMaxWidth(),
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+
+                // Scrollable Body
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 430.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.size(6.dp))
-                    Text(
-                        when {
-                            stubUri != null -> "New stub picked"
-                            !clearStub && existing?.hasStub == true -> "Keep ${existing.stubName ?: "stub.bin"}"
-                            else -> "Pick exec_addr stub binary (optional)…"
-                        }
-                    )
-                }
-                OutlinedTextField(
-                    value = stubAddr,
-                    onValueChange = { stubAddr = it },
-                    label = { Text("Stub address (0x hex, optional)") },
-                    singleLine = true,
-                    isError = !stubValid,
-                    supportingText = {
-                        if (!stubValid) {
+                    GlassBanner(accent = sem.warning) {
+                        Row(
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Warning,
+                                contentDescription = null,
+                                tint = sem.warning,
+                                modifier = Modifier.size(18.dp),
+                            )
                             Text(
-                                if (hasStubFile) "Enter a valid 0x hex address for the picked stub"
-                                else "Pick a stub binary file or leave address empty"
+                                "Custom loaders are unverified. Write plans still SHA-256 bind every loader before running.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
                             )
                         }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                    }
 
-                if (existing != null) {
-                    TextButton(
+                    GlassTextField(
+                        value = label,
+                        onValueChange = { label = it },
+                        label = "Device / Chip Label",
+                        singleLine = true,
+                    )
+
+                    GlassSectionLabel("QUICK ADDRESS PRESETS")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ADDR_PRESETS.forEach { p ->
+                            val matches = fdl1Addr.equals(p.fdl1, ignoreCase = true) &&
+                                fdl2Addr.equals(p.fdl2, ignoreCase = true)
+                            GlassChip(
+                                selected = matches,
+                                onClick = {
+                                    fdl1Addr = p.fdl1
+                                    fdl2Addr = p.fdl2
+                                    if (hasStubFile) stubAddr = p.stub
+                                },
+                                label = p.label,
+                            )
+                        }
+                    }
+
+                    // FDL1 Card
+                    GlassCard(shape = GlassInnerShape, contentPadding = 12.dp) {
+                        GlassSectionLabel("FDL1 (REQUIRED)")
+                        GlassOutlinedButton(
+                            onClick = { pickFdl1.launch(arrayOf("*/*")) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text(
+                                when {
+                                    fdl1Uri != null -> "New FDL1 picked"
+                                    existing != null -> "Keep ${existing.fdl1Name} (${existing.fdl1Sha256.take(8)}…)"
+                                    else -> "Pick FDL1 binary…"
+                                }
+                            )
+                        }
+                        GlassTextField(
+                            value = fdl1Addr,
+                            onValueChange = { fdl1Addr = it },
+                            label = "FDL1 load address (0x hex)",
+                            placeholder = "0x65000800",
+                            singleLine = true,
+                            trailingIcon = if (!fdl1AddrValid) {
+                                {
+                                    Icon(
+                                        Icons.Rounded.Error,
+                                        contentDescription = null,
+                                        tint = sem.danger,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                        )
+                        if (!fdl1AddrValid) {
+                            Text(
+                                text = "Must start with 0x (e.g. 0x65000800 or 0x5500)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = sem.danger,
+                            )
+                        }
+                    }
+
+                    // FDL2 Card
+                    GlassCard(shape = GlassInnerShape, contentPadding = 12.dp) {
+                        GlassSectionLabel("FDL2 (REQUIRED)")
+                        GlassOutlinedButton(
+                            onClick = { pickFdl2.launch(arrayOf("*/*")) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text(
+                                when {
+                                    fdl2Uri != null -> "New FDL2 picked"
+                                    existing != null -> "Keep ${existing.fdl2Name} (${existing.fdl2Sha256.take(8)}…)"
+                                    else -> "Pick FDL2 binary…"
+                                }
+                            )
+                        }
+                        GlassTextField(
+                            value = fdl2Addr,
+                            onValueChange = { fdl2Addr = it },
+                            label = "FDL2 load address (0x hex)",
+                            placeholder = "0x9efffe00",
+                            singleLine = true,
+                            trailingIcon = if (!fdl2AddrValid) {
+                                {
+                                    Icon(
+                                        Icons.Rounded.Error,
+                                        contentDescription = null,
+                                        tint = sem.danger,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                        )
+                        if (!fdl2AddrValid) {
+                            Text(
+                                text = "Must start with 0x (usually 0x9efffe00)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = sem.danger,
+                            )
+                        }
+                    }
+
+                    // Optional No-Verify Stub Card
+                    GlassCard(shape = GlassInnerShape, contentPadding = 12.dp) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            GlassSectionLabel("NO-VERIFY STUB (OPTIONAL)")
+                            if (hasStubFile || stubAddrTrim.isNotEmpty()) {
+                                GlassOutlinedButton(
+                                    onClick = {
+                                        stubUri = null
+                                        stubAddr = ""
+                                        clearStub = true
+                                    },
+                                    accent = sem.warning,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                                ) {
+                                    Text("Clear stub", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                        GlassOutlinedButton(
+                            onClick = { pickStub.launch(arrayOf("*/*")) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text(
+                                when {
+                                    stubUri != null -> "New stub picked"
+                                    !clearStub && existing?.hasStub == true -> "Keep ${existing.stubName ?: "stub.bin"}"
+                                    else -> "Pick exec_addr stub binary (optional)…"
+                                }
+                            )
+                        }
+                        GlassTextField(
+                            value = stubAddr,
+                            onValueChange = { stubAddr = it },
+                            label = "Stub address (0x hex, optional)",
+                            placeholder = "0x65015f08",
+                            singleLine = true,
+                            trailingIcon = if (!stubValid) {
+                                {
+                                    Icon(
+                                        Icons.Rounded.Error,
+                                        contentDescription = null,
+                                        tint = sem.danger,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                        )
+                        if (!stubValid) {
+                            Text(
+                                text = if (hasStubFile) "Enter a valid 0x hex address for the picked stub"
+                                else "Pick a stub binary file or leave address empty",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = sem.danger,
+                            )
+                        }
+                    }
+
+                    if (existing != null) {
+                        GlassOutlinedButton(
+                            onClick = {
+                                onClearCustom()
+                                onDismiss()
+                            },
+                            accent = sem.danger,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text("Remove saved custom loaders", fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+
+                // Footer Actions
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    GlassOutlinedButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Cancel")
+                    }
+                    GlassButton(
                         onClick = {
-                            onClearCustom()
+                            onSave(
+                                label,
+                                fdl1Uri,
+                                fdl1Addr,
+                                fdl2Uri,
+                                fdl2Addr,
+                                stubUri,
+                                stubAddrTrim.ifEmpty { null },
+                                clearStub,
+                            )
                             onDismiss()
                         },
+                        enabled = canSave,
+                        modifier = Modifier.weight(1f),
                     ) {
-                        Text("Remove saved custom loaders", color = sem.danger, fontWeight = FontWeight.Medium)
+                        Text("Save & Use", fontWeight = FontWeight.Bold)
                     }
                 }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    onSave(
-                        label,
-                        fdl1Uri,
-                        fdl1Addr,
-                        fdl2Uri,
-                        fdl2Addr,
-                        stubUri,
-                        stubAddrTrim.ifEmpty { null },
-                        clearStub,
-                    )
-                    onDismiss()
-                },
-                enabled = canSave,
-            ) {
-                Text("Save & Use")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        },
-    )
+        }
+    }
 }

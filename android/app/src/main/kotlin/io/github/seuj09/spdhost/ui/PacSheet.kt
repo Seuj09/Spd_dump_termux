@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,7 +23,6 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -30,8 +30,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -89,15 +87,41 @@ fun PacSheet(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Offline .pac Extractor", style = MaterialTheme.typography.titleLarge)
-                TextButton(onClick = onDismiss) { Text("Done") }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    GlassIconTile(
+                        icon = Icons.Rounded.Archive,
+                        accent = sem.info,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Offline .pac Extractor",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "libspdhost.so unpac",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                GlassOutlinedButton(
+                    onClick = onDismiss,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                ) {
+                    Text("Done", style = MaterialTheme.typography.labelLarge)
+                }
             }
 
             Text(
@@ -107,18 +131,22 @@ fun PacSheet(
             )
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
+                GlassButton(
                     onClick = { pickPac.launch(arrayOf("*/*")) },
                     enabled = !ui.busy,
                 ) {
                     Icon(Icons.Rounded.Archive, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.size(6.dp))
-                    Text(if (ui.stagedFile == null) "Pick .pac file…" else "Pick another .pac…")
+                    Text(
+                        text = if (ui.stagedFile == null) "Pick .pac file…" else "Pick another .pac…",
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
                 if (ui.stagedFile != null) {
-                    OutlinedButton(
+                    GlassOutlinedButton(
                         onClick = { runner.clearStagedPac() },
                         enabled = !ui.busy,
+                        accent = sem.danger,
                     ) {
                         Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.size(4.dp))
@@ -158,7 +186,7 @@ fun PacSheet(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
+                    GlassOutlinedButton(
                         onClick = runner::checkPac,
                         enabled = !ui.busy,
                     ) {
@@ -166,13 +194,14 @@ fun PacSheet(
                         Spacer(Modifier.size(6.dp))
                         Text("Verify CRCs")
                     }
-                    Button(
+                    GlassButton(
                         onClick = { runner.extractEntries(selectedNames) },
                         enabled = !ui.busy && extractable.isNotEmpty(),
                     ) {
                         Text(
-                            if (selectedNames.isEmpty()) "Extract All (${extractable.size})"
-                            else "Extract Selected (${selectedNames.size})"
+                            text = if (selectedNames.isEmpty()) "Extract All (${extractable.size})"
+                            else "Extract Selected (${selectedNames.size})",
+                            fontWeight = FontWeight.SemiBold,
                         )
                     }
                 }
@@ -211,7 +240,7 @@ fun PacSheet(
                                 color = sem.success,
                             )
                             Mono(dir.absolutePath)
-                            OutlinedButton(onClick = {
+                            GlassOutlinedButton(onClick = {
                                 copyToClipboard(ctx, "Extracted PAC folder", dir.absolutePath)
                                 onNotify("Extracted folder path copied")
                             }) {
@@ -223,27 +252,38 @@ fun PacSheet(
                     }
                 }
 
-                HorizontalDivider()
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
 
-                OutlinedTextField(
+                GlassSectionLabel("ENTRIES (${extractable.size})")
+
+                GlassTextField(
                     value = query,
                     onValueChange = { query = it },
+                    label = "Search .pac entries",
+                    placeholder = "FDL, boot, vbmeta, xml…",
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                    label = { Text("Search .pac entries (FDL, boot, vbmeta, xml…)") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
                 )
 
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(onClick = { selectedNames = extractable.map { it.name } }) { Text("Select all") }
-                    TextButton(onClick = {
-                        selectedNames = extractable.filter {
-                            val l = it.name.lowercase(Locale.US)
-                            val id = it.id.lowercase(Locale.US)
-                            "fdl" in l || "fdl" in id || l.endsWith(".xml")
-                        }.map { it.name }
-                    }) { Text("FDL + XML") }
-                    TextButton(onClick = { selectedNames = emptyList() }) { Text("Clear") }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    GlassOutlinedButton(
+                        onClick = { selectedNames = extractable.map { it.name } },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) { Text("Select all", style = MaterialTheme.typography.labelMedium) }
+                    GlassOutlinedButton(
+                        onClick = {
+                            selectedNames = extractable.filter {
+                                val l = it.name.lowercase(Locale.US)
+                                val id = it.id.lowercase(Locale.US)
+                                "fdl" in l || "fdl" in id || l.endsWith(".xml")
+                            }.map { it.name }
+                        },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) { Text("FDL + XML", style = MaterialTheme.typography.labelMedium) }
+                    GlassOutlinedButton(
+                        onClick = { selectedNames = emptyList() },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) { Text("Clear", style = MaterialTheme.typography.labelMedium) }
                 }
 
                 val filtered = extractable.filter { e ->
@@ -253,8 +293,9 @@ fun PacSheet(
                 }
 
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+                    color = sem.monoSurface.copy(alpha = 0.72f),
                     shape = GlassInnerShape,
+                    border = glassSpecularBorder(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 260.dp),

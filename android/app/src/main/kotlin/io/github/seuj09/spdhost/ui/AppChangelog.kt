@@ -29,6 +29,17 @@ data class ChangelogRelease(
 object AppChangelog {
     val releases: List<ChangelogRelease> = listOf(
         ChangelogRelease(
+            versionName = "1.3.0",
+            versionCode = 10300,
+            title = "Dribbble Dark-Glass & Bento UI Remaster",
+            entries = listOf(
+                ChangelogEntry(ChangelogTag.UI, "Remastered Device, Flash, Dumps, and About with Bento action tiles, GlassIconTile headers, and a detached floating glass dock (still toggleable to flat AMOLED)."),
+                ChangelogEntry(ChangelogTag.UI, "Reorganized the Flash tab into a clean 3-panel segmented hub (Flash, System, Danger) for instant access with less scrolling."),
+                ChangelogEntry(ChangelogTag.NEW, "Added a 2-column Bento storage summary and one-tap Firmware .pac launcher to Dumps, plus a 2x2 Bento quick-link grid and hero card on About."),
+                ChangelogEntry(ChangelogTag.UI, "Upgraded Plan Review, Custom Loaders, Delete Confirmation, and PAC Extractor modals to unified frosted glass cards, text fields, and buttons."),
+            ),
+        ),
+        ChangelogRelease(
             versionName = "1.2.1",
             versionCode = 10201,
             title = "Signed Release Updates & High-Contrast Glass UI",
