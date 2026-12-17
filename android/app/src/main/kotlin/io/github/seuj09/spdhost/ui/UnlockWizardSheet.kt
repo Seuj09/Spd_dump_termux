@@ -32,9 +32,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -92,12 +94,9 @@ fun UnlockWizardSheet(
     }
 
     // Resolve cboot and file sizes off the main/Composition thread.
-    val stats by produceState(
-        initialValue = UnlockFileStats(),
-        key1 = loaders,
-        key2 = unlock,
-    ) {
-        value = withContext(Dispatchers.IO) {
+    var stats by remember { mutableStateOf(UnlockFileStats()) }
+    LaunchedEffect(loaders, unlock) {
+        stats = withContext(Dispatchers.IO) {
             val cb = app.unlock.resolveCboot(app.loaders.root, loaders)
             val splOk = unlock.splBackup?.isFile == true
             val ubootOk = unlock.ubootBackup?.isFile == true

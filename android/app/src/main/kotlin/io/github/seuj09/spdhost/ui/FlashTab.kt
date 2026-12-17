@@ -54,7 +54,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -172,13 +172,10 @@ fun FlashTab(
         }
     }
 
-    val dumpMiscFile by produceState<File?>(
-        initialValue = null,
-        key1 = dumps.dir?.absolutePath,
-        key2 = dumps.images,
-    ) {
+    var dumpMiscFile by remember { mutableStateOf<File?>(null) }
+    LaunchedEffect(dumps.dir?.absolutePath, dumps.images) {
         val d = dumps.dir
-        value = if (d == null) {
+        dumpMiscFile = if (d == null) {
             null
         } else {
             withContext(Dispatchers.IO) {
@@ -187,12 +184,10 @@ fun FlashTab(
         }
     }
 
-    val pickedMiscFile by produceState<File?>(
-        initialValue = null,
-        key1 = pickedMiscPath,
-    ) {
+    var pickedMiscFile by remember { mutableStateOf<File?>(null) }
+    LaunchedEffect(pickedMiscPath) {
         val p = pickedMiscPath
-        value = if (p == null) {
+        pickedMiscFile = if (p == null) {
             null
         } else {
             withContext(Dispatchers.IO) {

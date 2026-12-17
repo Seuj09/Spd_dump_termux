@@ -36,9 +36,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -88,12 +89,9 @@ fun DumpsTab(
     val totalDumpImages = dumps.folders.sumOf { it.imageCount }
 
     // Perform File.isFile checks off the main/Composition thread.
-    val directFlashable by produceState(
-        initialValue = emptySet<String>(),
-        key1 = dir?.absolutePath,
-        key2 = visibleImages,
-    ) {
-        value = if (dir == null) {
+    var directFlashable by remember { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(dir?.absolutePath, visibleImages) {
+        directFlashable = if (dir == null) {
             emptySet()
         } else {
             withContext(Dispatchers.IO) {
