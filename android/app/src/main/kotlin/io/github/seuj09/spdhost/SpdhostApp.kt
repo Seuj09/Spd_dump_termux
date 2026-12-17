@@ -75,6 +75,9 @@ open class SpdhostApp : Application() {
     private val _showChangelogOnStart = MutableStateFlow(false)
     val showChangelogOnStart: StateFlow<Boolean> = _showChangelogOnStart.asStateFlow()
 
+    private val _changelogNeverShow = MutableStateFlow(false)
+    val changelogNeverShow: StateFlow<Boolean> = _changelogNeverShow.asStateFlow()
+
     private val _core = MutableStateFlow<CoreProbe?>(null)
     val core: StateFlow<CoreProbe?> = _core.asStateFlow()
     @Volatile private var probing = false
@@ -98,15 +101,22 @@ open class SpdhostApp : Application() {
     fun acceptWelcome() {
         prefs.edit()
             .putInt(KEY_WELCOME_ACCEPTED_VERSION, WELCOME_VERSION)
-            .putInt(KEY_LAST_CHANGELOG_CODE, BuildConfig.VERSION_CODE)
             .apply()
         _welcomeAccepted.value = true
         _showChangelogOnStart.value = false
     }
 
-    fun dismissChangelog() {
-        prefs.edit().putInt(KEY_LAST_CHANGELOG_CODE, BuildConfig.VERSION_CODE).apply()
+    fun dismissChangelog(neverShowAgain: Boolean = false) {
+        if (neverShowAgain) {
+            prefs.edit().putBoolean(KEY_CHANGELOG_NEVER_SHOW, true).apply()
+            _changelogNeverShow.value = true
+        }
         _showChangelogOnStart.value = false
+    }
+
+    fun setChangelogNeverShow(never: Boolean) {
+        prefs.edit().putBoolean(KEY_CHANGELOG_NEVER_SHOW, never).apply()
+        _changelogNeverShow.value = never
     }
 
     override fun onCreate() {
@@ -116,8 +126,9 @@ open class SpdhostApp : Application() {
         val welcomed = shouldSkipWelcomeGate() ||
             prefs.getInt(KEY_WELCOME_ACCEPTED_VERSION, 0) >= WELCOME_VERSION
         _welcomeAccepted.value = welcomed
-        val lastSeenChangelog = prefs.getInt(KEY_LAST_CHANGELOG_CODE, 0)
-        _showChangelogOnStart.value = !shouldSkipWelcomeGate() && welcomed && lastSeenChangelog < BuildConfig.VERSION_CODE
+        val neverChangelog = prefs.getBoolean(KEY_CHANGELOG_NEVER_SHOW, false)
+        _changelogNeverShow.value = neverChangelog
+        _showChangelogOnStart.value = !shouldSkipWelcomeGate() && welcomed && !neverChangelog
         broker = UsbBroker(this).also { it.start() }
         probeCore()
         loaders.load()
@@ -149,6 +160,6 @@ open class SpdhostApp : Application() {
         private const val KEY_THEME_MODE = "ui_theme_mode"
         private const val KEY_LIQUID_GLASS = "ui_liquid_glass"
         private const val KEY_WELCOME_ACCEPTED_VERSION = "welcome_accepted_version"
-        private const val KEY_LAST_CHANGELOG_CODE = "last_seen_changelog_code"
+        private const val KEY_CHANGELOG_NEVER_SHOW = "changelog_never_show"
     }
 }

@@ -57,8 +57,10 @@ fun AboutScreen(
     updates: UpdateState,
     themeMode: ThemeMode,
     liquidGlass: Boolean,
+    showChangelogOnStartup: Boolean = true,
     onThemeChange: (ThemeMode) -> Unit,
     onLiquidGlassChange: (Boolean) -> Unit,
+    onShowChangelogOnStartupChange: (Boolean) -> Unit = {},
     onRetryCore: () -> Unit,
     onCheckUpdates: () -> Unit,
     onReviewSafety: () -> Unit,
@@ -269,6 +271,21 @@ fun AboutScreen(
                     )
                 }
                 Switch(checked = liquidGlass, onCheckedChange = onLiquidGlassChange)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("Show changelog on startup", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text(
+                        "Display What's New when opening the app (turn off to hide automatically)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = showChangelogOnStartup, onCheckedChange = onShowChangelogOnStartupChange)
             }
         }
 

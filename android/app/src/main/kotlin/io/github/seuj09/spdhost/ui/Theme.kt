@@ -140,32 +140,38 @@ private val LightScheme = lightColorScheme(
     onTertiary = Color(0xFFFFFFFF),
     tertiaryContainer = Color(0xFFDBEAFE),
     onTertiaryContainer = Color(0xFF0C2352),
+    onBackground = Color(0xFF0F172A),
+    onSurface = Color(0xFF0F172A),
+    onSurfaceVariant = Color(0xFF475569),
     error = Color(0xFFB91C1C),
     errorContainer = Color(0xFFFEE2E2),
     onErrorContainer = Color(0xFF5C0A0A),
 )
 
 private val DarkScheme = darkColorScheme(
-    primary = Color(0xFF81C784),
-    onPrimary = Color(0xFF00390F),
+    primary = Color(0xFF4ADE80),
+    onPrimary = Color(0xFF002910),
     primaryContainer = Color(0xFF14421A),
     onPrimaryContainer = Color(0xFFC8E6C9),
     secondary = Color(0xFFB2CCB4),
     onSecondary = Color(0xFF1E3521),
     secondaryContainer = Color(0xFF2D4730),
     onSecondaryContainer = Color(0xFFD5E8D6),
-    tertiary = Color(0xFF90CAF9),
+    tertiary = Color(0xFF7DD3FC),
     onTertiary = Color(0xFF003258),
     tertiaryContainer = Color(0xFF0D3B66),
     onTertiaryContainer = Color(0xFFD1E8FF),
-    error = Color(0xFFEF9A9A),
+    onBackground = Color(0xFFF4F8F5),
+    onSurface = Color(0xFFF4F8F5),
+    onSurfaceVariant = Color(0xFFC2D0C6),
+    error = Color(0xFFF87171),
     errorContainer = Color(0xFF5A1616),
     onErrorContainer = Color(0xFFFFCDD2),
 )
 
 /**
- * True-black AMOLED color scheme: `#000000` canvas, ultra-dark elevated card
- * tiers with subtle emerald-tinted outlines, and vivid accessible accents.
+ * True-black AMOLED color scheme: `#000000` canvas, high-contrast crisp
+ * typography (`#F8FAFC` / `#C4D4CA`), and vivid accessible emerald accents.
  */
 private val AmoledScheme = darkColorScheme(
     primary = Color(0xFF4ADE80),
@@ -181,18 +187,18 @@ private val AmoledScheme = darkColorScheme(
     tertiaryContainer = Color(0xFF0B223D),
     onTertiaryContainer = Color(0xFFBFDBFE),
     background = Color(0xFF000000),
-    onBackground = Color(0xFFF1F5F2),
+    onBackground = Color(0xFFF8FAFC),
     surface = Color(0xFF000000),
-    onSurface = Color(0xFFF1F5F2),
-    surfaceVariant = Color(0xFF121815),
-    onSurfaceVariant = Color(0xFF9CAFA2),
+    onSurface = Color(0xFFF8FAFC),
+    surfaceVariant = Color(0xFF141C18),
+    onSurfaceVariant = Color(0xFFC4D4CA),
     surfaceContainerLowest = Color(0xFF000000),
-    surfaceContainerLow = Color(0xFF0A0E0C),
-    surfaceContainer = Color(0xFF0F1512),
-    surfaceContainerHigh = Color(0xFF151D18),
-    surfaceContainerHighest = Color(0xFF1C2620),
-    outline = Color(0xFF2F4036),
-    outlineVariant = Color(0xFF1B2620),
+    surfaceContainerLow = Color(0xFF0A0F0D),
+    surfaceContainer = Color(0xFF101714),
+    surfaceContainerHigh = Color(0xFF17211C),
+    surfaceContainerHighest = Color(0xFF1F2B25),
+    outline = Color(0xFF3E5448),
+    outlineVariant = Color(0xFF25362D),
     error = Color(0xFFF87171),
     onError = Color(0xFF3D0609),
     errorContainer = Color(0xFF2B0A0D),

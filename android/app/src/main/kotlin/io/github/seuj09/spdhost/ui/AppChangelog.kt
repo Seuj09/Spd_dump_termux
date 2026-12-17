@@ -1,49 +1,71 @@
 package io.github.seuj09.spdhost.ui
 
+enum class ChangelogTag(val label: String) {
+    FIX("Fix"),
+    NEW("New"),
+    UI("UI"),
+    TOOLS("Tools"),
+}
+
+data class ChangelogEntry(
+    val tag: ChangelogTag,
+    val text: String,
+)
+
 /** One released app version's user-facing changelog. */
 data class ChangelogRelease(
     val versionName: String,
     val versionCode: Int,
     val title: String,
-    val items: List<String>,
-)
+    val entries: List<ChangelogEntry>,
+) {
+    val items: List<String> get() = entries.map { it.text }
+}
 
 /**
- * Local in-app changelog history shown once automatically after upgrading to a
- * newer version, and readable anytime from About -> Changelog.
+ * Local in-app changelog history shown on startup (until the user selects
+ * "Don't show again") and readable anytime from About -> Changelog.
  */
 object AppChangelog {
     val releases: List<ChangelogRelease> = listOf(
         ChangelogRelease(
+            versionName = "1.2.1",
+            versionCode = 10201,
+            title = "Signed Release Updates & High-Contrast Glass UI",
+            entries = listOf(
+                ChangelogEntry(ChangelogTag.FIX, "Switched CI builds to a permanent release signing key so future updates install cleanly in-place without package conflicts."),
+                ChangelogEntry(ChangelogTag.FIX, "Fixed the top-bar 'No USB' badge wrapping vertically into a tall oblong shape."),
+                ChangelogEntry(ChangelogTag.UI, "Combined Welcome, Quick Tutorial, and Safety Warning into one cohesive first-install page."),
+                ChangelogEntry(ChangelogTag.UI, "Boosted icon, chip, text field, and floating dock contrast across AMOLED, Dark, Light, and Liquid Glass themes."),
+                ChangelogEntry(ChangelogTag.NEW, "Changelogs now show on app startup with a 'Don't show again' option (and can be toggled anytime in About)."),
+            ),
+        ),
+        ChangelogRelease(
             versionName = "1.2.0",
             versionCode = 10200,
-            title = "Fixes, Full Tool Parity & Real Liquid Glass",
-            items = listOf(
-                "Fixed partition table parsing so real phone tables list every partition cleanly across Backup, Flash, FRP, and Dumps.",
-                "Partition table now stays remembered when creating new dump folders.",
-                "Individual partition backup is always available — type names directly or pick from the searchable full partition table.",
-                "Unblocked Flash, FRP Reset, and Repartition with an inline Read & Arm Table button, filename auto-fill, XML export + preview, Factory Reset (wipe BCB), live partition size probe, guarded erase, pack-slot, and a 5-step Guided Bootloader Unlock wizard.",
-                "Rebuilt toggleable Liquid Glass across every bar, card, button, chip, input, and sheet with live Android 12+ modal blur and smooth transitions.",
-                "Replaced the onboarding wall with a compact frosted Welcome + 3-step quick guide modal, added once-per-update changelogs, clearer network/session messages, and upgraded Logs with filters, search, and file saving.",
+            title = "Partition Fixes, Full Tool Parity & Liquid Glass",
+            entries = listOf(
+                ChangelogEntry(ChangelogTag.FIX, "Fixed 2-column partition table parsing so real device tables list every partition across Backup, Flash, FRP, and Dumps."),
+                ChangelogEntry(ChangelogTag.FIX, "Kept the partition table remembered across new dump folders and unblocked Flash, FRP, and Repartition with an inline Read & Arm Table button."),
+                ChangelogEntry(ChangelogTag.TOOLS, "Added always-visible Individual Backup + Full Partition Table sheet, Factory Reset (wipe BCB), live part-size, guarded erase-part, pack-slot, Smoke Test, and 6-step Guided Bootloader Unlock wizard."),
+                ChangelogEntry(ChangelogTag.UI, "Rebuilt toggleable Liquid Glass, subtle animations, plain-English error messages, and searchable/saveable Logs."),
             ),
         ),
         ChangelogRelease(
             versionName = "1.1.0",
             versionCode = 10100,
             title = "Online FDL Updater, Update Notifier & AMOLED UI",
-            items = listOf(
-                "Added automatic GitHub Release update checks and online FDL pack downloads verified against SHA-256 checksums.",
-                "Added pure AMOLED dark theme, toggleable glass styling, and custom vector app icon.",
-                "Added first-launch safety notice.",
+            entries = listOf(
+                ChangelogEntry(ChangelogTag.NEW, "Added automatic GitHub Release update checks and online SHA-256 verified FDL pack downloads."),
+                ChangelogEntry(ChangelogTag.UI, "Added AMOLED dark theme, toggleable glass styling, and custom vector app icon."),
             ),
         ),
         ChangelogRelease(
             versionName = "1.0.0",
             versionCode = 10000,
             title = "Initial Rootless Android Release",
-            items = listOf(
-                "Rootless Unisoc BROM/FDL flashing and backup over USB OTG using libspdhost.so.",
-                "Arm-and-Wait connect mode, verified FDL loader packs + Custom BYO Loaders, PAC extractor, and --confirm-plan write safety.",
+            entries = listOf(
+                ChangelogEntry(ChangelogTag.NEW, "Rootless Unisoc BROM/FDL flashing and backup over USB OTG with Arm-and-Wait mode, PAC extractor, Custom Loaders, and --confirm-plan write safety."),
             ),
         ),
     )

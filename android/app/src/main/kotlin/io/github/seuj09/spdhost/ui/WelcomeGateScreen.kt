@@ -6,15 +6,24 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,8 +36,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import io.github.seuj09.spdhost.BuildConfig
 
 private data class QuickStep(val number: String, val title: String, val detail: String)
@@ -37,23 +44,23 @@ private val QUICK_STEPS = listOf(
     QuickStep(
         "1",
         "Load your FDL files",
-        "Download the FDL pack online, import a ZIP offline, or pick Custom Loaders for your chip.",
+        "Download the verified FDL pack online, import a ZIP offline, or set Custom Loaders for your exact SoC.",
     ),
     QuickStep(
         "2",
-        "Arm, then plug in",
-        "Leave the target phone powered off and unplugged. Tap an action to arm it, then hold your phone's boot key and plug OTG.",
+        "Arm first, then plug OTG",
+        "Keep the target phone powered off and unplugged. Tap an action to arm it, then hold your boot key and plug USB OTG.",
     ),
     QuickStep(
         "3",
-        "Back up before flashing",
-        "Read the partition table and save All Lite + IMEI off-device before writing or erasing anything.",
+        "Read table & back up first",
+        "Read the partition table and save All Lite + IMEI off-device before flashing, erasing, or unlocking anything.",
     ),
 )
 
 /**
- * Compact frosted first-launch Quick Guide & Safety Warning modal shown over
- * the live blurred app (also re-readable anytime from About -> Quick guide & warning).
+ * Unified single-page first-install screen combining Welcome, Quick Tutorial,
+ * and Safety Warning (also re-readable anytime from About -> Quick Guide).
  */
 @Composable
 fun WelcomeGateScreen(
@@ -63,136 +70,174 @@ fun WelcomeGateScreen(
     val sem = LocalSpdhostColors.current
     var acknowledged by rememberSaveable { mutableStateOf(reviewMode) }
 
-    Dialog(
-        onDismissRequest = { if (reviewMode) onAccept() },
-        properties = DialogProperties(
-            dismissOnBackPress = reviewMode,
-            dismissOnClickOutside = reviewMode,
-            usePlatformDefaultWidth = false,
-        ),
-    ) {
-        Box(
+    SpdhostBackdrop {
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 24.dp),
-            contentAlignment = Alignment.Center,
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 18.dp),
         ) {
-            GlassModalCard {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(top = 24.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                // Welcome Header
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    BrandLogo(size = 34.dp, showGlow = false)
-                    Column(modifier = Modifier.weight(1f)) {
+                    BrandLogo(size = 44.dp, showGlow = true)
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = if (reviewMode) "Quick guide & warning" else "spdhost",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            text = if (reviewMode) "Guide & Warning" else "Welcome to spdhost",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.onBackground,
                         )
                         Text(
-                            text = "Rootless Unisoc BROM tool over USB OTG",
+                            text = "Rootless Unisoc BROM backup & flashing over USB OTG",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    GlassPill {
+                    GlassPill(accent = MaterialTheme.colorScheme.primary) {
                         Text(
                             text = "v${BuildConfig.VERSION_NAME.substringBefore('-')}",
                             style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
+                // Quick Tutorial
+                GlassCard(contentPadding = 16.dp) {
                     Text(
-                        text = "How it works",
-                        style = MaterialTheme.typography.labelLarge,
+                        text = "Quick start",
+                        style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
-                    QUICK_STEPS.forEach { step ->
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.Top,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .padding(top = 2.dp)
-                                    .size(22.dp)
-                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f), CircleShape),
-                                contentAlignment = Alignment.Center,
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        QUICK_STEPS.forEach { step ->
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.Top,
                             ) {
-                                Text(
-                                    text = step.number,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                Text(
-                                    text = step.title,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    text = step.detail,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .padding(top = 2.dp)
+                                        .size(26.dp)
+                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), CircleShape),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = step.number,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = step.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = step.detail,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
                     }
-
-                    GlassBanner(accent = sem.warning) {
-                        Text(
-                            text = "Heads up: wrong FDL loaders or mismatched images can brick a device. Keep the OTG cable steady during transfers. Every write shows a review plan before touching the phone.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.92f),
-                        )
-                    }
                 }
 
+                // Safety Warning
+                GlassCard(accent = sem.warning, contentPadding = 16.dp) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Warning,
+                            contentDescription = null,
+                            tint = sem.warning,
+                            modifier = Modifier.size(19.dp),
+                        )
+                        Text(
+                            text = "Safety warning",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = sem.warning,
+                        )
+                    }
+                    Text(
+                        text = "Using the wrong FDL loader or mismatched partition image can brick your phone. Keep the USB OTG cable steady during transfers and never unplug mid-write.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "Leave splloader, uboot, persist, prodnv, and NV untouched unless you have verified off-device backups. Every write or erase shows a review plan first.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            // Sticky Bottom Acknowledgement & Action
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 if (!reviewMode) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .clickable { acknowledged = !acknowledged }
-                            .padding(vertical = 2.dp),
+                            .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Checkbox(checked = acknowledged, onCheckedChange = { acknowledged = it })
+                        Checkbox(
+                            checked = acknowledged,
+                            onCheckedChange = { acknowledged = it },
+                            colors = CheckboxDefaults.colors(
+                                uncheckedColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            ),
+                        )
                         Text(
-                            text = "I understand",
+                            text = "I've read the guide and understand the risks",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                     }
                 }
-
                 GlassButton(
                     onClick = onAccept,
                     enabled = reviewMode || acknowledged,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
                 ) {
                     Text(
-                        text = if (reviewMode) "Close" else "Continue",
-                        fontWeight = FontWeight.SemiBold,
+                        text = if (reviewMode) "Close" else "Get started",
+                        fontWeight = FontWeight.Bold,
                     )
                 }
+                Spacer(Modifier.height(2.dp))
             }
         }
     }

@@ -161,8 +161,20 @@ fun AppRoot(
 
     val welcomeAccepted by app.welcomeAccepted.collectAsStateWithLifecycle()
     val showChangelogOnStart by app.showChangelogOnStart.collectAsStateWithLifecycle()
+    val changelogNeverShow by app.changelogNeverShow.collectAsStateWithLifecycle()
     var showSafetyReview by rememberSaveable { mutableStateOf(false) }
     var showChangelogManual by rememberSaveable { mutableStateOf(false) }
+
+    // Unified single-page first-install Welcome + Quick Tutorial + Warning screen.
+    if (!welcomeAccepted) {
+        WelcomeGateScreen(reviewMode = false, onAccept = app::acceptWelcome)
+        return
+    }
+    if (showSafetyReview) {
+        BackHandler { showSafetyReview = false }
+        WelcomeGateScreen(reviewMode = true, onAccept = { showSafetyReview = false })
+        return
+    }
 
     var tab by rememberSaveable { mutableStateOf(AppTab.DEVICE) }
     var showAbout by rememberSaveable { mutableStateOf(false) }
@@ -267,18 +279,22 @@ fun AppRoot(
         showChangelogManual = false
     }
 
-    val anyModalOpen = !welcomeAccepted || showSafetyReview || showChangelogOnStart || showChangelogManual ||
+    val anyModalOpen = showChangelogOnStart || showChangelogManual ||
         showLogs || showOptions || showCustomLoader || showPacSheet || showUnlockWizard ||
         showFullTableSheet || planUi.activePlan != null
 
-    if (!welcomeAccepted) {
-        WelcomeGateScreen(reviewMode = false, onAccept = app::acceptWelcome)
-    } else if (showSafetyReview) {
-        WelcomeGateScreen(reviewMode = true, onAccept = { showSafetyReview = false })
-    } else if (showChangelogOnStart) {
-        ChangelogDialog(showAllInitially = false, onDismiss = app::dismissChangelog)
+    if (showChangelogOnStart) {
+        ChangelogDialog(
+            showAllInitially = false,
+            neverShowCheckedInitially = changelogNeverShow,
+            onDismiss = { never -> app.dismissChangelog(never) },
+        )
     } else if (showChangelogManual) {
-        ChangelogDialog(showAllInitially = true, onDismiss = { showChangelogManual = false })
+        ChangelogDialog(
+            showAllInitially = true,
+            neverShowCheckedInitially = changelogNeverShow,
+            onDismiss = { showChangelogManual = false },
+        )
     }
 
     if (showLogs) {
@@ -418,14 +434,18 @@ fun AppRoot(
                         title = {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 if (showAbout) {
                                     IconButton(
                                         onClick = { showAbout = false },
-                                        modifier = Modifier.size(34.dp),
+                                        modifier = Modifier.size(36.dp),
                                     ) {
-                                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                                        Icon(
+                                            Icons.AutoMirrored.Rounded.ArrowBack,
+                                            contentDescription = "Back",
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                        )
                                     }
                                 } else {
                                     BrandLogo(size = 26.dp)
@@ -434,15 +454,21 @@ fun AppRoot(
                                     text = if (showAbout) "About" else "spdhost",
                                     style = MaterialTheme.typography.titleLarge,
                                     color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                                 if (!showAbout) UsbBadge(usb)
                             }
                         },
                         actions = {
                             if (!showAbout) {
-                                IconButton(onClick = { showLogs = true }) {
+                                IconButton(onClick = { showLogs = true }, modifier = Modifier.size(38.dp)) {
                                     Box {
-                                        Icon(Icons.Rounded.Terminal, contentDescription = "Logs")
+                                        Icon(
+                                            Icons.Rounded.Terminal,
+                                            contentDescription = "Logs",
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                        )
                                         if (engine.running || engine.refusal != null) {
                                             Box(
                                                 Modifier
@@ -456,12 +482,20 @@ fun AppRoot(
                                         }
                                     }
                                 }
-                                IconButton(onClick = { showOptions = true }) {
-                                    Icon(Icons.Rounded.Tune, contentDescription = "Options")
+                                IconButton(onClick = { showOptions = true }, modifier = Modifier.size(38.dp)) {
+                                    Icon(
+                                        Icons.Rounded.Tune,
+                                        contentDescription = "Options",
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                    )
                                 }
-                                IconButton(onClick = { showAbout = true }) {
+                                IconButton(onClick = { showAbout = true }, modifier = Modifier.size(38.dp)) {
                                     Box {
-                                        Icon(Icons.Rounded.Info, contentDescription = "About")
+                                        Icon(
+                                            Icons.Rounded.Info,
+                                            contentDescription = "About",
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                        )
                                         if (updates.hasAppUpdate) {
                                             Box(
                                                 Modifier
@@ -616,8 +650,10 @@ fun AppRoot(
                         updates = updates,
                         themeMode = themeMode,
                         liquidGlass = liquidGlass,
+                        showChangelogOnStartup = !changelogNeverShow,
                         onThemeChange = app::setThemeMode,
                         onLiquidGlassChange = app::setLiquidGlass,
+                        onShowChangelogOnStartupChange = { show -> app.setChangelogNeverShow(!show) },
                         onRetryCore = app::probeCore,
                         onCheckUpdates = app.updates::checkNow,
                         onReviewSafety = { showSafetyReview = true },
@@ -719,10 +755,12 @@ private fun UsbBadge(usb: UsbState) {
                     .background(dot ?: MaterialTheme.colorScheme.onSurfaceVariant, CircleShape)
             )
             Text(
-                label,
-                color = dot ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                text = label,
+                color = dot ?: MaterialTheme.colorScheme.onSurface,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }

@@ -326,20 +326,22 @@ fun GlassTopBar(
         border = if (glass) glassSpecularBorder(strong = true) else null,
         shadowElevation = if (glass) 8.dp else 0.dp,
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(if (fillBrush != null) Modifier.background(fillBrush) else Modifier)
-                .padding(horizontal = if (glass) 14.dp else 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Box(modifier = Modifier.weight(1f)) { title() }
+        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (fillBrush != null) Modifier.background(fillBrush) else Modifier)
+                    .padding(horizontal = if (glass) 12.dp else 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                content = actions,
-            )
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Box(modifier = Modifier.weight(1f)) { title() }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(0.dp),
+                    content = actions,
+                )
+            }
         }
     }
 }
@@ -493,18 +495,18 @@ fun GlassOutlinedButton(
     val isDark = LocalIsDarkTheme.current
     val interaction = remember { MutableInteractionSource() }
     val fgBase = accent ?: MaterialTheme.colorScheme.onSurface
-    val fg = fgBase.copy(alpha = if (enabled) 0.95f else 0.38f)
+    val fg = fgBase.copy(alpha = if (enabled) 1f else 0.50f)
 
     val fillBrush = if (glass) {
         val top = when {
-            accent != null -> accent.copy(alpha = if (enabled) 0.16f else 0.06f)
-            isDark -> Color.White.copy(alpha = if (enabled) 0.11f else 0.04f)
-            else -> Color.White.copy(alpha = if (enabled) 0.80f else 0.45f)
+            accent != null -> accent.copy(alpha = if (enabled) 0.20f else 0.08f)
+            isDark -> Color.White.copy(alpha = if (enabled) 0.14f else 0.06f)
+            else -> Color.White.copy(alpha = if (enabled) 0.86f else 0.52f)
         }
         val bottom = when {
-            accent != null -> accent.copy(alpha = if (enabled) 0.07f else 0.02f)
-            isDark -> Color.White.copy(alpha = if (enabled) 0.04f else 0.02f)
-            else -> Color.White.copy(alpha = if (enabled) 0.56f else 0.32f)
+            accent != null -> accent.copy(alpha = if (enabled) 0.09f else 0.03f)
+            isDark -> Color.White.copy(alpha = if (enabled) 0.06f else 0.03f)
+            else -> Color.White.copy(alpha = if (enabled) 0.64f else 0.36f)
         }
         Brush.verticalGradient(listOf(top, bottom))
     } else {
@@ -555,20 +557,21 @@ fun GlassChip(
     val interaction = remember { MutableInteractionSource() }
 
     val targetBg = when {
-        selected -> accent.copy(alpha = if (glass) 0.24f else 0.18f)
-        glass && isDark -> Color.White.copy(alpha = 0.07f)
-        glass -> Color.White.copy(alpha = 0.68f)
+        selected -> accent.copy(alpha = if (glass) 0.28f else 0.20f)
+        glass && isDark -> Color.White.copy(alpha = 0.10f)
+        glass -> Color.White.copy(alpha = 0.78f)
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
     val targetRim = when {
-        selected -> accent.copy(alpha = if (glass) 0.56f else 0.42f)
-        glass && isDark -> Color.White.copy(alpha = 0.16f)
-        glass -> Color.White.copy(alpha = 0.85f)
+        selected -> accent.copy(alpha = if (glass) 0.66f else 0.48f)
+        glass && isDark -> Color.White.copy(alpha = 0.22f)
+        glass -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
         else -> MaterialTheme.colorScheme.outlineVariant
     }
     val targetFg = when {
-        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.42f)
-        selected -> if (isDark) accent else accent
+        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.52f)
+        selected -> if (isDark) Color(0xFFFFFFFF) else accent
+        isDark -> Color(0xFFEAF2ED)
         else -> MaterialTheme.colorScheme.onSurface
     }
 
@@ -625,13 +628,13 @@ fun GlassTextField(
     val glass = LocalLiquidGlass.current
     val isDark = LocalIsDarkTheme.current
     val container = when {
-        glass && isDark -> Color.White.copy(alpha = 0.06f)
-        glass -> Color.White.copy(alpha = 0.72f)
+        glass && isDark -> Color.White.copy(alpha = 0.09f)
+        glass -> Color.White.copy(alpha = 0.82f)
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
     val unfocusedBorder = when {
-        glass && isDark -> Color.White.copy(alpha = 0.16f)
-        else -> MaterialTheme.colorScheme.outlineVariant
+        glass && isDark -> Color.White.copy(alpha = 0.24f)
+        else -> MaterialTheme.colorScheme.outline
     }
 
     OutlinedTextField(
@@ -645,11 +648,23 @@ fun GlassTextField(
         enabled = enabled,
         shape = GlassInnerShape,
         colors = OutlinedTextFieldDefaults.colors(
+            focusedTextColor = MaterialTheme.colorScheme.onSurface,
+            unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+            disabledTextColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
             focusedContainerColor = container,
             unfocusedContainerColor = container,
             disabledContainerColor = container.copy(alpha = 0.5f),
+            focusedLabelColor = MaterialTheme.colorScheme.primary,
+            unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            focusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            unfocusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            focusedLeadingIconColor = MaterialTheme.colorScheme.primary,
+            unfocusedLeadingIconColor = MaterialTheme.colorScheme.onSurface,
+            focusedTrailingIconColor = MaterialTheme.colorScheme.onSurface,
+            unfocusedTrailingIconColor = MaterialTheme.colorScheme.onSurface,
+            cursorColor = MaterialTheme.colorScheme.primary,
             unfocusedBorderColor = unfocusedBorder,
-            focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.78f),
+            focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.86f),
         ),
         modifier = modifier.fillMaxWidth(),
     )
@@ -714,13 +729,13 @@ fun GlassPill(
     val glass = LocalLiquidGlass.current
     val isDark = LocalIsDarkTheme.current
     val bg = when {
-        accent != null -> accent.copy(alpha = if (isDark) 0.18f else 0.13f)
-        glass && isDark -> Color.White.copy(alpha = 0.09f)
+        accent != null -> accent.copy(alpha = if (isDark) 0.22f else 0.15f)
+        glass && isDark -> Color.White.copy(alpha = 0.12f)
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
     val rim = when {
-        accent != null -> accent.copy(alpha = if (glass) 0.42f else 0.25f)
-        glass && isDark -> Color.White.copy(alpha = 0.18f)
+        accent != null -> accent.copy(alpha = if (glass) 0.50f else 0.30f)
+        glass && isDark -> Color.White.copy(alpha = 0.24f)
         else -> MaterialTheme.colorScheme.outlineVariant
     }
     Surface(
@@ -730,7 +745,7 @@ fun GlassPill(
         border = BorderStroke(1.dp, rim),
     ) {
         Box(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
             contentAlignment = Alignment.Center,
             content = content,
         )
@@ -856,7 +871,7 @@ fun GlassFloatingNavBar(
                 val interaction = remember { MutableInteractionSource() }
                 val activeBg by animateColorAsState(
                     targetValue = if (selected) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = if (glass) 0.22f else 0.16f)
+                        MaterialTheme.colorScheme.primary.copy(alpha = if (glass) 0.26f else 0.18f)
                     } else {
                         Color.Transparent
                     },
@@ -865,15 +880,16 @@ fun GlassFloatingNavBar(
                 )
                 val activeBorder by animateColorAsState(
                     targetValue = if (selected) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = if (glass) 0.46f else 0.24f)
+                        MaterialTheme.colorScheme.primary.copy(alpha = if (glass) 0.55f else 0.28f)
                     } else {
                         Color.Transparent
                     },
                     animationSpec = tween(180),
                     label = "dockBorder",
                 )
+                val inactiveFg = if (isDark) Color(0xFFD6E2DA) else Color(0xFF334155)
                 val fg by animateColorAsState(
-                    targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    targetValue = if (selected) MaterialTheme.colorScheme.primary else inactiveFg,
                     animationSpec = tween(180),
                     label = "dockFg",
                 )
