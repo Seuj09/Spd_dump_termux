@@ -528,10 +528,21 @@ jobs:
           cp "release-dist/fdl-pack-${short}.zip.sha256" stage/
 
           apk_path=''
+          if [ -z "$APK_NAME" ] || [ ! -f "release-apk/$APK_NAME" ]; then
+            # Fallback to artifact directory scan: GitHub Actions masks job outputs
+            # if any secret (such as ANDROID_KEY_ALIAS) is a substring of the filename.
+            mapfile -t found_apks < <(find release-apk -maxdepth 1 -type f -name '*.apk' | sort)
+            if [ "${#found_apks[@]}" -gt 0 ]; then
+              APK_NAME=$(basename "${found_apks[0]}")
+            fi
+          fi
           if [ -n "$APK_NAME" ] && [ -f "release-apk/$APK_NAME" ]; then
             cp "release-apk/$APK_NAME" stage/
             cp "release-apk/${APK_NAME}.sha256" stage/
             apk_path="stage/$APK_NAME"
+          else
+            echo "::error::no APK found in release-apk/ artifact directory"
+            exit 1
           fi
 
           (
@@ -641,13 +652,18 @@ jobs:
         run: |
           # No set -x here: the token must never reach the log.
           set -euo pipefail
+          apk_file="${APK:-}"
+          if [ -z "$apk_file" ] || [ ! -f "$apk_file" ]; then
+            mapfile -t stage_apks < <(find stage -maxdepth 1 -type f -name '*.apk' | sort)
+            apk_file="${stage_apks[0]:-}"
+          fi
           tg_args=(
             release
             --tag "$TAG"
             --sha "$GITHUB_SHA"
             --subject "$(git log -1 --format=%s HEAD)"
             --url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG"
-            --file "${APK:-}"
+            --file "$apk_file"
           )
           [ "$IS_PRE" = 1 ] && tg_args+=(--prerelease)
           bash .github/scripts/tg-notify.sh "${tg_args[@]}"
