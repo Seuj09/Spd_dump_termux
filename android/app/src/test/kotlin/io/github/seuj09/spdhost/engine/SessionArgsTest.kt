@@ -40,7 +40,7 @@ class SessionArgsTest {
         val menu = (listOf(File(menuDir, "menu.sh")) +
             (File(menuDir, "lib").listFiles()?.filter { it.extension == "sh" }?.sorted() ?: emptyList()))
             .joinToString("\n") { it.readText() }
-        assertTrue(menu.contains("ops dump \"\$DUMP_DIR\" \"\${pre[@]}\" \"\$BOOT_AFTER\""))
+        assertTrue(menu.contains("ops dump \"\$DUMP_DIR\" \"\${pre[@]}\" \"\$(read_only_ending)\""))
         assertTrue(menu.contains("run_session --keep-going fdl"))
         assertTrue(menu.contains("prefix=(--timeout \"\${SPDHOST_TIMEOUT:-3000}\")"))
     }
