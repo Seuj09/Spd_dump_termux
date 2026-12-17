@@ -39,6 +39,7 @@ data class PartsTable(val shift: Int?, val verified: Boolean, val rows: List<Par
     companion object {
         private val PARTS_HEADER = Regex("""#\s*spdhost-parts shift (\d+) verified ([01]).*""")
         private val STATE_TABLE_HEADER = Regex("""#\s*spdhost-table\s+\d+\s+rows\s+\d+.*""")
+        private val VERIFIED_TOKEN = Regex("""\bverified\s+([01])\b""")
         private fun esc(s: String) = s.replace("\\", "\\\\").replace("\"", "\\\"")
 
         fun parse(text: String): PartsTable {
@@ -58,7 +59,7 @@ data class PartsTable(val shift: Int?, val verified: Boolean, val rows: List<Par
                 }
                 if (STATE_TABLE_HEADER.matches(line)) {
                     shift = 0
-                    verified = true
+                    verified = VERIFIED_TOKEN.find(line)?.groupValues?.get(1) == "1"
                     stateBytesMode = true
                     continue
                 }

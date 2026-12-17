@@ -58,6 +58,18 @@ class P1FixesAndArmTest {
         assertEquals(SessionArgs.hello(), got!!.commands)
         assertNull(arm.armed.value)
         assertNull(arm.consumeIfArmed())
+
+        // E10: ArmedAction expiry check and expired consume rejection
+        arm.arm("Planned", SessionArgs.hello(), expiresAtEpochSec = 1000L)
+        assertFalse(arm.armed.value!!.isExpired(999L))
+        assertTrue(arm.armed.value!!.isExpired(1000L))
+        assertNull(arm.consumeIfArmed(nowEpochSec = 1005L))
+        assertNull(arm.armed.value)
+
+        arm.arm("Planned Fresh", SessionArgs.hello(), expiresAtEpochSec = 2000L)
+        val fresh = arm.consumeIfArmed(nowEpochSec = 1500L)
+        assertNotNull(fresh)
+        assertEquals("Planned Fresh", fresh!!.label)
     }
 
     @Test fun prunesOnlyOrphanedRunFiles() {

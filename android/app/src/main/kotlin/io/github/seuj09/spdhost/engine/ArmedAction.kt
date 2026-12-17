@@ -15,27 +15,41 @@ data class ArmedAction(
     val commands: List<String>,
     val frpPart: String? = null,
     val armedAtMs: Long = System.currentTimeMillis(),
-)
+    val expiresAtEpochSec: Long? = null,
+) {
+    /** True when this armed action carries an expiry timestamp that has elapsed. */
+    fun isExpired(nowEpochSec: Long = System.currentTimeMillis() / 1000L): Boolean {
+        val exp = expiresAtEpochSec ?: return false
+        return nowEpochSec >= exp
+    }
+}
 
 /** Process-wide holder for Arm-and-Wait BROM mode (pure Kotlin, JVM-testable). */
 class ArmController {
     private val _armed = MutableStateFlow<ArmedAction?>(null)
     val armed: StateFlow<ArmedAction?> = _armed.asStateFlow()
 
-    fun arm(label: String, commands: List<String>, frpPart: String? = null) {
+    fun arm(
+        label: String,
+        commands: List<String>,
+        frpPart: String? = null,
+        expiresAtEpochSec: Long? = null,
+    ) {
         EngineArgv.validate(commands)
-        _armed.value = ArmedAction(label, commands, frpPart)
+        _armed.value = ArmedAction(label, commands, frpPart, expiresAtEpochSec = expiresAtEpochSec)
     }
 
     fun cancel() {
         _armed.value = null
     }
 
-    /** Atomically consumes and clears the armed action, returning null if none was armed. */
-    fun consumeIfArmed(): ArmedAction? {
+    /** Atomically consumes and clears the armed action, returning null if none was armed or if expired. */
+    fun consumeIfArmed(nowEpochSec: Long = System.currentTimeMillis() / 1000L): ArmedAction? {
         while (true) {
             val cur = _armed.value ?: return null
-            if (_armed.compareAndSet(cur, null)) return cur
+            if (_armed.compareAndSet(cur, null)) {
+                return if (cur.isExpired(nowEpochSec)) null else cur
+            }
         }
     }
 }

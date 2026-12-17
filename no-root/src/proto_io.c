@@ -651,6 +651,7 @@ int spd_write_part(struct spd *io, const char *name, const char *path)
 					spd_die("short read");
 				if (src >= 0)
 					spd_src_hooks->update(src, rawbuf, n);
+				io->enc_len = 0;
 				if (io->dry) {
 					printf("DRY RAW_DATA len=%zu\n", n);
 					fflush(stdout);
@@ -660,7 +661,7 @@ int spd_write_part(struct spd *io, const char *name, const char *path)
 					spd_die("send failed during rawdata write");
 				}
 				{
-					int got = spd_recv(io, chunk_ms);
+					int got = spd_recv_once(io, chunk_ms);
 					if (got == 0) {
 						free(rawbuf);
 						spd_die("timeout during write");

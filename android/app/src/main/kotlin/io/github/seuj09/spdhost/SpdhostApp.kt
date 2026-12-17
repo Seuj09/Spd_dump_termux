@@ -13,7 +13,10 @@ import io.github.seuj09.spdhost.engine.PlanRunner
 import io.github.seuj09.spdhost.engine.SessionOptionsRepo
 import io.github.seuj09.spdhost.engine.UnlockRepo
 import io.github.seuj09.spdhost.loader.LoaderRepo
+import io.github.seuj09.spdhost.ui.GlassIntensity
+import io.github.seuj09.spdhost.ui.ThemeCanvas
 import io.github.seuj09.spdhost.ui.ThemeMode
+import io.github.seuj09.spdhost.ui.UiAppearance
 import io.github.seuj09.spdhost.update.UpdateRepo
 import io.github.seuj09.spdhost.usb.UsbBroker
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -63,6 +66,9 @@ open class SpdhostApp : Application() {
 
     private val prefs by lazy { getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
 
+    private val _appearance = MutableStateFlow(UiAppearance.Default)
+    val appearance: StateFlow<UiAppearance> = _appearance.asStateFlow()
+
     private val _themeMode = MutableStateFlow(ThemeMode.AMOLED)
     val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
 
@@ -88,14 +94,33 @@ open class SpdhostApp : Application() {
     /** Overridden in Robolectric E8 tests if needed. */
     open fun shouldSkipWelcomeGate(): Boolean = false
 
+    fun setAppearance(value: UiAppearance) {
+        UiAppearance.saveTo(prefs, value)
+        _appearance.value = value
+        _themeMode.value = value.toLegacyThemeMode()
+        _liquidGlass.value = value.isGlassEnabled
+    }
+
+    fun resetAppearance() = setAppearance(UiAppearance.Default)
+
     fun setThemeMode(mode: ThemeMode) {
-        prefs.edit().putString(KEY_THEME_MODE, mode.key).apply()
-        _themeMode.value = mode
+        val canvas = when (mode) {
+            ThemeMode.AMOLED -> ThemeCanvas.AMOLED
+            ThemeMode.DARK -> ThemeCanvas.SLATE_DARK
+            ThemeMode.LIGHT -> ThemeCanvas.LIGHT
+            ThemeMode.SYSTEM -> ThemeCanvas.SYSTEM
+        }
+        setAppearance(_appearance.value.copy(canvas = canvas))
     }
 
     fun setLiquidGlass(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_LIQUID_GLASS, enabled).apply()
-        _liquidGlass.value = enabled
+        val cur = _appearance.value
+        val nextIntensity = when {
+            !enabled -> GlassIntensity.OFF
+            cur.glassIntensity == GlassIntensity.OFF -> GlassIntensity.BALANCED
+            else -> cur.glassIntensity
+        }
+        setAppearance(cur.copy(glassIntensity = nextIntensity))
     }
 
     fun acceptWelcome() {
@@ -121,8 +146,10 @@ open class SpdhostApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        _themeMode.value = ThemeMode.fromKey(prefs.getString(KEY_THEME_MODE, null))
-        _liquidGlass.value = prefs.getBoolean(KEY_LIQUID_GLASS, true)
+        val loadedAppearance = UiAppearance.loadFrom(prefs)
+        _appearance.value = loadedAppearance
+        _themeMode.value = loadedAppearance.toLegacyThemeMode()
+        _liquidGlass.value = loadedAppearance.isGlassEnabled
         val welcomed = shouldSkipWelcomeGate() ||
             prefs.getInt(KEY_WELCOME_ACCEPTED_VERSION, 0) >= WELCOME_VERSION
         _welcomeAccepted.value = welcomed
@@ -157,8 +184,6 @@ open class SpdhostApp : Application() {
     companion object {
         const val WELCOME_VERSION = 1
         private const val PREFS_NAME = "spdhost_prefs"
-        private const val KEY_THEME_MODE = "ui_theme_mode"
-        private const val KEY_LIQUID_GLASS = "ui_liquid_glass"
         private const val KEY_WELCOME_ACCEPTED_VERSION = "welcome_accepted_version"
         private const val KEY_CHANGELOG_NEVER_SHOW = "changelog_never_show"
     }

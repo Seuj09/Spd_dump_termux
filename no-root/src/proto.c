@@ -316,7 +316,7 @@ static int dry_table_reply(struct spd *io)
 	return 0;
 }
 
-static int spd_recv_once(struct spd *io, int timeout_ms)
+int spd_recv_once(struct spd *io, int timeout_ms)
 {
 	int esc, n, head, need, pos, len;
 

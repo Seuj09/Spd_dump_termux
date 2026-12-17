@@ -90,5 +90,11 @@ class PacRunnerTest {
     @Test fun sanitizesFilenames() {
         assertEquals("X6815B_fw_v1", PacRunner.sanitizeBaseName("X6815B fw/v1.pac"))
         assertEquals("firmware.pac", PacRunner.sanitizeName(""))
+        assertEquals("firmware.pac", PacRunner.sanitizeName("."))
+        assertEquals("firmware.pac", PacRunner.sanitizeName(".."))
+        assertEquals("firmware.pac", PacRunner.sanitizeName("..."))
+        assertEquals("pac", PacRunner.sanitizeBaseName("."))
+        assertEquals("pac", PacRunner.sanitizeBaseName(".."))
+        assertEquals("pac", PacRunner.sanitizeBaseName("...pac"))
     }
 }

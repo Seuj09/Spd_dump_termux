@@ -182,7 +182,7 @@ class UpdateRepo(
         if (_state.value.checking) return
         _state.update { it.copy(checking = true, error = null) }
         try {
-            val savedEtag = if (manual) null else prefs.getString(KEY_ETAG, null)
+            val savedEtag = if (manual || _state.value.latest == null) null else prefs.getString(KEY_ETAG, null)
             val resp = http.get(GitHubHosts.LATEST_RELEASE_API, savedEtag)
             val now = nowMs()
 

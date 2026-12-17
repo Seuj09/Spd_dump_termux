@@ -11,6 +11,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
@@ -18,7 +19,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.seuj09.spdhost.engine.EngineLaunchPolicy
 import io.github.seuj09.spdhost.engine.EngineService
 import io.github.seuj09.spdhost.ui.AppRoot
-import io.github.seuj09.spdhost.ui.LocalIsDarkTheme
 import io.github.seuj09.spdhost.ui.SpdhostTheme
 
 /**
@@ -76,18 +76,17 @@ class MainActivity : ComponentActivity() {
         // (rotation) replays the old one, which the broker would just rescan.
         if (savedInstanceState == null) app.broker.handleIntent(intent)
         setContent {
-            val themeMode by app.themeMode.collectAsStateWithLifecycle()
-            val liquidGlass by app.liquidGlass.collectAsStateWithLifecycle()
-            SpdhostTheme(mode = themeMode, liquidGlass = liquidGlass) {
-                val isDark = LocalIsDarkTheme.current
-                LaunchedEffect(isDark) {
-                    val barStyle = if (isDark) {
-                        SystemBarStyle.dark(Color.TRANSPARENT)
-                    } else {
-                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
-                    }
-                    enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+            val appearance by app.appearance.collectAsStateWithLifecycle()
+            val dark = appearance.resolvedIsDark(isSystemInDarkTheme())
+            LaunchedEffect(dark) {
+                val barStyle = if (dark) {
+                    SystemBarStyle.dark(Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
                 }
+                enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+            }
+            SpdhostTheme(appearance = appearance) {
                 AppRoot(
                     app = app,
                     onStart = { cmds, frp -> startEngine(cmds, frp) },

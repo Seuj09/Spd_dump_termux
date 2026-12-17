@@ -27,6 +27,7 @@ class EngineSession(
     private val frpPart: String? = null,
     private val onReacquire: ((Int) -> Int)? = null,
 ) : EngineChild {
+    private val stateLock = Any()
     @Volatile private var process: Process? = null
     @Volatile private var pid: Int? = null
     @Volatile private var finished = false
@@ -34,6 +35,19 @@ class EngineSession(
         private set
 
     override fun start() {
+        val cancelledEarly = synchronized(stateLock) {
+            if (stopRequested) {
+                finished = true
+                true
+            } else {
+                false
+            }
+        }
+        if (cancelledEarly) {
+            onLog("session cancelled before exec")
+            onExit(null)
+            return
+        }
         val n = Integer.toHexString((System.nanoTime() and 0xffffff).toInt())
         runDir.mkdirs()
         val sock = File(runDir, "s$n")
@@ -47,15 +61,20 @@ class EngineSession(
             stateDir?.let { CoreEnv.applyPlanEnv(pb.environment(), it, frpPart) }
             pb.start()
         } catch (e: Exception) {
+            synchronized(stateLock) { finished = true }
             server.close()
             onLog("exec failed: ${e.message}")
             onExit(null)
             return
         }
-        process = p
-        pid = pidOf(p)
+        val pPid = pidOf(p)
+        val stopNow = synchronized(stateLock) {
+            process = p
+            pid = pPid
+            stopRequested
+        }
         p.outputStream.close()
-        onLog("started: ${argv.drop(1).joinToString(" ")} (pid ${pid ?: "?"})")
+        onLog("started: ${argv.drop(1).joinToString(" ")} (pid ${pPid ?: "?"})")
         val socketThread = thread("core-sock") { server.serve(usbFd) }
         val readers = listOf(p.inputStream to "out", p.errorStream to "err").map { (st, tag) ->
             thread("core-$tag") { runCatching { st.bufferedReader().forEachLine { onLog("$tag: $it") } } }
@@ -65,7 +84,7 @@ class EngineSession(
             var rc: Int? = null
             try {
                 rc = runCatching { p.waitFor() }.getOrNull()
-                finished = true
+                synchronized(stateLock) { finished = true }
                 readers.forEach { it.join(2_000) }
                 tail.join(2_000)
                 server.close() // unlinks the socket path
@@ -73,19 +92,33 @@ class EngineSession(
                 events.delete()
                 onLog("core exited rc=${rc ?: "?"}")
             } finally {
-                finished = true
+                synchronized(stateLock) { finished = true }
                 runCatching { server.close() }
                 onExit(rc) // releases the connection + wake lock first
             }
         }
+        if (stopNow) signalStop(p, pPid)
     }
 
-    /** SIGINT, then destroy if it does not end. */
+    /** SIGINT, then destroy if it does not end (lock-guarded against startup race). */
     override fun stop() {
-        val p = process ?: return
-        if (finished || stopRequested) return
-        stopRequested = true
-        val id = pid
+        val target: Process
+        val targetPid: Int?
+        synchronized(stateLock) {
+            if (finished || stopRequested) return
+            stopRequested = true
+            val p = process
+            if (p == null) {
+                onLog("stop requested before core started; will cancel")
+                return
+            }
+            target = p
+            targetPid = pid
+        }
+        signalStop(target, targetPid)
+    }
+
+    private fun signalStop(p: Process, id: Int?) {
         if (id != null) {
             onLog("stop: SIGINT to pid $id")
             runCatching { Os.kill(id, OsConstants.SIGINT) }.onFailure { onLog("SIGINT failed: ${it.message}") }
@@ -129,7 +162,11 @@ class EngineSession(
                                     val line = String(lineBuf.toByteArray(), Charsets.UTF_8)
                                     lineBuf.reset()
                                     EngineEvent.parse(line)?.let { ev ->
-                                        if (ev.ev == "start" && pid == null) pid = ev["pid"]?.toIntOrNull()
+                                        if (ev.ev == "start") {
+                                            ev["pid"]?.toIntOrNull()?.let { parsed ->
+                                                synchronized(stateLock) { if (pid == null) pid = parsed }
+                                            }
+                                        }
                                         onEvent(ev)
                                     }
                                 } else if (lineBuf.size() < MAX_EVENT_LINE_BYTES) {

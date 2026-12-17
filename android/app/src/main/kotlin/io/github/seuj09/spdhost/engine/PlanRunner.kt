@@ -117,12 +117,21 @@ class PlanRunner(private val ctx: Context) {
         }
     }
 
-    /** Called when an engine session finishes: frees staged write files on clean completion and prunes stale staging. */
+    /** Called when an engine session finishes: frees staged write files only when actually referenced by the session. */
     fun onSessionFinished(commands: List<String>, rc: Int?) {
         if (rc == 0 && "--confirm-plan" in commands) {
-            if ("write-part" in commands) clearStagedImage()
-            if ("repartition" in commands) clearStagedXml()
-            if ("write-files" in commands) clearStagedBatch()
+            val stagedImgPath = _state.value.stagedImage?.file?.absolutePath
+            if (stagedImgPath != null && writePartReferencesPath(commands, stagedImgPath)) {
+                clearStagedImage()
+            }
+            val stagedXmlPath = _state.value.stagedXml?.file?.absolutePath
+            if (stagedXmlPath != null && stagedXmlPath in commands) {
+                clearStagedXml()
+            }
+            val stagedBatchPath = _state.value.stagedBatch?.dir?.absolutePath
+            if (stagedBatchPath != null && stagedBatchPath in commands) {
+                clearStagedBatch()
+            }
         }
         pruneStaleStaging()
     }
@@ -139,7 +148,7 @@ class PlanRunner(private val ctx: Context) {
                 val dir = stageDir(ctx)
                 if (!dir.isDirectory && !dir.mkdirs()) throw IllegalStateException("Cannot create staging folder")
                 pruneOldStageFiles(dir)
-                val safe = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80).ifEmpty { "staged.img" }
+                val safe = sanitizeStageFilename(displayName, "staged.img")
                 val out = File(dir, "s${System.currentTimeMillis()}-$safe")
                 val md = MessageDigest.getInstance("SHA-256")
                 var total = 0L
@@ -176,32 +185,85 @@ class PlanRunner(private val ctx: Context) {
         }
     }
 
-    /** Offline `libspdhost.so pack-slot <a|b> <outFile>` (menu.sh [10]->[14]). */
-    fun runPackSlot(slot: SessionArgs.Slot, outFile: File, onDone: (Boolean, String) -> Unit = { _, _ -> }) {
+    /** Copies a SAF-picked `misc.img` into private write-stage/ as input for offline `pack-slot`. */
+    fun stageMiscInput(uri: Uri, onResult: (file: File?, error: String?) -> Unit) {
+        _state.update { it.copy(busy = true, status = "Staging misc image…", error = null) }
+        worker.execute {
+            runCatching {
+                val dir = stageDir(ctx)
+                if (!dir.isDirectory && !dir.mkdirs()) {
+                    throw IllegalStateException("Cannot create staging folder")
+                }
+                pruneOldStageFiles(dir)
+                val display = queryDisplayName(ctx, uri) ?: "misc.img"
+                val safe = sanitizeStageFilename(display, "misc.img")
+                val out = File(dir, "misc-${System.currentTimeMillis()}-$safe")
+                streamUriToFile(ctx, uri, out) { bytes ->
+                    _state.update { it.copy(status = "Staging misc image… ${formatBytes(bytes)}") }
+                }
+                if (!out.isFile || out.length() <= 0L) {
+                    out.delete()
+                    throw IllegalStateException("Selected misc image is empty")
+                }
+                out
+            }.onSuccess { file ->
+                _state.update { it.copy(busy = false, status = null, error = null) }
+                onResult(file, null)
+            }.onFailure { e ->
+                val msg = "Couldn't stage misc image: ${e.message ?: "unknown error"}"
+                _state.update { it.copy(busy = false, status = null, error = msg) }
+                onResult(null, msg)
+            }
+        }
+    }
+
+    /** Offline `libspdhost.so pack-slot <a|b> <inFile> <outFile>` (menu.sh [10]->[14]). */
+    fun runPackSlot(
+        slot: SessionArgs.Slot,
+        inFile: File,
+        outFile: File,
+        onResult: (ok: Boolean, message: String) -> Unit = { _, _ -> },
+    ) {
         _state.update { it.copy(busy = true, status = "Building slot ${slot.word.uppercase(Locale.US)} misc image…", error = null, info = null) }
         worker.execute {
+            if (!inFile.isFile || inFile.length() <= 0L) {
+                val msg = "Input misc.img is missing or empty."
+                _state.update { it.copy(busy = false, status = null, error = msg) }
+                onResult(false, msg)
+                return@execute
+            }
             val core = CoreRunner.corePath(ctx)
             if (!core.isFile) {
                 val msg = "Native flashing core is missing from this build."
                 _state.update { it.copy(busy = false, status = null, error = msg) }
-                onDone(false, msg)
+                onResult(false, msg)
                 return@execute
             }
             val result = runCatching {
                 outFile.parentFile?.mkdirs()
-                val pb = ProcessBuilder(core.path, "pack-slot", slot.word, outFile.absolutePath).redirectErrorStream(true)
+                val pb = ProcessBuilder(core.path, "pack-slot", slot.word, inFile.absolutePath, outFile.absolutePath)
+                    .redirectErrorStream(true)
                 CoreEnv.sanitize(pb.environment())
                 val p = pb.start()
                 p.outputStream.close()
-                val text = p.inputStream.bufferedReader().use { it.readText().trim() }
+                val outBuf = StringBuffer()
+                val reader = Thread {
+                    runCatching { p.inputStream.bufferedReader().use { outBuf.append(it.readText().takeLast(8192)) } }
+                }.apply { name = "pack-slot-out"; isDaemon = true; start() }
                 var rc: Int? = null
-                val w = Thread { rc = runCatching { p.waitFor() }.getOrNull() }.apply { isDaemon = true; start() }
+                val w = Thread { rc = runCatching { p.waitFor() }.getOrNull() }
+                    .apply { name = "pack-slot-wait"; isDaemon = true; start() }
                 w.join(15_000L)
-                if (w.isAlive) p.destroy()
-                if (rc == 0 && outFile.isFile && outFile.length() > 0L) {
+                val done = !w.isAlive
+                if (!done) p.destroy()
+                reader.join(1_000L)
+                val text = outBuf.toString().trim()
+                if (done && rc == 0 && outFile.isFile && outFile.length() > 0L) {
                     true to "Created ${outFile.name} (${formatBytes(outFile.length())}) in ${outFile.parentFile?.name ?: "dumps"}"
                 } else {
-                    false to (text.ifEmpty { "Couldn't build slot image (exit ${rc ?: "timeout"})" })
+                    if (!done || rc != 0) runCatching { outFile.delete() }
+                    val exitLabel = if (done) rc?.toString() ?: "?" else "timeout"
+                    false to (text.ifEmpty { "Couldn't build slot image (exit $exitLabel)" })
                 }
             }.getOrElse { false to "Couldn't build slot image: ${it.message}" }
 
@@ -209,7 +271,7 @@ class PlanRunner(private val ctx: Context) {
                 if (result.first) it.copy(busy = false, status = null, error = null, info = result.second)
                 else it.copy(busy = false, status = null, error = result.second)
             }
-            onDone(result.first, result.second)
+            onResult(result.first, result.second)
         }
     }
 
@@ -219,7 +281,8 @@ class PlanRunner(private val ctx: Context) {
     /** Copies multiple SAF-picked `.img`/`.bin` files into `write-stage/batch/` for `write-files`. */
     fun stageBatchImages(uris: List<Uri>) {
         if (uris.isEmpty()) return
-        _state.update { it.copy(busy = true, status = "Staging ${uris.size} file(s)…", error = null) }
+        val label = if (uris.size == 1) "1 file" else "${uris.size} files"
+        _state.update { it.copy(busy = true, status = "Staging $label…", error = null) }
         worker.execute {
             runCatching {
                 val batchDir = batchStageDir(ctx)
@@ -229,8 +292,7 @@ class PlanRunner(private val ctx: Context) {
                 val seen = HashSet<String>()
                 uris.forEachIndexed { idx, uri ->
                     val display = queryDisplayName(ctx, uri) ?: "image_${idx + 1}.img"
-                    val safe = display.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
-                        .ifEmpty { "image_${idx + 1}.img" }
+                    val safe = sanitizeBatchFilename(display)
                     if (!seen.add(safe.lowercase(Locale.US))) {
                         throw IllegalArgumentException("Duplicate filename selected: $safe")
                     }
@@ -315,6 +377,39 @@ class PlanRunner(private val ctx: Context) {
         fun stageDir(ctx: Context): File = File(ctx.noBackupFilesDir, "write-stage")
         fun batchStageDir(ctx: Context): File = File(stageDir(ctx), "batch")
 
+        /** Sanitizes a display filename for staging; rejects `.`, `..`, and dot-only names. */
+        fun sanitizeStageFilename(raw: String, fallback: String): String {
+            val cleaned = raw.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
+            return if (cleaned.isEmpty() || cleaned == "." || cleaned == ".." || cleaned.all { it == '.' }) {
+                fallback
+            } else {
+                cleaned
+            }
+        }
+
+        /** Sanitizes a batch `write-files` filename, rejecting `.`, `..`, and dot-only traversal names. */
+        fun sanitizeBatchFilename(raw: String): String {
+            val cleaned = raw.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
+            if (cleaned.isEmpty() || cleaned == "." || cleaned == ".." || cleaned.all { it == '.' }) {
+                throw IllegalArgumentException("Invalid filename: $raw")
+            }
+            return cleaned
+        }
+
+        /** True when a `write-part <part> <path>` command in [commands] actually references [targetPath]. */
+        fun writePartReferencesPath(commands: List<String>, targetPath: String): Boolean {
+            val targetCanon = runCatching { File(targetPath).canonicalPath }.getOrDefault(targetPath)
+            for (i in commands.indices) {
+                if (commands[i] == "write-part" && i + 2 < commands.size) {
+                    val arg = commands[i + 2]
+                    if (arg == targetPath || runCatching { File(arg).canonicalPath }.getOrNull() == targetCanon) {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
         private val XML_TAG_RE = Regex("""<Partition\b[^>]*>""")
         private val XML_ID_RE = Regex("""\bid="([^"]+)"""")
         private val XML_SIZE_RE = Regex("""\bsize="([^"]+)"""")
@@ -350,7 +445,8 @@ class PlanRunner(private val ctx: Context) {
                 return XmlPreview(false, error = "No <Partition id=\"…\" size=\"…\"> entries found")
             }
             if (dups.isNotEmpty()) {
-                return XmlPreview(false, error = "Duplicate partition name(s) in XML: ${dups.joinToString(", ")}")
+                val noun = if (dups.size == 1) "name" else "names"
+                return XmlPreview(false, error = "Duplicate partition $noun in XML: ${dups.joinToString(", ")}")
             }
             return XmlPreview(ok = true, entryCount = names.size, partitionNames = names)
         }
@@ -368,7 +464,7 @@ class PlanRunner(private val ctx: Context) {
             }
             pruneOldStageFiles(dir)
             val display = queryDisplayName(ctx, uri) ?: "staged.$extHint"
-            val safe = display.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80).ifEmpty { "staged.$extHint" }
+            val safe = sanitizeStageFilename(display, "staged.$extHint")
             val out = File(dir, "s${System.currentTimeMillis()}-$safe")
             val (total, sha) = streamUriToFile(ctx, uri, out, onProgress)
             return StagedFile(out, display, total, sha)

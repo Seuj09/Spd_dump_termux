@@ -17,6 +17,7 @@ import io.github.seuj09.spdhost.ApiGates
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -165,6 +166,7 @@ class UsbBroker(context: Context) {
     fun requestPermission() = dispatch(UsbEvent.UserRequestPermission)
     fun open() = dispatch(UsbEvent.UserOpen)
     fun close() = dispatch(UsbEvent.UserClose)
+    fun clearLog() { _log.value = emptyList() }
 
     private fun dispatch(event: UsbEvent) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
@@ -239,7 +241,9 @@ class UsbBroker(context: Context) {
             note("reacquire: closed old connection (id=${prevId ?: "?"}), waiting for vid=%04x".format(Locale.US, vid))
             prevId
         }
-        val deadline = System.currentTimeMillis() + timeoutMs.coerceAtLeast(500L)
+        val startMs = System.currentTimeMillis()
+        val deadline = startMs + timeoutMs.coerceAtLeast(500L)
+        val skipOldUntilMs = startMs + REACQ_OLD_ID_SETTLE_MS
         var requestedDeviceId: Int? = null
         var succeeded = false
         try {
@@ -250,8 +254,9 @@ class UsbBroker(context: Context) {
                     note("reacquire: timed out after ${timeoutMs} ms")
                     return -1
                 }
+                val skipOld = oldDeviceId != null && now < skipOldUntilMs
                 val matching = usb.deviceList.values
-                    .filter { it.vendorId == vid && (oldDeviceId == null || it.deviceId != oldDeviceId) }
+                    .filter { it.vendorId == vid && (!skipOld || it.deviceId != oldDeviceId) }
                     .sortedBy { it.deviceName }
                 if (matching.size > 1) {
                     note("reacquire refused: ${matching.size} devices with vid=%04x".format(Locale.US, vid))
@@ -274,6 +279,7 @@ class UsbBroker(context: Context) {
                     } else {
                         val openedFd = onMain {
                             val conn = runCatching { usb.openDevice(dev) }.getOrNull() ?: return@onMain -1
+                            ignoredDetachIds.remove(dev.deviceId)
                             connection = conn
                             activeDeviceId = dev.deviceId
                             val fd = conn.fileDescriptor
@@ -301,7 +307,14 @@ class UsbBroker(context: Context) {
             }
         } finally {
             reacquiring = false
-            if (!succeeded) main.post { rescan() }
+            if (!succeeded) {
+                main.post {
+                    if (connection == null && testFd == null && _state.value is UsbState.Opened) {
+                        _state.value = UsbState.NoDevice
+                    }
+                    rescan()
+                }
+            }
         }
     }
 
@@ -312,12 +325,18 @@ class UsbBroker(context: Context) {
         _state.value = UsbState.Opened(info, fd)
     }
 
-    /** The child exited: unpin, and carry out a close that was deferred. */
+    /** The child exited: unpin, carry out any deferred close, and rescan USB state cleanly. */
     fun releaseFromEngine() {
         onMain {
             engineHeld = false
             note("core session ended; connection unpinned")
             if (closePending) { closePending = false; closeNow() }
+            if (testFd == null) {
+                if (connection == null && _state.value is UsbState.Opened) {
+                    _state.value = UsbState.NoDevice
+                }
+                rescan()
+            }
         }
     }
 
@@ -384,12 +403,13 @@ class UsbBroker(context: Context) {
 
     private fun note(msg: String) {
         val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
-        _log.value = (_log.value + "$stamp $msg").takeLast(40)
+        _log.update { (it + "$stamp $msg").takeLast(40) }
     }
 
     companion object {
         const val ACTION_USB_PERMISSION = "io.github.seuj09.spdhost.USB_PERMISSION"
         const val REACQ_DEFAULT_TIMEOUT_MS = 14_000L
+        const val REACQ_OLD_ID_SETTLE_MS = 1_500L
 
         fun describe(d: UsbDevice) = "%04x:%04x %s".format(Locale.US, d.vendorId, d.productId, d.deviceName)
 

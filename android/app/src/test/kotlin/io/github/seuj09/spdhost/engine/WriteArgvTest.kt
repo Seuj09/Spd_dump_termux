@@ -214,4 +214,61 @@ class WriteArgvTest {
             }
         }
     }
+
+    @Test fun v14AuditFixesRejectNumericNamesBlockSplloaderBakCapPresetsAndIncludeStep5Stub() {
+        // C4: all-digit partition names must be refused everywhere (prevents numeric index bypass in C core).
+        for (num in listOf("0", "5", "42")) {
+            assertFalse(num, EngineArgv.partNameOk(num))
+            assertFalse(num, EngineArgv.writePartNameOk(num))
+            assertFalse(num, EngineArgv.erasePartNameOk(num))
+            assertThrows(num, EngineArgv.Refused::class.java) { EngineArgv.checkPresets(listOf(num)) }
+            assertThrows(num, EngineArgv.Refused::class.java) {
+                SessionArgs.partSize(l, dir, num, SessionArgs.Ending.RESET)
+            }
+            assertThrows(num, EngineArgv.Refused::class.java) {
+                SessionArgs.writePart(l, dir, num, "/data/x/a.img", SessionArgs.Ending.RESET, abTable)
+            }
+        }
+        // C4: splloader_bak blocked from direct write-part
+        for (bak in listOf("splloader_bak", "SPLLOADER_BAK", "splloader_bak_a")) {
+            assertFalse(bak, EngineArgv.writePartNameOk(bak))
+            assertThrows(bak, EngineArgv.Refused::class.java) {
+                SessionArgs.writePart(l, dir, bak, "/data/x/a.img", SessionArgs.Ending.RESET, abTable)
+            }
+        }
+
+        // E1: checkPresets enforces SPD_OPS_MAX_PRESETS = 16
+        val sixteen = (1..16).map { "part_$it" }
+        EngineArgv.checkPresets(sixteen)
+        assertThrows(EngineArgv.Refused::class.java) {
+            EngineArgv.checkPresets((1..17).map { "part_$it" })
+        }
+
+        // C2: unlockSendLoader prepends exec_addr / exec_addr2 and keep_charge 0 when requested
+        val withStub = SessionArgs.unlockSendLoader(
+            splUnlockPath = "/data/x/work/spl-unlock.bin",
+            fdl1Addr = "0x65000800",
+            execAddr = "0x65015f08",
+            execStubPath = "/data/x/stub.bin",
+            options = SessionOptions(keepCharge = false, execAddr2 = true),
+        )
+        assertEquals(
+            listOf(
+                "--timeout", "3000",
+                "keep_charge", "0",
+                "exec_addr2", "0x65015f08", "/data/x/stub.bin",
+                "fdl", "/data/x/work/spl-unlock.bin", "0x65000800",
+            ),
+            withStub,
+        )
+        val noStub = SessionArgs.unlockSendLoader(
+            splUnlockPath = "/data/x/work/spl-unlock.bin",
+            fdl1Addr = "0x65000800",
+            execAddr = "0x65015f08",
+            execStubPath = "/data/x/stub.bin",
+            options = SessionOptions(hexMode = HexMode.NONE),
+        )
+        assertFalse("exec_addr" in noStub)
+        assertFalse("exec_addr2" in noStub)
+    }
 }

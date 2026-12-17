@@ -8,22 +8,23 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,10 +32,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CellTower
@@ -49,11 +51,11 @@ import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SimCard
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Storage
@@ -79,6 +81,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -90,8 +93,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -122,6 +128,7 @@ private enum class AppTab(val label: String, val icon: ImageVector) {
     DEVICE("Device", Icons.Rounded.Usb),
     FLASH("Flash", Icons.Rounded.Bolt),
     DUMPS("Dumps", Icons.Rounded.Folder),
+    SETTINGS("Settings", Icons.Rounded.Settings),
 }
 
 private const val DUMP_PART_LIMIT = 40
@@ -160,6 +167,7 @@ fun AppRoot(
     val sem = LocalSpdhostColors.current
     val isAmoled = LocalIsAmoled.current
     val glass = LocalLiquidGlass.current
+    val motion = LocalMotionConfig.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -169,7 +177,7 @@ fun AppRoot(
     var showSafetyReview by rememberSaveable { mutableStateOf(false) }
     var showChangelogManual by rememberSaveable { mutableStateOf(false) }
 
-    // Unified single-page first-install Welcome + Quick Tutorial + Warning screen.
+    // Unified single-page first-install Welcome + Quick Start + Safety Warning screen.
     if (!welcomeAccepted) {
         WelcomeGateScreen(reviewMode = false, onAccept = app::acceptWelcome)
         return
@@ -181,9 +189,9 @@ fun AppRoot(
     }
 
     var tab by rememberSaveable { mutableStateOf(AppTab.DEVICE) }
-    var showAbout by rememberSaveable { mutableStateOf(false) }
     var showLogs by rememberSaveable { mutableStateOf(false) }
     var showOptions by rememberSaveable { mutableStateOf(false) }
+    var showAppearanceStudio by rememberSaveable { mutableStateOf(false) }
     var showCustomLoader by rememberSaveable { mutableStateOf(false) }
     var showPacSheet by rememberSaveable { mutableStateOf(false) }
     var showUnlockWizard by rememberSaveable { mutableStateOf(false) }
@@ -201,8 +209,16 @@ fun AppRoot(
     val planUi by app.plans.state.collectAsStateWithLifecycle()
     val updates by app.updates.state.collectAsStateWithLifecycle()
     val unlock by app.unlock.state.collectAsStateWithLifecycle()
-    val themeMode by app.themeMode.collectAsStateWithLifecycle()
-    val liquidGlass by app.liquidGlass.collectAsStateWithLifecycle()
+    val appearance by app.appearance.collectAsStateWithLifecycle()
+
+    // Track whether the most recent session was stopped by the user.
+    var wasRunning by remember { mutableStateOf(engine.running) }
+    var lastSessionStopped by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(engine.running, engine.stopping) {
+        if (engine.running && !wasRunning) lastSessionStopped = false
+        if (engine.stopping) lastSessionStopped = true
+        wasRunning = engine.running
+    }
 
     fun notify(msg: String) {
         scope.launch { snackbarHostState.showSnackbar(msg) }
@@ -213,7 +229,14 @@ fun AppRoot(
             .onFailure { notify("Couldn't open browser link") }
     }
 
-    fun runOrArmWithLoaders(label: String, build: (List<String>, String) -> List<String>) {
+    fun startSession(cmds: List<String>, frpPart: String?) {
+        if ("danger-erase" in cmds && "splloader" in cmds) {
+            app.unlock.markStep3Started()
+        }
+        onStart(cmds, frpPart)
+    }
+
+    fun runOrArm(label: String, build: (List<String>, String) -> List<String>) {
         val dir = app.dumps.dir() ?: return
         val loaderArgs = runCatching {
             SessionArgs.activeLoaders(app.loaders.root.absolutePath, loaders, options)
@@ -223,7 +246,7 @@ fun AppRoot(
         }
         runCatching { build(loaderArgs, dir.absolutePath) }
             .onSuccess { cmds ->
-                if (usb is UsbState.Opened) onStart(cmds, null)
+                if (usb is UsbState.Opened) startSession(cmds, null)
                 else {
                     app.arm.arm(label, cmds)
                     notify("Armed: $label — hold boot key and plug OTG")
@@ -232,7 +255,15 @@ fun AppRoot(
             .onFailure { app.engine.refused(it.message ?: "Refused") }
     }
 
-    fun requestUnlockPlan(title: String, build: (List<String>, String) -> List<String>) {
+    fun requestPlan(title: String, frpPart: String? = null, build: (List<String>, String) -> List<String>) {
+        if (!loaders.hasActiveLoader) {
+            notify("Pick a model or Custom Loaders on the Device tab first")
+            return
+        }
+        if (!dumps.hasStateTable) {
+            notify("Read the partition table first")
+            return
+        }
         val dir = app.dumps.dir() ?: return
         val loaderArgs = runCatching {
             SessionArgs.activeLoaders(app.loaders.root.absolutePath, loaders, options)
@@ -245,14 +276,34 @@ fun AppRoot(
                 app.engine.refused(it.message ?: "Refused")
                 return
             }
-        app.plans.generatePlan(title, cmds, frpPart = null)
+        app.plans.generatePlan(title, cmds, frpPart)
+    }
+
+    fun toggleDumpPart(name: String) {
+        if (name in selectedDumpParts) {
+            selectedDumpParts = selectedDumpParts - name
+        } else if (selectedDumpParts.size < EngineArgv.MAX_DUMP_PRESETS) {
+            selectedDumpParts = selectedDumpParts + name
+        } else {
+            notify("Maximum ${EngineArgv.MAX_DUMP_PRESETS} partitions per dump")
+        }
+    }
+
+    fun dumpSelectedParts() {
+        if (selectedDumpParts.isEmpty()) return
+        val capped = selectedDumpParts.take(EngineArgv.MAX_DUMP_PRESETS)
+        val preset = if (capped.size == 1) SessionArgs.Preset.One(capped.first())
+        else SessionArgs.Preset.Many(capped)
+        runOrArm("Dump ${UserMessages.plural(capped.size, "partition")}") { l, dir ->
+            SessionArgs.dump(l, dir, preset, options.ending, options)
+        }
     }
 
     // Auto-start armed BROM action the instant UsbBroker opens the phone.
     LaunchedEffect(usb, armed, engine.running) {
         if (usb is UsbState.Opened && !engine.running && armed != null) {
             app.arm.consumeIfArmed()?.let { action ->
-                onStart(action.commands, action.frpPart)
+                startSession(action.commands, action.frpPart)
             }
         }
     }
@@ -263,23 +314,22 @@ fun AppRoot(
     }
 
     BackHandler(
-        enabled = showAbout || showLogs || showOptions || showCustomLoader || showPacSheet ||
-            showUnlockWizard || showFullTableSheet || showSafetyReview || showChangelogManual,
+        enabled = showLogs || showOptions || showAppearanceStudio || showCustomLoader ||
+            showPacSheet || showUnlockWizard || showFullTableSheet || showChangelogManual,
     ) {
-        showAbout = false
         showLogs = false
         showOptions = false
+        showAppearanceStudio = false
         showCustomLoader = false
         showPacSheet = false
         showUnlockWizard = false
         showFullTableSheet = false
-        showSafetyReview = false
         showChangelogManual = false
     }
 
     val anyModalOpen = showChangelogOnStart || showChangelogManual ||
-        showLogs || showOptions || showCustomLoader || showPacSheet || showUnlockWizard ||
-        showFullTableSheet || planUi.activePlan != null
+        showLogs || showOptions || showAppearanceStudio || showCustomLoader ||
+        showPacSheet || showUnlockWizard || showFullTableSheet || planUi.activePlan != null
 
     if (showChangelogOnStart) {
         ChangelogDialog(
@@ -306,7 +356,10 @@ fun AppRoot(
             usbLog = usbLog,
             engine = engine,
             diagSummary = diag,
-            onClear = app.engine::clearLog,
+            onClear = {
+                app.engine.clearLog()
+                app.broker.clearLog()
+            },
             onNotify = ::notify,
             onDismiss = { showLogs = false },
         )
@@ -315,10 +368,6 @@ fun AppRoot(
     if (showOptions) {
         OptionsSheet(
             options = options,
-            themeMode = themeMode,
-            liquidGlass = liquidGlass,
-            onThemeChange = app::setThemeMode,
-            onLiquidGlassChange = app::setLiquidGlass,
             onUpdate = app.options::update,
             onReset = {
                 app.options.resetDefaults()
@@ -328,12 +377,24 @@ fun AppRoot(
         )
     }
 
+    if (showAppearanceStudio) {
+        AppearanceStudioSheet(
+            appearance = appearance,
+            onUpdate = app::setAppearance,
+            onReset = {
+                app.resetAppearance()
+                notify("Appearance reset to defaults")
+            },
+            onDismiss = { showAppearanceStudio = false },
+        )
+    }
+
     if (showCustomLoader) {
         CustomLoaderDialog(
             existing = loaders.custom,
             busy = loaders.busy,
-            onSave = { label, f1, a1, f2, a2, st, sa, clearStub ->
-                app.loaders.saveCustomLoader(label, f1, a1, f2, a2, st, sa, clearStub)
+            onSave = { label, f1, a1, f2, a2, st, sa, clearStub, onResult ->
+                app.loaders.saveCustomLoader(label, f1, a1, f2, a2, st, sa, clearStub, onResult)
             },
             onClearCustom = app.loaders::clearCustomLoader,
             onDismiss = { showCustomLoader = false },
@@ -357,15 +418,15 @@ fun AppRoot(
             engine = engine,
             options = options,
             planBusy = planUi.busy,
-            onRunReadOnly = ::runOrArmWithLoaders,
+            onRunReadOnly = ::runOrArm,
             onRunRawSingleFdl = { label, cmds ->
-                if (usb is UsbState.Opened) onStart(cmds, null)
+                if (usb is UsbState.Opened) startSession(cmds, null)
                 else {
                     app.arm.arm(label, cmds)
                     notify("Armed: $label — hold boot key and plug OTG")
                 }
             },
-            onRequestPlan = ::requestUnlockPlan,
+            onRequestPlan = { title, build -> requestPlan(title, null, build) },
             onDismiss = { showUnlockWizard = false },
         )
     }
@@ -380,21 +441,11 @@ fun AppRoot(
             selectedParts = selectedDumpParts,
             canRunSession = canRunDump,
             armPrefix = if (usb is UsbState.Opened) "" else "Arm: ",
-            onToggleSelect = { name ->
-                selectedDumpParts = if (name in selectedDumpParts) selectedDumpParts - name else selectedDumpParts + name
-            },
+            onToggleSelect = ::toggleDumpPart,
             onClearSelect = { selectedDumpParts = emptyList() },
-            onDumpSelected = {
-                if (selectedDumpParts.isNotEmpty()) {
-                    val preset = if (selectedDumpParts.size == 1) SessionArgs.Preset.One(selectedDumpParts.first())
-                    else SessionArgs.Preset.Many(selectedDumpParts)
-                    runOrArmWithLoaders("Dump ${selectedDumpParts.size} partition(s)") { l, dir ->
-                        SessionArgs.dump(l, dir, preset, options.ending, options)
-                    }
-                }
-            },
+            onDumpSelected = ::dumpSelectedParts,
             onProbeSize = { name ->
-                runOrArmWithLoaders("part-size $name") { l, dir ->
+                runOrArm("part-size $name") { l, dir ->
                     SessionArgs.partSize(l, dir, name, options.ending, options)
                 }
             },
@@ -409,11 +460,18 @@ fun AppRoot(
             engineRunning = engine.running,
             onApproveAndRun = { p ->
                 app.plans.dismissPlan()
-                onStart(p.execCommands, p.frpPart)
+                startSession(p.execCommands, p.frpPart)
             },
             onArmAndRun = { p ->
                 app.plans.dismissPlan()
-                runCatching { app.arm.arm(p.title, p.execCommands, p.frpPart) }
+                runCatching {
+                    app.arm.arm(
+                        label = p.title,
+                        commands = p.execCommands,
+                        frpPart = p.frpPart,
+                        expiresAtEpochSec = p.plan.expiresAt,
+                    )
+                }
                     .onSuccess { notify("Armed: ${p.title} — plug phone in BROM mode") }
                     .onFailure { app.engine.refused(it.message ?: "could not arm") }
             },
@@ -434,73 +492,41 @@ fun AppRoot(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                if (showAbout) {
-                                    IconButton(
-                                        onClick = { showAbout = false },
-                                        modifier = Modifier.size(36.dp),
-                                    ) {
-                                        Icon(
-                                            Icons.AutoMirrored.Rounded.ArrowBack,
-                                            contentDescription = "Back",
-                                            tint = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                    }
-                                } else {
-                                    BrandLogo(size = 26.dp)
-                                }
+                                BrandLogo(size = 26.dp)
                                 Text(
-                                    text = if (showAbout) "About" else "spdhost",
+                                    text = "spdhost",
                                     style = MaterialTheme.typography.titleLarge,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     softWrap = false,
                                 )
-                                if (!showAbout) UsbBadge(usb)
+                                UsbBadge(usb)
                             }
                         },
                         actions = {
-                            if (!showAbout) {
-                                IconButton(onClick = { showLogs = true }, modifier = Modifier.size(38.dp)) {
-                                    Box {
-                                        Icon(
-                                            Icons.Rounded.Terminal,
-                                            contentDescription = "Logs",
-                                            tint = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                        if (engine.running || engine.refusal != null) {
-                                            PulsingStatusDot(
-                                                color = if (engine.running) sem.info else sem.danger,
-                                                pulsing = engine.running,
-                                                size = 7.dp,
-                                                modifier = Modifier.align(Alignment.TopEnd),
-                                            )
-                                        }
-                                    }
-                                }
-                                IconButton(onClick = { showOptions = true }, modifier = Modifier.size(38.dp)) {
+                            IconButton(onClick = { showLogs = true }, modifier = Modifier.size(38.dp)) {
+                                Box {
                                     Icon(
-                                        Icons.Rounded.Tune,
-                                        contentDescription = "Options",
+                                        Icons.Rounded.Terminal,
+                                        contentDescription = "Logs",
                                         tint = MaterialTheme.colorScheme.onSurface,
                                     )
-                                }
-                                IconButton(onClick = { showAbout = true }, modifier = Modifier.size(38.dp)) {
-                                    Box {
-                                        Icon(
-                                            Icons.Rounded.Info,
-                                            contentDescription = "About",
-                                            tint = MaterialTheme.colorScheme.onSurface,
+                                    if (engine.running || engine.refusal != null) {
+                                        PulsingStatusDot(
+                                            color = if (engine.running) sem.info else sem.danger,
+                                            pulsing = engine.running,
+                                            size = 7.dp,
+                                            modifier = Modifier.align(Alignment.TopEnd),
                                         )
-                                        if (updates.hasAppUpdate) {
-                                            Box(
-                                                Modifier
-                                                    .size(7.dp)
-                                                    .align(Alignment.TopEnd)
-                                                    .background(sem.success, CircleShape),
-                                            )
-                                        }
                                     }
                                 }
+                            }
+                            IconButton(onClick = { showOptions = true }, modifier = Modifier.size(38.dp)) {
+                                Icon(
+                                    Icons.Rounded.Tune,
+                                    contentDescription = "Session Options",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                )
                             }
                         },
                     )
@@ -510,71 +536,26 @@ fun AppRoot(
                 }
             },
             bottomBar = {
-                if (!showAbout) {
-                    GlassFloatingNavBar(
-                        items = AppTab.entries.map { NavDockItem(it.label, it.icon) },
-                        selectedIndex = tab.ordinal,
-                        onSelect = { idx -> tab = AppTab.entries[idx] },
-                    )
-                }
+                GlassFloatingNavBar(
+                    items = AppTab.entries.map {
+                        NavDockItem(
+                            label = it.label,
+                            icon = it.icon,
+                            badge = it == AppTab.SETTINGS && updates.hasAppUpdate,
+                        )
+                    },
+                    selectedIndex = tab.ordinal,
+                    onSelect = { idx -> tab = AppTab.entries[idx] },
+                )
             },
         ) { pad ->
             Column(Modifier.padding(pad).fillMaxSize()) {
-                if (!showAbout) {
-                    // Automatic App Update Notifier Banner (when online & newer release found)
-                    AnimatedVisibility(visible = updates.showAppUpdateBanner) {
-                        val rel = updates.latest
-                        if (rel != null && rel.latestAppVersion != null) {
-                            GlassBanner(
-                                accent = sem.success,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.SystemUpdate,
-                                        contentDescription = null,
-                                        tint = sem.success,
-                                        modifier = Modifier.size(19.dp),
-                                    )
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            text = "App v${rel.latestAppVersion} available",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                        Text(
-                                            text = "Release ${rel.tagName} on GitHub",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                    TextButton(onClick = { openExternalUrl(rel.htmlUrl) }) {
-                                        Text("Get", fontWeight = FontWeight.SemiBold)
-                                    }
-                                    IconButton(
-                                        onClick = { app.updates.dismissAppUpdate(rel.latestAppVersion) },
-                                        modifier = Modifier.size(26.dp),
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.Close,
-                                            contentDescription = "Dismiss update banner",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Persistent cross-tab refusal/error banner
-                    if (engine.refusal != null && engine.lastRc == null && !engine.running) {
+                // Automatic App Update Notifier Banner (hidden on Settings tab where Updates card lives)
+                AnimatedVisibility(visible = updates.showAppUpdateBanner && tab != AppTab.SETTINGS) {
+                    val rel = updates.latest
+                    if (rel != null && rel.latestAppVersion != null) {
                         GlassBanner(
-                            accent = sem.danger,
+                            accent = sem.success,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
                         ) {
                             Row(
@@ -583,25 +564,33 @@ fun AppRoot(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Icon(
-                                    Icons.Rounded.Error,
+                                    Icons.Rounded.SystemUpdate,
                                     contentDescription = null,
-                                    tint = sem.danger,
-                                    modifier = Modifier.size(18.dp),
+                                    tint = sem.success,
+                                    modifier = Modifier.size(19.dp),
                                 )
-                                Text(
-                                    text = "Refused: ${engine.refusal}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f),
-                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = "App v${rel.latestAppVersion} available",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = "Release ${rel.tagName} on GitHub",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                TextButton(onClick = { openExternalUrl(rel.htmlUrl) }) {
+                                    Text("Get", fontWeight = FontWeight.SemiBold)
+                                }
                                 IconButton(
-                                    onClick = app.engine::clearRefusal,
+                                    onClick = { app.updates.dismissAppUpdate(rel.latestAppVersion) },
                                     modifier = Modifier.size(26.dp),
                                 ) {
                                     Icon(
                                         Icons.Rounded.Close,
-                                        contentDescription = "Dismiss error",
+                                        contentDescription = "Dismiss update banner",
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(16.dp),
                                     )
@@ -609,114 +598,161 @@ fun AppRoot(
                             }
                         }
                     }
+                }
 
-                    // Armed BROM banner
-                    armed?.let { a ->
-                        GlassBanner(
-                            accent = sem.info,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                // Cross-tab refusal/error banner (only on non-Device tabs; Device tab shows it in HeroHardwareCard)
+                if (tab != AppTab.DEVICE && engine.refusal != null && engine.lastRc == null && !engine.running) {
+                    GlassBanner(
+                        accent = sem.danger,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            Icon(
+                                Icons.Rounded.Error,
+                                contentDescription = null,
+                                tint = sem.danger,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Refused: ${engine.refusal}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = app.engine::clearRefusal,
+                                modifier = Modifier.size(26.dp),
                             ) {
-                                PulsingStatusDot(color = sem.info, pulsing = true, size = 8.dp)
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        "Armed: ${a.label}",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
-                                    Text(
-                                        "Hold boot key on powered-off phone and plug OTG",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                TextButton(onClick = app.arm::cancel) { Text("Cancel") }
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "Dismiss error",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp),
+                                )
                             }
                         }
                     }
                 }
 
-                if (showAbout) {
-                    AboutScreen(
-                        core = core,
-                        updates = updates,
-                        themeMode = themeMode,
-                        liquidGlass = liquidGlass,
-                        showChangelogOnStartup = !changelogNeverShow,
-                        onThemeChange = app::setThemeMode,
-                        onLiquidGlassChange = app::setLiquidGlass,
-                        onShowChangelogOnStartupChange = { show -> app.setChangelogNeverShow(!show) },
-                        onRetryCore = app::probeCore,
-                        onCheckUpdates = app.updates::checkNow,
-                        onReviewSafety = { showSafetyReview = true },
-                        onOpenChangelog = { showChangelogManual = true },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    AnimatedContent(
-                        targetState = tab,
-                        transitionSpec = {
-                            (fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 28 }) togetherWith
-                                (fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it / 36 })
-                        },
-                        modifier = Modifier.weight(1f),
-                        label = "tabSwitch",
-                    ) { activeTab ->
-                        when (activeTab) {
-                            AppTab.DEVICE -> DeviceDumpTab(
-                                app = app,
-                                usb = usb,
-                                core = core,
-                                engine = engine,
-                                loaders = loaders,
-                                dumps = dumps,
-                                options = options,
-                                updates = updates,
-                                selectedParts = selectedDumpParts,
-                                onSelectedPartsChange = { selectedDumpParts = it },
-                                onOpenFullTable = { showFullTableSheet = true },
-                                onStart = onStart,
-                                onStop = onStop,
-                                onImport = onImport,
-                                onOpenCustomLoader = { showCustomLoader = true },
-                                onOpenOptions = { showOptions = true },
-                                onNotify = ::notify,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                            AppTab.FLASH -> FlashTab(
-                                app = app,
-                                dumps = dumps,
-                                engine = engine,
-                                usb = usb,
-                                core = core,
-                                loaders = loaders,
-                                options = options,
-                                planUi = planUi,
-                                unlock = unlock,
-                                onStart = onStart,
-                                onOpenUnlockWizard = { showUnlockWizard = true },
-                                onGoToDevice = { tab = AppTab.DEVICE },
-                                onNotify = ::notify,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                            AppTab.DUMPS -> DumpsTab(
-                                app = app,
-                                dumps = dumps,
-                                engine = engine,
-                                onOpenPac = { showPacSheet = true },
-                                onGoToDevice = { tab = AppTab.DEVICE },
-                                onFlashImage = { file, name ->
-                                    app.plans.stageLocalImage(file, name)
-                                    tab = AppTab.FLASH
-                                    notify("Staged $name on Flash tab")
-                                },
-                                modifier = Modifier.fillMaxSize(),
-                            )
+                // Armed BROM banner
+                armed?.let { a ->
+                    GlassBanner(
+                        accent = sem.info,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            PulsingStatusDot(color = sem.info, pulsing = true, size = 8.dp)
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "Armed: ${a.label}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    "Hold boot key on powered-off phone and plug OTG",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            TextButton(onClick = app.arm::cancel) { Text("Cancel") }
                         }
+                    }
+                }
+
+                AnimatedContent(
+                    targetState = tab,
+                    transitionSpec = {
+                        if (motion.isReduced) {
+                            fadeIn(motion.tweenSpec(160)) togetherWith fadeOut(motion.tweenSpec(120))
+                        } else {
+                            (fadeIn(motion.tweenSpec(200)) + slideInVertically(motion.tweenSpec(220)) { it / 28 }) togetherWith
+                                (fadeOut(motion.tweenSpec(150)) + slideOutVertically(motion.tweenSpec(150)) { -it / 36 })
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    label = "tabSwitch",
+                ) { activeTab ->
+                    when (activeTab) {
+                        AppTab.DEVICE -> DeviceDumpTab(
+                            app = app,
+                            usb = usb,
+                            core = core,
+                            engine = engine,
+                            lastSessionStopped = lastSessionStopped,
+                            loaders = loaders,
+                            dumps = dumps,
+                            options = options,
+                            updates = updates,
+                            selectedParts = selectedDumpParts,
+                            onTogglePart = ::toggleDumpPart,
+                            onSelectedPartsChange = { selectedDumpParts = it },
+                            onDumpSelected = ::dumpSelectedParts,
+                            onOpenFullTable = { showFullTableSheet = true },
+                            onRunOrArm = ::runOrArm,
+                            onStart = ::startSession,
+                            onStop = {
+                                lastSessionStopped = true
+                                onStop()
+                            },
+                            onImport = onImport,
+                            onOpenCustomLoader = { showCustomLoader = true },
+                            onOpenOptions = { showOptions = true },
+                            onNotify = ::notify,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        AppTab.FLASH -> FlashTab(
+                            app = app,
+                            dumps = dumps,
+                            engine = engine,
+                            usb = usb,
+                            core = core,
+                            loaders = loaders,
+                            options = options,
+                            planUi = planUi,
+                            unlock = unlock,
+                            onRunReadOnly = ::runOrArm,
+                            onRequestPlan = ::requestPlan,
+                            onOpenUnlockWizard = { showUnlockWizard = true },
+                            onGoToDevice = { tab = AppTab.DEVICE },
+                            onNotify = ::notify,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        AppTab.DUMPS -> DumpsTab(
+                            app = app,
+                            dumps = dumps,
+                            engine = engine,
+                            onOpenPac = { showPacSheet = true },
+                            onGoToDevice = { tab = AppTab.DEVICE },
+                            onFlashImage = { file, name ->
+                                app.plans.stageLocalImage(file, name)
+                                tab = AppTab.FLASH
+                                notify("Staged $name on Flash tab")
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        AppTab.SETTINGS -> AboutScreen(
+                            core = core,
+                            updates = updates,
+                            appearance = appearance,
+                            showChangelogOnStartup = !changelogNeverShow,
+                            onOpenAppearanceStudio = { showAppearanceStudio = true },
+                            onShowChangelogOnStartupChange = { show -> app.setChangelogNeverShow(!show) },
+                            onRetryCore = app::probeCore,
+                            onCheckUpdates = app.updates::checkNow,
+                            onReviewSafety = { showSafetyReview = true },
+                            onOpenChangelog = { showChangelogManual = true },
+                            onOpenUrl = ::openExternalUrl,
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     }
                 }
             }
@@ -762,13 +798,17 @@ private fun DeviceDumpTab(
     usb: UsbState,
     core: CoreProbe?,
     engine: EngineState,
+    lastSessionStopped: Boolean,
     loaders: LoaderState,
     dumps: DumpState,
     options: SessionOptions,
     updates: UpdateState,
     selectedParts: List<String>,
+    onTogglePart: (String) -> Unit,
     onSelectedPartsChange: (List<String>) -> Unit,
+    onDumpSelected: () -> Unit,
     onOpenFullTable: () -> Unit,
+    onRunOrArm: (String, (List<String>, String) -> List<String>) -> Unit,
     onStart: (List<String>, String?) -> Unit,
     onStop: () -> Unit,
     onImport: () -> Unit,
@@ -777,24 +817,27 @@ private fun DeviceDumpTab(
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var showCoreDetails by rememberSaveable { mutableStateOf(false) }
+    val density = LocalUiDensity.current
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(density.sectionGap),
     ) {
         HeroHardwareCard(
             usb = usb,
             broker = app.broker,
             engine = engine,
+            lastSessionStopped = lastSessionStopped,
             core = core,
             loaders = loaders,
             options = options,
             onStop = onStop,
+            onRetryCore = app::probeCore,
             onOpenOptions = onOpenOptions,
+            onClearRefusal = app.engine::clearRefusal,
         )
 
         QuickActionsBentoGrid(
@@ -805,6 +848,7 @@ private fun DeviceDumpTab(
             loaders = loaders,
             dumps = dumps,
             options = options,
+            onRunOrArm = onRunOrArm,
             onStart = onStart,
             onNotify = onNotify,
         )
@@ -844,42 +888,12 @@ private fun DeviceDumpTab(
             loaders = loaders,
             options = options,
             selectedParts = selectedParts,
+            onTogglePart = onTogglePart,
             onSelectedPartsChange = onSelectedPartsChange,
+            onDumpSelected = onDumpSelected,
             onOpenFullTable = onOpenFullTable,
-            onStart = onStart,
-            onNotify = onNotify,
+            onRunOrArm = onRunOrArm,
         )
-
-        Section(
-            title = "Native Core (libspdhost.so)",
-            icon = Icons.Rounded.Memory,
-            badge = core?.caps?.version?.let { "v$it" },
-        ) {
-            val statusText = when {
-                core == null -> "Probing caps…"
-                !core.present -> "Missing in APK: ${core.error}"
-                core.caps == null -> "Invalid caps (exit ${core.exitCode ?: "-"})"
-                else -> "v${core.caps.version ?: "?"} · OK (${core.elapsedMs} ms · ${core.caps.caps.size} caps)"
-            }
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    statusText,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = { showCoreDetails = !showCoreDetails }) {
-                    Text(if (showCoreDetails) "Hide" else "Details")
-                }
-            }
-            GlassReveal(visible = showCoreDetails && core != null) {
-                core?.let { CoreDetails(it, onRetry = app::probeCore) }
-            }
-        }
     }
 }
 
@@ -901,8 +915,8 @@ private fun headline(s: UsbState): Pair<String, Color> {
 }
 
 /**
- * Full-width Hero Hardware Status Card: live USB headline + actions, active
- * loader / core strip, overrides callout, and live session progress.
+ * Hero Hardware Status Card: live USB headline + actions, active loader &
+ * expandable core status strip, overrides callout, and live session progress.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -910,16 +924,21 @@ private fun HeroHardwareCard(
     usb: UsbState,
     broker: UsbBroker,
     engine: EngineState,
+    lastSessionStopped: Boolean,
     core: CoreProbe?,
     loaders: LoaderState,
     options: SessionOptions,
     onStop: () -> Unit,
+    onRetryCore: () -> Unit,
     onOpenOptions: () -> Unit,
+    onClearRefusal: () -> Unit,
 ) {
     val sem = LocalSpdhostColors.current
     val glass = LocalLiquidGlass.current
     val isDark = LocalIsDarkTheme.current
+    val shapes = LocalGlassShapes.current
     var showDetails by rememberSaveable { mutableStateOf(false) }
+    var showCoreDetails by rememberSaveable { mutableStateOf(false) }
 
     val gate = EngineGate.refusal(core?.caps, BuildConfig.GIT_SHA)
     val (usbText, usbColor) = headline(usb)
@@ -936,14 +955,14 @@ private fun HeroHardwareCard(
         engine.running -> sem.info
         usb is UsbState.Multiple || usb is UsbState.Denied || usb is UsbState.OpenFailed -> sem.danger
         engine.refusal != null && engine.lastRc == null -> sem.danger
-        engine.lastRc != null && engine.lastRc != 0 -> sem.danger
+        engine.lastRc != null && engine.lastRc != 0 && !lastSessionStopped -> sem.danger
         usb is UsbState.Opened -> sem.success
         usb is UsbState.Found || usb is UsbState.PermissionRequested || usb is UsbState.Granted -> sem.info
         usb is UsbState.Unsupported || usb is UsbState.Detached -> sem.warning
         else -> null
     }
 
-    GlassCard(accent = heroAccent, contentPadding = 16.dp) {
+    GlassCard(accent = heroAccent) {
         // Top hardware status row
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1050,7 +1069,7 @@ private fun HeroHardwareCard(
             }
         }
 
-        // Model / Loader & Core quick status strip
+        // Active Loader & expandable Core quick status strip
         val customLoader = loaders.custom
         val selectedPair = loaders.selected
         val loaderLabel = when {
@@ -1082,7 +1101,7 @@ private fun HeroHardwareCard(
         }
         Surface(
             color = stripBg,
-            shape = GlassInnerShape,
+            shape = shapes.inner,
             border = glassSpecularBorder(),
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -1117,17 +1136,37 @@ private fun HeroHardwareCard(
                         )
                     }
                 }
-                GlassPill(accent = coreAccent) {
-                    Text(
-                        text = coreLabel,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = coreAccent ?: MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
+                GlassPill(
+                    accent = coreAccent,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button) { showCoreDetails = !showCoreDetails },
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = coreLabel,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = coreAccent ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        Icon(
+                            imageVector = if (showCoreDetails) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = "Toggle core details",
+                            tint = coreAccent ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
                 }
             }
+        }
+
+        GlassReveal(visible = showCoreDetails && core != null) {
+            core?.let { CoreDetails(it, onRetry = onRetryCore) }
         }
 
         // Active SessionOptions overrides callout
@@ -1145,16 +1184,21 @@ private fun HeroHardwareCard(
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
         val okCount = engine.view.files.count { it.state == "ok" }
+        val wasStopped = lastSessionStopped && engine.lastRc != 0
         val (sessionText, sessionColor) = when {
             engine.stopping -> "Stopping session…" to sem.warning
             engine.running -> engine.view.notificationText() to sem.info
             engine.refusal != null && engine.lastRc == null -> engine.refusal to sem.danger
-            engine.lastRc != null -> UserMessages.sessionSummary(
+            engine.lastRc != null || wasStopped -> UserMessages.sessionSummary(
                 engine.lastRc,
-                stopped = false,
+                stopped = wasStopped,
                 logTail = engine.log,
                 okFiles = okCount,
-            ) to if (engine.lastRc == 0) sem.success else sem.danger
+            ) to when {
+                wasStopped -> sem.warning
+                engine.lastRc == 0 -> sem.success
+                else -> sem.danger
+            }
             gate != null -> "Core check failed: $gate" to sem.danger
             usb !is UsbState.Opened -> "Unplugged — tap any action below to Arm & Wait" to MaterialTheme.colorScheme.onSurfaceVariant
             else -> "Connected & ready" to sem.success
@@ -1175,6 +1219,16 @@ private fun HeroHardwareCard(
                 color = sessionColor,
                 modifier = Modifier.weight(1f),
             )
+            if (engine.refusal != null && engine.lastRc == null && !engine.running) {
+                IconButton(onClick = onClearRefusal, modifier = Modifier.size(24.dp)) {
+                    Icon(
+                        Icons.Rounded.Close,
+                        contentDescription = "Dismiss error",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
             if (fileTotal != null && fileTotal > 0) {
                 GlassPill(accent = sem.info) {
                     Text(
@@ -1237,6 +1291,7 @@ private fun QuickActionsBentoGrid(
     loaders: LoaderState,
     dumps: DumpState,
     options: SessionOptions,
+    onRunOrArm: (String, (List<String>, String) -> List<String>) -> Unit,
     onStart: (List<String>, String?) -> Unit,
     onNotify: (String) -> Unit,
 ) {
@@ -1252,7 +1307,9 @@ private fun QuickActionsBentoGrid(
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         GlassSectionLabel("Quick actions", modifier = Modifier.padding(start = 4.dp))
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Max),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             BentoActionTile(
@@ -1263,24 +1320,13 @@ private fun QuickActionsBentoGrid(
                 enabled = canReadTable,
                 badge = dumps.table?.let { "${it.rows.size}" } ?: armBadge,
                 onClick = {
-                    val dir = app.dumps.dir() ?: return@BentoActionTile
-                    val l = runCatching {
-                        SessionArgs.activeLoaders(app.loaders.root.absolutePath, loaders, options)
-                    }.getOrElse {
-                        app.engine.refused(it.message ?: "Pick a model first")
-                        return@BentoActionTile
+                    onRunOrArm("Read partition table") { l, dir ->
+                        SessionArgs.parts(l, dir, options.ending, options)
                     }
-                    runCatching { SessionArgs.parts(l, dir.absolutePath, options.ending, options) }
-                        .onSuccess { cmds ->
-                            if (usb is UsbState.Opened) onStart(cmds, null)
-                            else {
-                                app.arm.arm("Read partition table", cmds)
-                                onNotify("Armed: Read partition table — plug phone in BROM mode")
-                            }
-                        }
-                        .onFailure { app.engine.refused(it.message ?: "Refused") }
                 },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
             )
             BentoActionTile(
                 title = "BootROM Ping",
@@ -1297,11 +1343,15 @@ private fun QuickActionsBentoGrid(
                         onNotify("Armed BootROM Hello — plug phone now")
                     }
                 },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
             )
         }
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Max),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             BentoActionTile(
@@ -1312,26 +1362,13 @@ private fun QuickActionsBentoGrid(
                 enabled = canWithLoader,
                 badge = armBadge,
                 onClick = {
-                    val dir = app.dumps.dir() ?: return@BentoActionTile
-                    val loaderArgs = runCatching {
-                        SessionArgs.activeLoaders(app.loaders.root.absolutePath, loaders, options)
-                    }.getOrElse {
-                        app.engine.refused(it.message ?: "Pick a model first")
-                        return@BentoActionTile
-                    }
-                    val cmds = runCatching {
-                        SessionArgs.smokeTest(loaderArgs, dir.absolutePath, options.ending, options)
-                    }.getOrElse {
-                        app.engine.refused(it.message ?: "Refused")
-                        return@BentoActionTile
-                    }
-                    if (usb is UsbState.Opened) onStart(cmds, null)
-                    else {
-                        app.arm.arm("Smoke Test (parts + chip-uid)", cmds)
-                        onNotify("Armed Smoke Test — plug phone now")
+                    onRunOrArm("Smoke Test (parts + chip-uid)") { l, dir ->
+                        SessionArgs.smokeTest(l, dir, options.ending, options)
                     }
                 },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
             )
             BentoActionTile(
                 title = "Chip UID",
@@ -1341,25 +1378,13 @@ private fun QuickActionsBentoGrid(
                 enabled = canWithLoader,
                 badge = armBadge,
                 onClick = {
-                    val loaderArgs = runCatching {
-                        SessionArgs.activeLoaders(app.loaders.root.absolutePath, loaders, options)
-                    }.getOrElse {
-                        app.engine.refused(it.message ?: "loader error")
-                        return@BentoActionTile
-                    }
-                    val cmds = runCatching {
-                        SessionArgs.chipUid(loaderArgs, options.ending, options)
-                    }.getOrElse {
-                        app.engine.refused(it.message ?: "refused")
-                        return@BentoActionTile
-                    }
-                    if (usb is UsbState.Opened) onStart(cmds, null)
-                    else {
-                        app.arm.arm("Read Chip UID", cmds)
-                        onNotify("Armed Chip UID — plug phone now")
+                    onRunOrArm("Read Chip UID") { l, _ ->
+                        SessionArgs.chipUid(l, options.ending, options)
                     }
                 },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
             )
         }
     }
@@ -1379,11 +1404,17 @@ private fun LoaderCard(
     onNotify: (String) -> Unit,
 ) {
     val ctx = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val sem = LocalSpdhostColors.current
     var showPackInfo by rememberSaveable { mutableStateOf(false) }
-    var showModels by rememberSaveable { mutableStateOf(false) }
+    var showModels by rememberSaveable { mutableStateOf(s.selected == null) }
     var socFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var modelQuery by rememberSaveable { mutableStateOf("") }
+
+    // Auto-open the picker once a pack is loaded and no model is selected yet; still toggleable!
+    LaunchedEffect(s.index != null) {
+        if (s.index != null && s.selected == null) showModels = true
+    }
 
     val hasOnlineUpdate = updates.hasFdlUpdateFor(s.installedPackSha256)
     val packBadge = when {
@@ -1398,7 +1429,7 @@ private fun LoaderCard(
         icon = Icons.Rounded.CloudDownload,
         badge = packBadge,
     ) {
-        // Active status pill banner
+        // Show only actionable status (custom warning, error, or empty prompt — active verified model is already in HeroHardwareCard)
         if (s.useCustom && s.custom != null) {
             GlassBanner(accent = sem.warning) {
                 Row(
@@ -1422,22 +1453,7 @@ private fun LoaderCard(
                     }
                 }
             }
-        } else if (s.selected != null) {
-            GlassBanner(accent = sem.success) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = sem.success, modifier = Modifier.size(18.dp))
-                    Text(
-                        "Verified: ${s.selected.soc} · ${s.selected.model}",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-            }
-        } else {
+        } else if (s.selected == null) {
             s.message?.let {
                 Text(
                     it,
@@ -1467,7 +1483,7 @@ private fun LoaderCard(
             s.message?.let { Text(it, color = sem.danger, style = MaterialTheme.typography.bodySmall) }
         }
 
-        // Online FDL update callout when connected & newer pack (or no pack installed yet)
+        // Online FDL update callout
         GlassReveal(visible = updates.isOnline && hasOnlineUpdate && !s.busy) {
             val rel = updates.latest
             if (rel != null) {
@@ -1524,13 +1540,13 @@ private fun LoaderCard(
             GlassOutlinedButton(onClick = onOpenCustom, enabled = !s.busy) {
                 Icon(Icons.Rounded.Build, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.size(6.dp))
-                Text(if (s.custom != null) "Edit Custom (BYO)" else "Custom (BYO)")
+                Text(if (s.custom != null) "Edit Custom" else "Custom (BYO)")
             }
         }
 
         // Quick switch between Installed Pack & Custom when both exist
         if (s.custom != null && s.index != null) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 GlassChip(
                     selected = !s.useCustom,
                     onClick = { onSelectCustom(false) },
@@ -1544,7 +1560,7 @@ private fun LoaderCard(
             }
         }
 
-        // Expandable SHA / Release URL (auto-expanded only when pack not installed yet)
+        // Expandable SHA / Release URL
         val detailsOpen = showPackInfo || s.index == null
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1552,9 +1568,13 @@ private fun LoaderCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                if (s.index != null) "Pack details (${s.index.socs.size} SoCs · ${s.index.pairs.size} models)"
-                else if (updates.isOnline) "Download online above or import fdl-pack zip offline"
-                else "Offline — download fdl-pack from GitHub Releases and import via SAF",
+                if (s.index != null) {
+                    "${UserMessages.plural(s.index.socs.size, "SoC")} · ${UserMessages.plural(s.index.pairs.size, "model")}"
+                } else if (updates.isOnline) {
+                    "Download online above or import fdl-pack zip offline"
+                } else {
+                    "Offline — import fdl-pack zip via SAF"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
@@ -1578,11 +1598,6 @@ private fun LoaderCard(
         GlassReveal(visible = detailsOpen) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val activeSha = s.installedPackSha256 ?: LoaderPin.PACK_SHA256
-                Text(
-                    "https://github.com/Seuj09/Spd_dump_termux/releases",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
                 Mono(
                     buildString {
                         appendLine("pack   $activeSha")
@@ -1601,7 +1616,7 @@ private fun LoaderCard(
             }
         }
 
-        // Pack model picker with SoC filter chips & smooth GlassReveal search
+        // Pack model picker with working Hide/Choose toggle even when s.selected == null
         val ix = s.index
         if (ix != null && !s.useCustom) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -1610,17 +1625,39 @@ private fun LoaderCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    s.selected?.let { "Model: ${it.soc} · ${it.model}" } ?: "Select a phone model (${ix.pairs.size} available)",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.weight(1f),
-                )
+                ) {
+                    if (s.selected != null) {
+                        Icon(
+                            Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = sem.success,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    Text(
+                        s.selected?.let { "${it.soc} · ${it.model}" }
+                            ?: "Select a model (${ix.pairs.size} available)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 TextButton(onClick = { showModels = !showModels }) {
-                    Text(if (showModels || s.selected == null) "Hide" else "Change")
+                    Text(
+                        when {
+                            showModels -> "Hide"
+                            s.selected == null -> "Choose"
+                            else -> "Change"
+                        }
+                    )
                 }
             }
-            GlassReveal(visible = showModels || s.selected == null) {
+            GlassReveal(visible = showModels) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         GlassChip(
@@ -1641,6 +1678,11 @@ private fun LoaderCard(
                         value = modelQuery,
                         onValueChange = { modelQuery = it },
                         label = "Search brand or model",
+                        keyboardOptions = KeyboardOptions(
+                            autoCorrectEnabled = false,
+                            imeAction = ImeAction.Search,
+                        ),
+                        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
                         leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
                         trailingIcon = if (modelQuery.isNotEmpty()) {
                             { TextButton(onClick = { modelQuery = "" }) { Text("Clear") } }
@@ -1652,7 +1694,7 @@ private fun LoaderCard(
                     }
                     if (filteredPairs.isEmpty()) {
                         Text(
-                            "No matching models in pack. Try Custom Loaders (BYO) for unlisted chips.",
+                            "No matching models in pack. Try Custom (BYO) for unlisted chips.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -1696,19 +1738,23 @@ private fun DumpCard(
     loaders: LoaderState,
     options: SessionOptions,
     selectedParts: List<String>,
+    onTogglePart: (String) -> Unit,
     onSelectedPartsChange: (List<String>) -> Unit,
+    onDumpSelected: () -> Unit,
     onOpenFullTable: () -> Unit,
-    onStart: (List<String>, String?) -> Unit,
-    onNotify: (String) -> Unit,
+    onRunOrArm: (String, (List<String>, String) -> List<String>) -> Unit,
 ) {
     val sem = LocalSpdhostColors.current
     val isDark = LocalIsDarkTheme.current
     val glass = LocalLiquidGlass.current
+    val shapes = LocalGlassShapes.current
+    val motion = LocalMotionConfig.current
+    val focusManager = LocalFocusManager.current
     val ending = options.ending
     val isOpen = usb is UsbState.Opened
     val prefix = if (isOpen) "" else "Arm: "
 
-    var hubTab by rememberSaveable { mutableStateOf(0) }
+    var hubTab by rememberSaveable { mutableIntStateOf(0) }
     var partFilter by rememberSaveable { mutableStateOf("") }
     var manualPartInput by rememberSaveable { mutableStateOf("") }
     var showJson by rememberSaveable { mutableStateOf(false) }
@@ -1730,34 +1776,10 @@ private fun DumpCard(
         if (filtered != selectedParts) onSelectedPartsChange(filtered)
     }
 
-    fun runOrArm(label: String, build: (List<String>, String) -> List<String>) {
-        val dir = app.dumps.dir() ?: return
-        val l = runCatching { SessionArgs.activeLoaders(app.loaders.root.absolutePath, loaders, options) }
-            .getOrElse { app.engine.refused(it.message ?: "Pick a model first"); return }
-        runCatching { build(l, dir.absolutePath) }
-            .onSuccess { cmds ->
-                if (usb is UsbState.Opened) onStart(cmds, null)
-                else {
-                    app.arm.arm(label, cmds)
-                    onNotify("Armed: $label — plug phone in BROM mode")
-                }
-            }
-            .onFailure { app.engine.refused(it.message ?: "Refused") }
-    }
-
-    fun dumpSelected() {
-        if (selectedParts.isEmpty()) return
-        val preset = if (selectedParts.size == 1) SessionArgs.Preset.One(selectedParts.first())
-        else SessionArgs.Preset.Many(selectedParts)
-        runOrArm("Dump ${selectedParts.size} partition(s)") { l, dir ->
-            SessionArgs.dump(l, dir, preset, ending, options)
-        }
-    }
-
     Section(
         title = "Backup Hub",
         icon = Icons.Rounded.Save,
-        badge = table?.let { "${it.rows.size} parts" },
+        badge = table?.let { UserMessages.plural(it.rows.size, "part") },
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1789,18 +1811,20 @@ private fun DumpCard(
 
         AnimatedContent(
             targetState = hubTab,
-            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(130)) },
+            transitionSpec = {
+                fadeIn(motion.tweenSpec(180)) togetherWith fadeOut(motion.tweenSpec(130))
+            },
             label = "backupHubTab",
         ) { activeHub ->
             when (activeHub) {
                 0 -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    // Ending chips
-                    Row(
+                    // Narrow-screen safe After dump selector
+                    GlassSectionLabel("After dump")
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        GlassSectionLabel("After dump", modifier = Modifier.weight(1f))
                         SessionArgs.Ending.entries.forEach { en ->
                             GlassChip(
                                 selected = en == ending,
@@ -1819,7 +1843,7 @@ private fun DumpCard(
                     }
                     Surface(
                         color = heroBg,
-                        shape = GlassInnerShape,
+                        shape = shapes.inner,
                         border = glassSpecularBorder(accent = primaryAccent, strong = true),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -1871,7 +1895,7 @@ private fun DumpCard(
                             }
                             GlassButton(
                                 onClick = {
-                                    runOrArm(HERO_DUMP_PRESET.armLabel) { l, dir ->
+                                    onRunOrArm(HERO_DUMP_PRESET.armLabel) { l, dir ->
                                         SessionArgs.dump(l, dir, HERO_DUMP_PRESET.preset, ending, options)
                                     }
                                 },
@@ -1883,7 +1907,7 @@ private fun DumpCard(
                         }
                     }
 
-                    // 2-column Bento grid: Full Backup, IMEI / NV, Modem, Resign Set
+                    // 2-column Bento grid with equal row height
                     val tileAccents = listOf(
                         sem.info,
                         sem.warning,
@@ -1892,7 +1916,9 @@ private fun DumpCard(
                     )
                     GRID_DUMP_PRESETS.chunked(2).forEachIndexed { rowIdx, pair ->
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Max),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             pair.forEachIndexed { colIdx, p ->
@@ -1904,11 +1930,13 @@ private fun DumpCard(
                                     enabled = why == null,
                                     badge = if (isOpen) null else "Arm",
                                     onClick = {
-                                        runOrArm(p.armLabel) { l, dir ->
+                                        onRunOrArm(p.armLabel) { l, dir ->
                                             SessionArgs.dump(l, dir, p.preset, ending, options)
                                         }
                                     },
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight(),
                                 )
                             }
                         }
@@ -1917,7 +1945,7 @@ private fun DumpCard(
 
                 1 -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "Type one or more partition names (space or comma separated), or pick them on the Table tab.",
+                        "Type up to ${EngineArgv.MAX_DUMP_PRESETS} partition names (space or comma separated), or pick from the Table tab.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1927,37 +1955,43 @@ private fun DumpCard(
                         .filter { it.isNotEmpty() }
                         .distinct()
                     val invalidTyped = typedNames.filter { !EngineArgv.partNameOk(it) }
+                    val overCap = typedNames.size > EngineArgv.MAX_DUMP_PRESETS
+                    val manualErr = when {
+                        invalidTyped.isNotEmpty() -> "Invalid or skipped: ${invalidTyped.joinToString(", ")}"
+                        overCap -> "Maximum ${EngineArgv.MAX_DUMP_PRESETS} partitions per dump (${typedNames.size} entered)"
+                        else -> null
+                    }
                     GlassTextField(
                         value = manualPartInput,
                         onValueChange = { manualPartInput = it },
-                        label = "Partition name(s)",
+                        label = "Partition names",
                         placeholder = "boot_a vbmeta_a splloader",
+                        isError = manualErr != null,
+                        supportingText = manualErr,
+                        keyboardOptions = KeyboardOptions(
+                            autoCorrectEnabled = false,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                         trailingIcon = if (manualPartInput.isNotEmpty()) {
                             { TextButton(onClick = { manualPartInput = "" }) { Text("Clear") } }
                         } else null,
                     )
-                    if (invalidTyped.isNotEmpty()) {
-                        Text(
-                            "Invalid or skipped name(s): ${invalidTyped.joinToString(", ")}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = sem.danger,
-                        )
-                    }
                     GlassButton(
                         onClick = {
-                            if (typedNames.isEmpty() || invalidTyped.isNotEmpty()) return@GlassButton
+                            if (typedNames.isEmpty() || manualErr != null) return@GlassButton
                             val preset = if (typedNames.size == 1) SessionArgs.Preset.One(typedNames.first())
                             else SessionArgs.Preset.Many(typedNames)
-                            runOrArm("Dump ${typedNames.joinToString(", ")}") { l, dir ->
+                            onRunOrArm("Dump ${typedNames.joinToString(", ")}") { l, dir ->
                                 SessionArgs.dump(l, dir, preset, ending, options)
                             }
                         },
-                        enabled = why == null && typedNames.isNotEmpty() && invalidTyped.isEmpty(),
+                        enabled = why == null && typedNames.isNotEmpty() && manualErr == null,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            text = if (typedNames.isEmpty()) "${prefix}Dump named partition(s)"
-                            else "${prefix}Dump ${typedNames.size} named partition(s)",
+                            text = if (typedNames.isEmpty()) "${prefix}Dump named partitions"
+                            else "${prefix}Dump ${UserMessages.plural(typedNames.size, "partition")}",
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
@@ -1969,7 +2003,10 @@ private fun DumpCard(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        GlassSectionLabel("Selected (${selectedParts.size})", modifier = Modifier.weight(1f))
+                        GlassSectionLabel(
+                            "Selected (${selectedParts.size}/${EngineArgv.MAX_DUMP_PRESETS})",
+                            modifier = Modifier.weight(1f),
+                        )
                         if (selectedParts.isNotEmpty()) {
                             TextButton(onClick = { onSelectedPartsChange(emptyList()) }) { Text("Clear") }
                         } else {
@@ -1996,7 +2033,7 @@ private fun DumpCard(
                             }
                         }
                         GlassButton(
-                            onClick = { dumpSelected() },
+                            onClick = onDumpSelected,
                             enabled = why == null,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -2014,7 +2051,9 @@ private fun DumpCard(
                         )
                         GlassButton(
                             onClick = {
-                                runOrArm("Read partition table") { l, dir -> SessionArgs.parts(l, dir, ending, options) }
+                                onRunOrArm("Read partition table") { l, dir ->
+                                    SessionArgs.parts(l, dir, ending, options)
+                                }
                             },
                             enabled = why == null,
                             modifier = Modifier.fillMaxWidth(),
@@ -2040,7 +2079,8 @@ private fun DumpCard(
                                     size = 7.dp,
                                 )
                                 Text(
-                                    text = "${table.rows.size} parts · " + if (table.verified) "verified" else "ESTIMATE",
+                                    text = "${UserMessages.plural(table.rows.size, "part")} · " +
+                                        if (table.verified) "verified" else "ESTIMATE",
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (table.verified) sem.success else sem.warning,
@@ -2064,6 +2104,11 @@ private fun DumpCard(
                             value = partFilter,
                             onValueChange = { partFilter = it },
                             label = "Filter partitions",
+                            keyboardOptions = KeyboardOptions(
+                                autoCorrectEnabled = false,
+                                imeAction = ImeAction.Search,
+                            ),
+                            keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
                             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
                             trailingIcon = if (partFilter.isNotEmpty()) {
                                 { TextButton(onClick = { partFilter = "" }) { Text("Clear") } }
@@ -2074,6 +2119,14 @@ private fun DumpCard(
                                 (partFilter.isBlank() || it.name.contains(partFilter, ignoreCase = true))
                         }
                         val visible = if (partFilter.isBlank()) rows.take(DUMP_PART_LIMIT) else rows
+                        val atCap = selectedParts.size >= EngineArgv.MAX_DUMP_PRESETS
+                        if (atCap) {
+                            Text(
+                                "Selected maximum ${EngineArgv.MAX_DUMP_PRESETS} partitions per dump.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = sem.warning,
+                            )
+                        }
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -2082,9 +2135,8 @@ private fun DumpCard(
                                 val picked = "splloader" in selectedParts
                                 GlassChip(
                                     selected = picked,
-                                    onClick = {
-                                        onSelectedPartsChange(if (picked) selectedParts - "splloader" else selectedParts + "splloader")
-                                    },
+                                    enabled = picked || !atCap,
+                                    onClick = { onTogglePart("splloader") },
                                     label = "splloader (256 KiB)",
                                 )
                             }
@@ -2093,10 +2145,8 @@ private fun DumpCard(
                                 val picked = r.name in selectedParts
                                 GlassChip(
                                     selected = picked,
-                                    enabled = allowed,
-                                    onClick = {
-                                        onSelectedPartsChange(if (picked) selectedParts - r.name else selectedParts + r.name)
-                                    },
+                                    enabled = allowed && (picked || !atCap),
+                                    onClick = { onTogglePart(r.name) },
                                     label = "${r.name} (${formatBytes(r.bytes)})",
                                 )
                             }
@@ -2114,7 +2164,7 @@ private fun DumpCard(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                GlassButton(onClick = { dumpSelected() }, enabled = why == null) {
+                                GlassButton(onClick = onDumpSelected, enabled = why == null) {
                                     Text("${prefix}Dump selected (${selectedParts.size})", fontWeight = FontWeight.SemiBold)
                                 }
                                 TextButton(onClick = { onSelectedPartsChange(emptyList()) }) { Text("Clear") }
@@ -2168,7 +2218,7 @@ private fun CoreDetails(p: CoreProbe, onRetry: () -> Unit) {
         }
         Mono(lines.joinToString("\n"))
         if (p.present && p.caps == null && p.output.isNotEmpty()) Mono("raw output:\n${p.output}")
-        GlassOutlinedButton(onClick = onRetry) { Text("Run caps again") }
+        GlassOutlinedButton(onClick = onRetry) { Text("Re-probe core") }
     }
 }
 
@@ -2225,12 +2275,13 @@ internal fun Mono(text: String) {
     val sem = LocalSpdhostColors.current
     val glass = LocalLiquidGlass.current
     val isDark = LocalIsDarkTheme.current
+    val shapes = LocalGlassShapes.current
     Surface(
-        color = if (glass && isDark) Color(0xFF040705).copy(alpha = 0.72f) else sem.monoSurface,
-        shape = GlassInnerShape,
+        color = if (glass && isDark) sem.monoSurface.copy(alpha = 0.78f) else sem.monoSurface,
+        shape = shapes.inner,
         border = BorderStroke(
             1.dp,
-            if (glass && isDark) Color.White.copy(alpha = 0.08f) else sem.monoBorder,
+            if (glass && isDark) MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f) else sem.monoBorder,
         ),
         modifier = Modifier.fillMaxWidth(),
     ) {

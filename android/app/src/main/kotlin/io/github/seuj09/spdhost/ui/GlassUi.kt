@@ -5,20 +5,20 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -36,20 +36,27 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -65,9 +72,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -75,19 +84,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import java.util.Locale
 
-/** Unified corner radius tokens used across every card, sheet, dialog, and control. */
+/** Default corner radius constants retained for static callers; dynamic styling uses [LocalGlassShapes]. */
 object GlassRadius {
-    val Card = 24.dp
-    val Bento = 20.dp
-    val Sheet = 28.dp
-    val Dialog = 26.dp
-    val Inner = 16.dp
+    val Card = 22.dp
+    val Bento = 18.dp
+    val Sheet = 26.dp
+    val Dialog = 24.dp
+    val Inner = 14.dp
     val Button = 14.dp
-    val IconTile = 13.dp
-    val Dock = 32.dp
-    val TopBar = 22.dp
+    val IconTile = 12.dp
+    val Dock = 28.dp
+    val TopBar = 20.dp
 }
 
 val GlassCardShape = RoundedCornerShape(GlassRadius.Card)
@@ -98,12 +109,54 @@ val GlassInnerShape = RoundedCornerShape(GlassRadius.Inner)
 val GlassButtonShape = RoundedCornerShape(GlassRadius.Button)
 val GlassIconTileShape = RoundedCornerShape(GlassRadius.IconTile)
 
-/** Subtle spring tactile scale on press. */
+private data class GlassLevels(
+    val enabled: Boolean,
+    val fillScale: Float,
+    val borderScale: Float,
+    val orbScale: Float,
+    val modalBlurDp: Dp,
+    val orbBlurDp: Dp,
+)
+
+@Composable
+private fun rememberGlassLevels(): GlassLevels {
+    val liquidGlass = LocalLiquidGlass.current
+    val intensity = LocalUiAppearance.current.glassIntensity
+    return if (!liquidGlass || intensity == GlassIntensity.OFF) {
+        GlassLevels(false, 0f, 0f, 0f, 0.dp, 0.dp)
+    } else {
+        when (intensity) {
+            GlassIntensity.OFF -> GlassLevels(false, 0f, 0f, 0f, 0.dp, 0.dp)
+            GlassIntensity.SUBTLE -> GlassLevels(true, 0.65f, 0.68f, 0.55f, 8.dp, 64.dp)
+            GlassIntensity.BALANCED -> GlassLevels(true, 1.0f, 1.0f, 1.0f, 16.dp, 90.dp)
+            GlassIntensity.FROSTED -> GlassLevels(true, 1.24f, 1.26f, 1.32f, 24.dp, 110.dp)
+        }
+    }
+}
+
+private fun Float.scaledAlpha(scale: Float): Float = (this * scale).coerceIn(0f, 1f)
+
+@Composable
+internal fun rememberGlassHaptic(): () -> Unit {
+    val enabled = LocalHapticsEnabled.current
+    val haptic = LocalHapticFeedback.current
+    return remember(enabled, haptic) {
+        {
+            if (enabled) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+        }
+    }
+}
+
+/** Tactile scale on press; skipped cleanly when reduced/off motion is active. */
 fun Modifier.glassPressScale(interactionSource: MutableInteractionSource, enabled: Boolean = true): Modifier = composed {
+    val motion = LocalMotionConfig.current
+    if (!motion.allowPressScale) return@composed this
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed && enabled) 0.97f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy),
+        animationSpec = motion.pressSpringSpec(),
         label = "pressScale",
     )
     graphicsLayer {
@@ -113,65 +166,82 @@ fun Modifier.glassPressScale(interactionSource: MutableInteractionSource, enable
 }
 
 /**
- * Applies smooth live Android 12+ (API 31+) hardware backdrop blur to the
- * underlying app canvas whenever a modal dialog/sheet/welcome overlay is open
- * and [LocalLiquidGlass] is enabled.
+ * Applies Android 12+ (API 31+) hardware backdrop blur to the underlying canvas
+ * while a modal overlay is open and glass intensity is enabled.
  */
 fun Modifier.modalBlurBackdrop(active: Boolean): Modifier = composed {
-    val glass = LocalLiquidGlass.current
+    val levels = rememberGlassLevels()
+    val motion = LocalMotionConfig.current
+    val target = if (active && levels.enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        levels.modalBlurDp
+    } else {
+        0.dp
+    }
     val radius by animateDpAsState(
-        targetValue = if (active && glass && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 16.dp else 0.dp,
-        animationSpec = tween(durationMillis = 220),
+        targetValue = target,
+        animationSpec = motion.tweenSpec(220),
         label = "modalBlur",
     )
     if (radius > 0.dp) blur(radius) else this
 }
 
-/** Smooth animated reveal/collapse for banners, search panels, and pickers. */
+/** Animated reveal/collapse for banners, search panels, and pickers. */
 @Composable
 fun GlassReveal(
     visible: Boolean,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
+    val motion = LocalMotionConfig.current
+    if (!motion.isEnabled) {
+        if (visible) {
+            Box(modifier = modifier) { content() }
+        }
+        return
+    }
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
-        enter = fadeIn(tween(180)) + expandVertically(tween(220)),
-        exit = fadeOut(tween(150)) + shrinkVertically(tween(180)),
+        enter = fadeIn(motion.tweenSpec(180)) + expandVertically(motion.tweenSpec(220)),
+        exit = fadeOut(motion.tweenSpec(150)) + shrinkVertically(motion.tweenSpec(180)),
     ) {
         content()
     }
 }
 
 /**
- * 45-degree specular liquid-glass border that catches light at the top-left
- * corner and subtly bounces at the bottom-right, or returns a crisp flat
- * hairline border when Liquid Glass is toggled off.
+ * 45-degree specular border when glass is enabled, or a crisp flat hairline
+ * border when glass is turned off.
  */
 @Composable
 fun glassSpecularBorder(accent: Color? = null, strong: Boolean = false): BorderStroke {
-    val glass = LocalLiquidGlass.current
+    val levels = rememberGlassLevels()
     val isDark = LocalIsDarkTheme.current
-    if (!glass) {
+    if (!levels.enabled) {
         val flat = accent?.copy(alpha = if (strong) 0.44f else 0.28f) ?: MaterialTheme.colorScheme.outlineVariant
         return BorderStroke(1.dp, flat)
     }
-    val topAlpha = if (strong) 0.42f else 0.28f
+    val bs = levels.borderScale
+    val topAlpha = (if (strong) 0.40f else 0.26f).scaledAlpha(bs)
     val top = when {
-        accent != null -> accent.copy(alpha = if (isDark) topAlpha + 0.14f else 0.42f)
+        accent != null -> accent.copy(alpha = (if (isDark) topAlpha + 0.14f else 0.42f * bs).coerceIn(0f, 1f))
         isDark -> Color.White.copy(alpha = topAlpha)
-        else -> Color.White.copy(alpha = 0.92f)
+        else -> Color.White.copy(alpha = 0.92f.scaledAlpha(bs))
     }
     val mid = when {
-        accent != null -> accent.copy(alpha = 0.14f)
-        isDark -> Color.White.copy(alpha = 0.08f)
-        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
+        accent != null -> accent.copy(alpha = 0.14f.scaledAlpha(bs))
+        isDark -> Color.White.copy(alpha = 0.08f.scaledAlpha(bs))
+        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f.scaledAlpha(bs))
+    }
+    val lowHighlight = if (isDark) {
+        Color.White.copy(alpha = 0.04f.scaledAlpha(bs))
+    } else {
+        Color.White.copy(alpha = 0.36f.scaledAlpha(bs))
     }
     val bounce = when {
-        accent != null -> accent.copy(alpha = 0.22f)
-        isDark -> Color.White.copy(alpha = 0.13f)
-        else -> Color.White.copy(alpha = 0.72f)
+        accent != null -> accent.copy(alpha = 0.22f.scaledAlpha(bs))
+        isDark -> Color.White.copy(alpha = 0.13f.scaledAlpha(bs))
+        else -> Color.White.copy(alpha = 0.72f.scaledAlpha(bs))
     }
     return BorderStroke(
         width = 1.dp,
@@ -179,7 +249,7 @@ fun glassSpecularBorder(accent: Color? = null, strong: Boolean = false): BorderS
             colorStops = arrayOf(
                 0.0f to top,
                 0.45f to mid,
-                0.78f to Color.Transparent.copy(alpha = if (isDark) 0.03f else 0.12f),
+                0.78f to lowHighlight,
                 1.0f to bounce,
             ),
             start = Offset.Zero,
@@ -189,45 +259,26 @@ fun glassSpecularBorder(accent: Color? = null, strong: Boolean = false): BorderS
 }
 
 /**
- * Full-bleed backdrop.
- * - Liquid Glass ON: layered deep obsidian/emerald ambient mesh so frosted glass
- *   cards, bars, chips, and dock refract real tonal contrast instead of flat grey.
- * - Liquid Glass OFF: pure solid theme background (`#000000` in AMOLED).
+ * Full-bleed canvas backdrop.
+ * - Glass enabled: subtle canvas tonal depth plus accent-tinted ambient orbs.
+ * - Glass off: flat solid canvas background with zero blur or orbs.
  */
 @Composable
 fun SpdhostBackdrop(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val glass = LocalLiquidGlass.current
+    val levels = rememberGlassLevels()
     val isDark = LocalIsDarkTheme.current
     val isAmoled = LocalIsAmoled.current
+    val cs = MaterialTheme.colorScheme
 
-    val baseBrush = if (glass) {
-        when {
-            isAmoled -> Brush.verticalGradient(
-                listOf(
-                    Color(0xFF040B08),
-                    Color(0xFF06100C),
-                    Color(0xFF04080C),
-                    Color(0xFF020504),
-                )
-            )
-            isDark -> Brush.verticalGradient(
-                listOf(
-                    Color(0xFF0C1511),
-                    Color(0xFF0F1815),
-                    Color(0xFF0B1218),
-                )
-            )
-            else -> Brush.verticalGradient(
-                listOf(
-                    Color(0xFFF0F7F2),
-                    Color(0xFFE9F2EE),
-                    Color(0xFFEEF3FA),
-                )
-            )
-        }
+    val baseBrush = if (levels.enabled) {
+        val tintMix = (if (isAmoled) 0.05f else if (isDark) 0.08f else 0.06f).scaledAlpha(levels.orbScale)
+        val topStop = lerp(cs.background, cs.primary, tintMix)
+        val midStop = lerp(cs.background, cs.surfaceContainerLow, if (isAmoled) 0.30f else 0.65f)
+        val bottomStop = lerp(cs.background, cs.tertiary, tintMix * 0.85f)
+        Brush.verticalGradient(listOf(topStop, midStop, bottomStop))
     } else {
         null
     }
@@ -237,26 +288,15 @@ fun SpdhostBackdrop(
             .fillMaxSize()
             .then(
                 if (baseBrush != null) Modifier.background(baseBrush)
-                else Modifier.background(MaterialTheme.colorScheme.background)
+                else Modifier.background(cs.background)
             ),
     ) {
-        if (glass) {
-            val topGlow = when {
-                isAmoled -> Color(0xFF22C55E).copy(alpha = 0.22f)
-                isDark -> MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
-                else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-            }
-            val midGlow = when {
-                isAmoled -> Color(0xFF14B8A6).copy(alpha = 0.14f)
-                isDark -> Color(0xFF2DD4BF).copy(alpha = 0.12f)
-                else -> Color(0xFF14B8A6).copy(alpha = 0.08f)
-            }
-            val bottomGlow = when {
-                isAmoled -> Color(0xFF38BDF8).copy(alpha = 0.16f)
-                isDark -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f)
-                else -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.10f)
-            }
-            val orbBlur = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Modifier.blur(90.dp) else Modifier
+        if (levels.enabled) {
+            val os = levels.orbScale
+            val topGlow = cs.primary.copy(alpha = (if (isDark) 0.19f else 0.12f).scaledAlpha(os))
+            val midGlow = cs.secondary.copy(alpha = (if (isDark) 0.12f else 0.08f).scaledAlpha(os))
+            val bottomGlow = cs.tertiary.copy(alpha = (if (isDark) 0.15f else 0.10f).scaledAlpha(os))
+            val orbBlur = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Modifier.blur(levels.orbBlurDp) else Modifier
 
             Box(
                 modifier = Modifier
@@ -265,7 +305,7 @@ fun SpdhostBackdrop(
                     .size(340.dp)
                     .then(orbBlur)
                     .background(
-                        Brush.radialGradient(listOf(topGlow, topGlow.copy(alpha = 0.05f), Color.Transparent)),
+                        Brush.radialGradient(listOf(topGlow, topGlow.copy(alpha = topGlow.alpha * 0.25f), Color.Transparent)),
                         CircleShape,
                     ),
             )
@@ -276,7 +316,7 @@ fun SpdhostBackdrop(
                     .size(320.dp)
                     .then(orbBlur)
                     .background(
-                        Brush.radialGradient(listOf(midGlow, midGlow.copy(alpha = 0.04f), Color.Transparent)),
+                        Brush.radialGradient(listOf(midGlow, midGlow.copy(alpha = midGlow.alpha * 0.25f), Color.Transparent)),
                         CircleShape,
                     ),
             )
@@ -287,7 +327,7 @@ fun SpdhostBackdrop(
                     .size(320.dp)
                     .then(orbBlur)
                     .background(
-                        Brush.radialGradient(listOf(bottomGlow, bottomGlow.copy(alpha = 0.04f), Color.Transparent)),
+                        Brush.radialGradient(listOf(bottomGlow, bottomGlow.copy(alpha = bottomGlow.alpha * 0.25f), Color.Transparent)),
                         CircleShape,
                     ),
             )
@@ -296,21 +336,19 @@ fun SpdhostBackdrop(
     }
 }
 
-/**
- * Floating frosted top bar when Liquid Glass is enabled, or a clean flat header
- * bar when disabled.
- */
+/** Floating frosted top bar when glass is enabled, or flat header bar when off. */
 @Composable
 fun GlassTopBar(
     title: @Composable () -> Unit,
     actions: @Composable RowScope.() -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val glass = LocalLiquidGlass.current
+    val levels = rememberGlassLevels()
     val isDark = LocalIsDarkTheme.current
-    val isAmoled = LocalIsAmoled.current
+    val shapes = LocalGlassShapes.current
+    val cs = MaterialTheme.colorScheme
 
-    val outerMod = if (glass) {
+    val outerMod = if (levels.enabled) {
         modifier
             .fillMaxWidth()
             .statusBarsPadding()
@@ -322,16 +360,20 @@ fun GlassTopBar(
             .padding(horizontal = 4.dp, vertical = 2.dp)
     }
 
-    val shape = if (glass) RoundedCornerShape(GlassRadius.TopBar) else RoundedCornerShape(0.dp)
-    val fillBrush = if (glass) {
+    val shape = if (levels.enabled) shapes.topBar else RoundedCornerShape(0.dp)
+    val fillBrush = if (levels.enabled) {
+        val fs = levels.fillScale
         Brush.verticalGradient(
-            when {
-                isAmoled -> listOf(Color(0xFF1A2922).copy(alpha = 0.66f), Color(0xFF0A120E).copy(alpha = 0.76f))
-                isDark -> listOf(
-                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
-                    MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.80f),
+            if (isDark) {
+                listOf(
+                    cs.surfaceContainerHigh.copy(alpha = 0.68f.scaledAlpha(fs)),
+                    cs.surfaceContainerLow.copy(alpha = 0.78f.scaledAlpha(fs)),
                 )
-                else -> listOf(Color.White.copy(alpha = 0.82f), Color.White.copy(alpha = 0.68f))
+            } else {
+                listOf(
+                    cs.surfaceContainerLowest.copy(alpha = 0.84f.scaledAlpha(fs)),
+                    cs.surfaceContainerLowest.copy(alpha = 0.68f.scaledAlpha(fs)),
+                )
             }
         )
     } else {
@@ -341,16 +383,16 @@ fun GlassTopBar(
     Surface(
         modifier = outerMod,
         shape = shape,
-        color = if (glass) Color.Transparent else MaterialTheme.colorScheme.background,
-        border = if (glass) glassSpecularBorder(strong = true) else null,
-        shadowElevation = if (glass) 8.dp else 0.dp,
+        color = if (levels.enabled) Color.Transparent else cs.background,
+        border = if (levels.enabled) glassSpecularBorder(strong = true) else null,
+        shadowElevation = if (levels.enabled) 8.dp else 0.dp,
     ) {
-        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+        CompositionLocalProvider(LocalContentColor provides cs.onSurface) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .then(if (fillBrush != null) Modifier.background(fillBrush) else Modifier)
-                    .padding(horizontal = if (glass) 12.dp else 10.dp, vertical = 6.dp),
+                    .padding(horizontal = if (levels.enabled) 12.dp else 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -365,43 +407,35 @@ fun GlassTopBar(
     }
 }
 
-/**
- * Primary frosted liquid-glass card with 45-degree specular rim and layered top
- * highlight sheen. Falls back cleanly to a solid flat rounded card when disabled.
- */
+/** Primary frosted card with specular border, or solid flat card when glass is off. */
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
-    shape: Shape = GlassCardShape,
+    shape: Shape = LocalGlassShapes.current.card,
     accent: Color? = null,
-    contentPadding: Dp = 16.dp,
+    contentPadding: Dp = LocalUiDensity.current.cardPadding,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val glass = LocalLiquidGlass.current
+    val levels = rememberGlassLevels()
     val isDark = LocalIsDarkTheme.current
-    val isAmoled = LocalIsAmoled.current
+    val density = LocalUiDensity.current
+    val cs = MaterialTheme.colorScheme
 
-    val fillBrush = if (glass) {
+    val fillBrush = if (levels.enabled) {
+        val fs = levels.fillScale
         val top = when {
-            accent != null && isDark -> accent.copy(alpha = 0.16f)
-            accent != null -> accent.copy(alpha = 0.11f)
-            isAmoled -> Color(0xFF1F3027).copy(alpha = 0.46f)
-            isDark -> Color.White.copy(alpha = 0.10f)
-            else -> Color.White.copy(alpha = 0.84f)
+            accent != null && isDark -> lerp(cs.surfaceContainerHigh, accent, 0.24f).copy(alpha = 0.62f.scaledAlpha(fs))
+            accent != null -> lerp(cs.surfaceContainerLowest, accent, 0.12f).copy(alpha = 0.84f.scaledAlpha(fs))
+            isDark -> cs.surfaceContainerHigh.copy(alpha = 0.56f.scaledAlpha(fs))
+            else -> cs.surfaceContainerLowest.copy(alpha = 0.84f.scaledAlpha(fs))
         }
         val mid = when {
-            accent != null && isDark -> Color(0xFF0C1410).copy(alpha = 0.62f)
-            accent != null -> Color.White.copy(alpha = 0.72f)
-            isAmoled -> Color(0xFF0B1310).copy(alpha = 0.58f)
-            isDark -> MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.64f)
-            else -> Color.White.copy(alpha = 0.66f)
+            isDark -> cs.surfaceContainerLow.copy(alpha = 0.64f.scaledAlpha(fs))
+            else -> cs.surfaceContainerLowest.copy(alpha = 0.70f.scaledAlpha(fs))
         }
         val bottom = when {
-            accent != null && isDark -> Color(0xFF0E1813).copy(alpha = 0.68f)
-            accent != null -> Color.White.copy(alpha = 0.78f)
-            isAmoled -> Color(0xFF101C16).copy(alpha = 0.62f)
-            isDark -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.70f)
-            else -> Color.White.copy(alpha = 0.74f)
+            isDark -> cs.surfaceContainer.copy(alpha = 0.70f.scaledAlpha(fs))
+            else -> cs.surfaceContainerLow.copy(alpha = 0.78f.scaledAlpha(fs))
         }
         Brush.verticalGradient(listOf(top, mid, bottom))
     } else {
@@ -409,9 +443,9 @@ fun GlassCard(
     }
 
     val solidColor = when {
-        glass -> Color.Transparent
-        accent != null -> accent.copy(alpha = if (isDark) 0.10f else 0.08f)
-        else -> MaterialTheme.colorScheme.surfaceContainerLow
+        levels.enabled -> Color.Transparent
+        accent != null -> lerp(cs.surfaceContainerLow, accent, if (isDark) 0.11f else 0.08f)
+        else -> cs.surfaceContainerLow
     }
 
     Surface(
@@ -425,45 +459,51 @@ fun GlassCard(
                 .fillMaxWidth()
                 .then(if (fillBrush != null) Modifier.background(fillBrush) else Modifier)
                 .padding(contentPadding),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(density.cardSpacing),
             content = content,
         )
     }
 }
 
-/** Primary frosted action button with specular top highlight and spring press feedback. */
+/** Primary action button with specular top highlight and motion-aware feedback. */
 @Composable
 fun GlassButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     accent: Color = MaterialTheme.colorScheme.primary,
-    contentColor: Color = MaterialTheme.colorScheme.onPrimary,
-    shape: Shape = GlassButtonShape,
-    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 11.dp),
+    contentColor: Color = UiAppearance.deriveOnColor(accent),
+    shape: Shape = LocalGlassShapes.current.button,
+    contentPadding: PaddingValues = PaddingValues(
+        horizontal = LocalUiDensity.current.buttonHorizontalPadding,
+        vertical = LocalUiDensity.current.buttonVerticalPadding,
+    ),
     content: @Composable RowScope.() -> Unit,
 ) {
-    val glass = LocalLiquidGlass.current
+    val levels = rememberGlassLevels()
+    val motion = LocalMotionConfig.current
+    val density = LocalUiDensity.current
+    val haptic = rememberGlassHaptic()
     val interaction = remember { MutableInteractionSource() }
-    val alpha = if (enabled) 1f else 0.42f
+    val alpha = if (enabled) 1f else 0.45f
 
-    val bgBrush = if (glass) {
+    val bgBrush = if (levels.enabled) {
         Brush.verticalGradient(
             listOf(
                 accent.copy(alpha = if (enabled) 0.96f else 0.34f),
-                accent.copy(alpha = if (enabled) 0.76f else 0.24f),
+                accent.copy(alpha = if (enabled) 0.78f else 0.24f),
             )
         )
     } else {
         null
     }
-    val border = if (glass) {
+    val border = if (levels.enabled) {
         BorderStroke(
             1.dp,
             Brush.verticalGradient(
                 listOf(
-                    Color.White.copy(alpha = if (enabled) 0.44f else 0.12f),
-                    accent.copy(alpha = if (enabled) 0.32f else 0.10f),
+                    Color.White.copy(alpha = (if (enabled) 0.42f else 0.12f).scaledAlpha(levels.borderScale)),
+                    accent.copy(alpha = (if (enabled) 0.32f else 0.10f).scaledAlpha(levels.borderScale)),
                 )
             ),
         )
@@ -477,18 +517,22 @@ fun GlassButton(
             .clip(shape)
             .clickable(
                 interactionSource = interaction,
-                indication = null,
+                indication = if (motion.allowPressScale) null else LocalIndication.current,
                 enabled = enabled,
-                onClick = onClick,
+                role = Role.Button,
+                onClick = {
+                    haptic()
+                    onClick()
+                },
             ),
         shape = shape,
-        color = if (glass) Color.Transparent else accent.copy(alpha = if (enabled) 1f else 0.32f),
+        color = if (levels.enabled) Color.Transparent else accent.copy(alpha = if (enabled) 1f else 0.32f),
         border = border,
     ) {
         CompositionLocalProvider(LocalContentColor provides contentColor.copy(alpha = alpha)) {
             Row(
                 modifier = Modifier
-                    .defaultMinSize(minHeight = 42.dp)
+                    .defaultMinSize(minHeight = density.buttonMinHeight)
                     .then(if (bgBrush != null) Modifier.background(bgBrush) else Modifier)
                     .padding(contentPadding),
                 horizontalArrangement = Arrangement.Center,
@@ -499,33 +543,41 @@ fun GlassButton(
     }
 }
 
-/** Secondary frosted translucent button with specular rim and spring press feedback. */
+/** Secondary translucent button with specular rim and motion-aware feedback. */
 @Composable
 fun GlassOutlinedButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     accent: Color? = null,
-    shape: Shape = GlassButtonShape,
-    contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+    shape: Shape = LocalGlassShapes.current.button,
+    contentPadding: PaddingValues = PaddingValues(
+        horizontal = (LocalUiDensity.current.buttonHorizontalPadding - 2.dp).coerceAtLeast(10.dp),
+        vertical = (LocalUiDensity.current.buttonVerticalPadding - 1.dp).coerceAtLeast(7.dp),
+    ),
     content: @Composable RowScope.() -> Unit,
 ) {
-    val glass = LocalLiquidGlass.current
+    val levels = rememberGlassLevels()
     val isDark = LocalIsDarkTheme.current
+    val motion = LocalMotionConfig.current
+    val density = LocalUiDensity.current
+    val haptic = rememberGlassHaptic()
+    val cs = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
-    val fgBase = accent ?: MaterialTheme.colorScheme.onSurface
+    val fgBase = accent ?: cs.onSurface
     val fg = fgBase.copy(alpha = if (enabled) 1f else 0.50f)
 
-    val fillBrush = if (glass) {
+    val fillBrush = if (levels.enabled) {
+        val fs = levels.fillScale
         val top = when {
-            accent != null -> accent.copy(alpha = if (enabled) 0.20f else 0.08f)
-            isDark -> Color.White.copy(alpha = if (enabled) 0.14f else 0.06f)
-            else -> Color.White.copy(alpha = if (enabled) 0.86f else 0.52f)
+            accent != null -> accent.copy(alpha = (if (enabled) 0.20f else 0.08f).scaledAlpha(fs))
+            isDark -> Color.White.copy(alpha = (if (enabled) 0.12f else 0.05f).scaledAlpha(fs))
+            else -> cs.surfaceContainerLowest.copy(alpha = (if (enabled) 0.86f else 0.52f).scaledAlpha(fs))
         }
         val bottom = when {
-            accent != null -> accent.copy(alpha = if (enabled) 0.09f else 0.03f)
-            isDark -> Color.White.copy(alpha = if (enabled) 0.06f else 0.03f)
-            else -> Color.White.copy(alpha = if (enabled) 0.64f else 0.36f)
+            accent != null -> accent.copy(alpha = (if (enabled) 0.09f else 0.03f).scaledAlpha(fs))
+            isDark -> Color.White.copy(alpha = (if (enabled) 0.05f else 0.02f).scaledAlpha(fs))
+            else -> cs.surfaceContainerLowest.copy(alpha = (if (enabled) 0.64f else 0.36f).scaledAlpha(fs))
         }
         Brush.verticalGradient(listOf(top, bottom))
     } else {
@@ -538,18 +590,22 @@ fun GlassOutlinedButton(
             .clip(shape)
             .clickable(
                 interactionSource = interaction,
-                indication = null,
+                indication = if (motion.allowPressScale) null else LocalIndication.current,
                 enabled = enabled,
-                onClick = onClick,
+                role = Role.Button,
+                onClick = {
+                    haptic()
+                    onClick()
+                },
             ),
         shape = shape,
-        color = if (glass) Color.Transparent else Color.Transparent,
+        color = Color.Transparent,
         border = glassSpecularBorder(accent = if (enabled) accent else null),
     ) {
         CompositionLocalProvider(LocalContentColor provides fg) {
             Row(
                 modifier = Modifier
-                    .defaultMinSize(minHeight = 40.dp)
+                    .defaultMinSize(minHeight = (density.buttonMinHeight - 2.dp).coerceAtLeast(36.dp))
                     .then(if (fillBrush != null) Modifier.background(fillBrush) else Modifier)
                     .padding(contentPadding),
                 horizontalArrangement = Arrangement.Center,
@@ -560,7 +616,7 @@ fun GlassOutlinedButton(
     }
 }
 
-/** Frosted pill filter/choice chip with animated selection color and spring press feedback. */
+/** Choice/filter chip with animated selection colors and motion-aware feedback. */
 @Composable
 fun GlassChip(
     selected: Boolean,
@@ -571,49 +627,62 @@ fun GlassChip(
     accent: Color = MaterialTheme.colorScheme.primary,
     leadingIcon: ImageVector? = null,
 ) {
-    val glass = LocalLiquidGlass.current
+    val levels = rememberGlassLevels()
     val isDark = LocalIsDarkTheme.current
+    val motion = LocalMotionConfig.current
+    val shapes = LocalGlassShapes.current
+    val density = LocalUiDensity.current
+    val haptic = rememberGlassHaptic()
+    val cs = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
 
     val targetBg = when {
-        selected -> accent.copy(alpha = if (glass) 0.28f else 0.20f)
-        glass && isDark -> Color.White.copy(alpha = 0.10f)
-        glass -> Color.White.copy(alpha = 0.78f)
-        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+        selected -> accent.copy(alpha = if (levels.enabled) 0.26f.scaledAlpha(levels.fillScale) else 0.20f)
+        levels.enabled && isDark -> Color.White.copy(alpha = 0.09f.scaledAlpha(levels.fillScale))
+        levels.enabled -> cs.surfaceContainerLowest.copy(alpha = 0.78f.scaledAlpha(levels.fillScale))
+        else -> cs.surfaceContainerHigh
     }
     val targetRim = when {
-        selected -> accent.copy(alpha = if (glass) 0.66f else 0.48f)
-        glass && isDark -> Color.White.copy(alpha = 0.22f)
-        glass -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
-        else -> MaterialTheme.colorScheme.outlineVariant
+        selected -> accent.copy(alpha = if (levels.enabled) 0.66f.scaledAlpha(levels.borderScale) else 0.48f)
+        levels.enabled && isDark -> Color.White.copy(alpha = 0.20f.scaledAlpha(levels.borderScale))
+        levels.enabled -> cs.outlineVariant.copy(alpha = 0.72f)
+        else -> cs.outlineVariant
     }
     val targetFg = when {
-        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.52f)
-        selected -> if (isDark) Color(0xFFFFFFFF) else accent
-        isDark -> Color(0xFFEAF2ED)
-        else -> MaterialTheme.colorScheme.onSurface
+        !enabled -> cs.onSurfaceVariant.copy(alpha = 0.52f)
+        selected -> if (isDark) cs.onSurface else accent
+        else -> cs.onSurface
     }
 
-    val bg by animateColorAsState(targetBg, tween(160), label = "chipBg")
-    val rim by animateColorAsState(targetRim, tween(160), label = "chipRim")
-    val fg by animateColorAsState(targetFg, tween(160), label = "chipFg")
+    val colorSpec = motion.tweenSpec<Color>(160)
+    val bg by animateColorAsState(targetBg, colorSpec, label = "chipBg")
+    val rim by animateColorAsState(targetRim, colorSpec, label = "chipRim")
+    val fg by animateColorAsState(targetFg, colorSpec, label = "chipFg")
 
     Surface(
         modifier = modifier
             .glassPressScale(interaction, enabled)
-            .clip(CircleShape)
+            .clip(shapes.chipShape)
+            .semantics { this.selected = selected }
             .clickable(
                 interactionSource = interaction,
-                indication = null,
+                indication = if (motion.allowPressScale) null else LocalIndication.current,
                 enabled = enabled,
-                onClick = onClick,
+                role = Role.Button,
+                onClick = {
+                    haptic()
+                    onClick()
+                },
             ),
-        shape = CircleShape,
+        shape = shapes.chipShape,
         color = bg,
         border = BorderStroke(1.dp, rim),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            modifier = Modifier.padding(
+                horizontal = density.chipHorizontalPadding,
+                vertical = density.chipVerticalPadding,
+            ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
@@ -626,12 +695,14 @@ fun GlassChip(
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
 }
 
-/** Rounded frosted text input matching the glass system. */
+/** Rounded text input matching the active canvas, glass, and shape tokens. */
 @Composable
 fun GlassTextField(
     value: String,
@@ -643,17 +714,23 @@ fun GlassTextField(
     enabled: Boolean = true,
     leadingIcon: (@Composable () -> Unit)? = null,
     trailingIcon: (@Composable () -> Unit)? = null,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    isError: Boolean = false,
+    supportingText: String? = null,
 ) {
-    val glass = LocalLiquidGlass.current
+    val levels = rememberGlassLevels()
     val isDark = LocalIsDarkTheme.current
+    val shapes = LocalGlassShapes.current
+    val cs = MaterialTheme.colorScheme
     val container = when {
-        glass && isDark -> Color.White.copy(alpha = 0.09f)
-        glass -> Color.White.copy(alpha = 0.82f)
-        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+        levels.enabled && isDark -> Color.White.copy(alpha = 0.08f.scaledAlpha(levels.fillScale))
+        levels.enabled -> cs.surfaceContainerLowest.copy(alpha = 0.84f.scaledAlpha(levels.fillScale))
+        else -> cs.surfaceContainerHigh
     }
     val unfocusedBorder = when {
-        glass && isDark -> Color.White.copy(alpha = 0.24f)
-        else -> MaterialTheme.colorScheme.outline
+        levels.enabled && isDark -> Color.White.copy(alpha = 0.22f.scaledAlpha(levels.borderScale))
+        else -> cs.outline
     }
 
     OutlinedTextField(
@@ -663,66 +740,97 @@ fun GlassTextField(
         placeholder = placeholder?.let { { Text(it) } },
         leadingIcon = leadingIcon,
         trailingIcon = trailingIcon,
+        supportingText = supportingText?.let { { Text(it) } },
+        isError = isError,
+        keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
         singleLine = singleLine,
         enabled = enabled,
-        shape = GlassInnerShape,
+        shape = shapes.inner,
         colors = OutlinedTextFieldDefaults.colors(
-            focusedTextColor = MaterialTheme.colorScheme.onSurface,
-            unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-            disabledTextColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+            focusedTextColor = cs.onSurface,
+            unfocusedTextColor = cs.onSurface,
+            disabledTextColor = cs.onSurface.copy(alpha = 0.6f),
+            errorTextColor = cs.onSurface,
             focusedContainerColor = container,
             unfocusedContainerColor = container,
             disabledContainerColor = container.copy(alpha = 0.5f),
-            focusedLabelColor = MaterialTheme.colorScheme.primary,
-            unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            focusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            unfocusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            focusedLeadingIconColor = MaterialTheme.colorScheme.primary,
-            unfocusedLeadingIconColor = MaterialTheme.colorScheme.onSurface,
-            focusedTrailingIconColor = MaterialTheme.colorScheme.onSurface,
-            unfocusedTrailingIconColor = MaterialTheme.colorScheme.onSurface,
-            cursorColor = MaterialTheme.colorScheme.primary,
+            errorContainerColor = container,
+            focusedLabelColor = cs.primary,
+            unfocusedLabelColor = cs.onSurfaceVariant,
+            errorLabelColor = cs.error,
+            focusedPlaceholderColor = cs.onSurfaceVariant,
+            unfocusedPlaceholderColor = cs.onSurfaceVariant,
+            focusedLeadingIconColor = cs.primary,
+            unfocusedLeadingIconColor = cs.onSurface,
+            errorLeadingIconColor = cs.error,
+            focusedTrailingIconColor = cs.onSurface,
+            unfocusedTrailingIconColor = cs.onSurface,
+            errorTrailingIconColor = cs.error,
+            focusedSupportingTextColor = cs.onSurfaceVariant,
+            unfocusedSupportingTextColor = cs.onSurfaceVariant,
+            errorSupportingTextColor = cs.error,
+            cursorColor = cs.primary,
+            errorCursorColor = cs.error,
             unfocusedBorderColor = unfocusedBorder,
-            focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.86f),
+            focusedBorderColor = cs.primary.copy(alpha = 0.86f),
+            errorBorderColor = cs.error,
         ),
         modifier = modifier.fillMaxWidth(),
     )
 }
 
-/** Subtle tinted glass callout banner that blends smoothly into AMOLED/Dark/Light. */
+/** Tinted callout banner adapting to every canvas and glass level. */
 @Composable
 fun GlassBanner(
     accent: Color,
     modifier: Modifier = Modifier,
-    shape: Shape = GlassInnerShape,
+    shape: Shape = LocalGlassShapes.current.inner,
     onClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val glass = LocalLiquidGlass.current
+    val levels = rememberGlassLevels()
     val isDark = LocalIsDarkTheme.current
+    val density = LocalUiDensity.current
+    val haptic = rememberGlassHaptic()
+    val cs = MaterialTheme.colorScheme
 
-    val fillBrush = if (glass) {
+    val fillBrush = if (levels.enabled) {
+        val fs = levels.fillScale
         Brush.verticalGradient(
             listOf(
-                accent.copy(alpha = if (isDark) 0.18f else 0.13f),
-                accent.copy(alpha = if (isDark) 0.07f else 0.05f),
+                accent.copy(alpha = (if (isDark) 0.17f else 0.12f).scaledAlpha(fs)),
+                accent.copy(alpha = (if (isDark) 0.06f else 0.04f).scaledAlpha(fs)),
             )
         )
     } else {
         null
     }
 
-    val baseColor = if (glass) {
-        if (isDark) Color(0xFF0A120E).copy(alpha = 0.58f) else Color.White.copy(alpha = 0.78f)
+    val baseColor = if (levels.enabled) {
+        if (isDark) {
+            cs.surfaceContainerLow.copy(alpha = 0.62f.scaledAlpha(levels.fillScale))
+        } else {
+            cs.surfaceContainerLowest.copy(alpha = 0.80f.scaledAlpha(levels.fillScale))
+        }
     } else {
-        accent.copy(alpha = if (isDark) 0.11f else 0.09f)
+        lerp(cs.surfaceContainerLow, accent, if (isDark) 0.11f else 0.09f)
     }
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .then(
-                if (onClick != null) Modifier.clip(shape).clickable(onClick = onClick) else Modifier
+                if (onClick != null) {
+                    Modifier
+                        .clip(shape)
+                        .clickable(role = Role.Button) {
+                            haptic()
+                            onClick()
+                        }
+                } else {
+                    Modifier
+                }
             ),
         shape = shape,
         color = baseColor,
@@ -732,34 +840,39 @@ fun GlassBanner(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(if (fillBrush != null) Modifier.background(fillBrush) else Modifier)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(
+                    horizontal = density.bannerHorizontalPadding,
+                    vertical = density.bannerVerticalPadding,
+                ),
             content = content,
         )
     }
 }
 
-/** Compact frosted pill badge used for status indicators and subtle tags. */
+/** Compact badge pill used for status indicators and short tags. */
 @Composable
 fun GlassPill(
     modifier: Modifier = Modifier,
     accent: Color? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val glass = LocalLiquidGlass.current
+    val levels = rememberGlassLevels()
     val isDark = LocalIsDarkTheme.current
+    val shapes = LocalGlassShapes.current
+    val cs = MaterialTheme.colorScheme
     val bg = when {
-        accent != null -> accent.copy(alpha = if (isDark) 0.22f else 0.15f)
-        glass && isDark -> Color.White.copy(alpha = 0.12f)
-        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+        accent != null -> accent.copy(alpha = if (isDark) 0.22f else 0.14f)
+        levels.enabled && isDark -> Color.White.copy(alpha = 0.11f.scaledAlpha(levels.fillScale))
+        else -> cs.surfaceContainerHigh
     }
     val rim = when {
-        accent != null -> accent.copy(alpha = if (glass) 0.50f else 0.30f)
-        glass && isDark -> Color.White.copy(alpha = 0.24f)
-        else -> MaterialTheme.colorScheme.outlineVariant
+        accent != null -> accent.copy(alpha = if (levels.enabled) 0.50f.scaledAlpha(levels.borderScale) else 0.30f)
+        levels.enabled && isDark -> Color.White.copy(alpha = 0.22f.scaledAlpha(levels.borderScale))
+        else -> cs.outlineVariant
     }
     Surface(
         modifier = modifier,
-        shape = CircleShape,
+        shape = shapes.chipShape,
         color = bg,
         border = BorderStroke(1.dp, rim),
     ) {
@@ -771,26 +884,32 @@ fun GlassPill(
     }
 }
 
-/** Frosted modal overlay container used by Welcome, Changelog, and custom dialogs. */
+/** Modal card container used by dialogs and full-screen overlays. */
 @Composable
 fun GlassModalCard(
     modifier: Modifier = Modifier,
     accent: Color? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val glass = LocalLiquidGlass.current
+    val levels = rememberGlassLevels()
     val isDark = LocalIsDarkTheme.current
-    val isAmoled = LocalIsAmoled.current
+    val shapes = LocalGlassShapes.current
+    val density = LocalUiDensity.current
+    val cs = MaterialTheme.colorScheme
 
-    val fillBrush = if (glass) {
+    val fillBrush = if (levels.enabled) {
+        val fs = levels.fillScale
         Brush.verticalGradient(
-            when {
-                isAmoled -> listOf(Color(0xFF1A2821).copy(alpha = 0.86f), Color(0xFF0A110E).copy(alpha = 0.92f))
-                isDark -> listOf(
-                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f),
-                    MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.95f),
+            if (isDark) {
+                listOf(
+                    cs.surfaceContainerHigh.copy(alpha = 0.88f.scaledAlpha(fs)),
+                    cs.surfaceContainerLow.copy(alpha = 0.94f.scaledAlpha(fs)),
                 )
-                else -> listOf(Color.White.copy(alpha = 0.94f), Color(0xFFF3F8F5).copy(alpha = 0.92f))
+            } else {
+                listOf(
+                    cs.surfaceContainerLowest.copy(alpha = 0.95f.scaledAlpha(fs)),
+                    cs.surfaceContainerLow.copy(alpha = 0.92f.scaledAlpha(fs)),
+                )
             }
         )
     } else {
@@ -799,26 +918,113 @@ fun GlassModalCard(
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = GlassDialogShape,
-        color = if (glass) Color.Transparent else glassDialogContainerColor(),
+        shape = shapes.dialog,
+        color = if (levels.enabled) Color.Transparent else glassDialogContainerColor(),
         border = glassSpecularBorder(accent = accent, strong = true),
-        shadowElevation = if (glass) 16.dp else 4.dp,
+        shadowElevation = if (levels.enabled) 16.dp else 4.dp,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(if (fillBrush != null) Modifier.background(fillBrush) else Modifier)
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(density.cardPadding + 4.dp),
+            verticalArrangement = Arrangement.spacedBy(density.cardSpacing + 2.dp),
             content = content,
         )
     }
 }
 
-/**
- * Rounded-square tinted glass icon tile (`13.dp` radius) with accent fill
- * (18% dark / 13% light), luminous 1.dp accent rim, and centered crisp icon.
- */
+/** Reusable modal dialog shell with keyboard-aware `imePadding()` and centered glass card. */
+@Composable
+fun GlassModalDialog(
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    accent: Color? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismissRequest,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .padding(horizontal = 16.dp, vertical = 20.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            GlassModalCard(
+                modifier = modifier.widthIn(max = 460.dp),
+                accent = accent,
+                content = content,
+            )
+        }
+    }
+}
+
+/** Accessible full-width switch row with optional subtitle and haptic feedback. */
+@Composable
+fun GlassSwitchRow(
+    title: String,
+    subtitle: String? = null,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val haptic = rememberGlassHaptic()
+    val shapes = LocalGlassShapes.current
+    val cs = MaterialTheme.colorScheme
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shapes.inner)
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = { next ->
+                    haptic()
+                    onCheckedChange(next)
+                },
+            )
+            .padding(vertical = 6.dp, horizontal = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = if (enabled) cs.onSurface else cs.onSurface.copy(alpha = 0.5f),
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (enabled) cs.onSurfaceVariant else cs.onSurfaceVariant.copy(alpha = 0.5f),
+                )
+            }
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            enabled = enabled,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = cs.onPrimary,
+                checkedTrackColor = cs.primary,
+                uncheckedThumbColor = cs.onSurfaceVariant,
+                uncheckedTrackColor = cs.surfaceContainerHighest,
+                uncheckedBorderColor = cs.outlineVariant,
+            ),
+        )
+    }
+}
+
+/** Rounded-square tinted icon tile with accent rim and centered icon. */
 @Composable
 fun GlassIconTile(
     icon: ImageVector,
@@ -827,27 +1033,28 @@ fun GlassIconTile(
     iconSize: Dp = 20.dp,
     modifier: Modifier = Modifier,
 ) {
-    val glass = LocalLiquidGlass.current
+    val levels = rememberGlassLevels()
     val isDark = LocalIsDarkTheme.current
+    val shapes = LocalGlassShapes.current
 
     val fillColor = accent.copy(alpha = if (isDark) 0.18f else 0.13f)
-    val rimBorder = if (glass) {
+    val rimBorder = if (levels.enabled) {
         BorderStroke(
             width = 1.dp,
             brush = Brush.verticalGradient(
                 listOf(
-                    accent.copy(alpha = if (isDark) 0.54f else 0.42f),
-                    accent.copy(alpha = if (isDark) 0.22f else 0.18f),
+                    accent.copy(alpha = (if (isDark) 0.54f else 0.42f).scaledAlpha(levels.borderScale)),
+                    accent.copy(alpha = (if (isDark) 0.22f else 0.18f).scaledAlpha(levels.borderScale)),
                 )
             ),
         )
     } else {
         BorderStroke(1.dp, accent.copy(alpha = if (isDark) 0.36f else 0.28f))
     }
-    val topSheen = if (glass) {
+    val topSheen = if (levels.enabled) {
         Brush.verticalGradient(
             listOf(
-                Color.White.copy(alpha = if (isDark) 0.11f else 0.34f),
+                Color.White.copy(alpha = (if (isDark) 0.11f else 0.34f).scaledAlpha(levels.fillScale)),
                 Color.Transparent,
             )
         )
@@ -857,7 +1064,7 @@ fun GlassIconTile(
 
     Surface(
         modifier = modifier.size(size),
-        shape = GlassIconTileShape,
+        shape = shapes.iconTile,
         color = fillColor,
         border = rimBorder,
     ) {
@@ -877,11 +1084,7 @@ fun GlassIconTile(
     }
 }
 
-/**
- * Tappable `20.dp` rounded Bento frosted action tile with specular rim, spring
- * press feedback, top icon tile + optional status badge pill, bold title,
- * muted subtitle, and a crisp `0.50f` alpha disabled state.
- */
+/** Tappable Bento action tile with icon tile, optional status badge, title, and subtitle. */
 @Composable
 fun BentoActionTile(
     title: String,
@@ -893,28 +1096,33 @@ fun BentoActionTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val glass = LocalLiquidGlass.current
+    val levels = rememberGlassLevels()
     val isDark = LocalIsDarkTheme.current
-    val isAmoled = LocalIsAmoled.current
+    val motion = LocalMotionConfig.current
+    val shapes = LocalGlassShapes.current
+    val density = LocalUiDensity.current
+    val haptic = rememberGlassHaptic()
+    val cs = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
-    val shape = GlassBentoShape
+    val shape = shapes.bento
 
-    val fillBrush = if (glass) {
+    val fillBrush = if (levels.enabled) {
+        val fs = levels.fillScale
         val top = when {
-            enabled && isDark -> accent.copy(alpha = 0.16f)
-            enabled -> accent.copy(alpha = 0.11f)
-            isDark -> Color.White.copy(alpha = 0.05f)
-            else -> Color.White.copy(alpha = 0.72f)
+            enabled && isDark -> lerp(cs.surfaceContainerHigh, accent, 0.22f).copy(alpha = 0.62f.scaledAlpha(fs))
+            enabled -> lerp(cs.surfaceContainerLowest, accent, 0.12f).copy(alpha = 0.86f.scaledAlpha(fs))
+            isDark -> Color.White.copy(alpha = 0.05f.scaledAlpha(fs))
+            else -> cs.surfaceContainerLowest.copy(alpha = 0.72f.scaledAlpha(fs))
         }
-        val mid = when {
-            isAmoled -> Color(0xFF0B1310).copy(alpha = 0.64f)
-            isDark -> MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.70f)
-            else -> Color.White.copy(alpha = 0.76f)
+        val mid = if (isDark) {
+            cs.surfaceContainerLow.copy(alpha = 0.68f.scaledAlpha(fs))
+        } else {
+            cs.surfaceContainerLowest.copy(alpha = 0.76f.scaledAlpha(fs))
         }
-        val bottom = when {
-            isAmoled -> Color(0xFF101C16).copy(alpha = 0.72f)
-            isDark -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.76f)
-            else -> Color.White.copy(alpha = 0.86f)
+        val bottom = if (isDark) {
+            cs.surfaceContainer.copy(alpha = 0.76f.scaledAlpha(fs))
+        } else {
+            cs.surfaceContainerLow.copy(alpha = 0.84f.scaledAlpha(fs))
         }
         Brush.verticalGradient(listOf(top, mid, bottom))
     } else {
@@ -922,9 +1130,9 @@ fun BentoActionTile(
     }
 
     val solidColor = when {
-        glass -> Color.Transparent
-        enabled -> accent.copy(alpha = if (isDark) 0.08f else 0.06f)
-        else -> MaterialTheme.colorScheme.surfaceContainerLow
+        levels.enabled -> Color.Transparent
+        enabled -> lerp(cs.surfaceContainerLow, accent, if (isDark) 0.08f else 0.06f)
+        else -> cs.surfaceContainerLow
     }
 
     Surface(
@@ -934,9 +1142,13 @@ fun BentoActionTile(
             .clip(shape)
             .clickable(
                 interactionSource = interaction,
-                indication = null,
+                indication = if (motion.allowPressScale) null else LocalIndication.current,
                 enabled = enabled,
-                onClick = onClick,
+                role = Role.Button,
+                onClick = {
+                    haptic()
+                    onClick()
+                },
             ),
         shape = shape,
         color = solidColor,
@@ -945,9 +1157,9 @@ fun BentoActionTile(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 108.dp)
+                .defaultMinSize(minHeight = density.tileMinHeight)
                 .then(if (fillBrush != null) Modifier.background(fillBrush) else Modifier)
-                .padding(14.dp)
+                .padding(density.tilePadding)
                 .graphicsLayer { alpha = if (enabled) 1f else 0.50f },
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -983,14 +1195,14 @@ fun BentoActionTile(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = cs.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = cs.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -999,10 +1211,7 @@ fun BentoActionTile(
     }
 }
 
-/**
- * Full-width pill-shaped frosted segmented control with an animated glowing
- * capsule thumb and crisp single-line high-contrast labels.
- */
+/** Full-width segmented control with animated selection thumb and single-line labels. */
 @Composable
 fun GlassSegmentedControl(
     items: List<String>,
@@ -1011,25 +1220,26 @@ fun GlassSegmentedControl(
     modifier: Modifier = Modifier,
 ) {
     if (items.isEmpty()) return
-    val glass = LocalLiquidGlass.current
+    val levels = rememberGlassLevels()
     val isDark = LocalIsDarkTheme.current
-    val isAmoled = LocalIsAmoled.current
+    val motion = LocalMotionConfig.current
+    val shapes = LocalGlassShapes.current
+    val haptic = rememberGlassHaptic()
+    val cs = MaterialTheme.colorScheme
     val safeIndex = selectedIndex.coerceIn(0, items.lastIndex)
 
-    val trackBrush = if (glass) {
+    val trackBrush = if (levels.enabled) {
+        val fs = levels.fillScale
         Brush.verticalGradient(
-            when {
-                isAmoled -> listOf(
-                    Color(0xFF0C1511).copy(alpha = 0.82f),
-                    Color(0xFF14211B).copy(alpha = 0.72f),
+            if (isDark) {
+                listOf(
+                    cs.surfaceContainerLow.copy(alpha = 0.84f.scaledAlpha(fs)),
+                    cs.surfaceContainer.copy(alpha = 0.74f.scaledAlpha(fs)),
                 )
-                isDark -> listOf(
-                    MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.84f),
-                    MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.74f),
-                )
-                else -> listOf(
-                    Color(0xFFE3ECE6).copy(alpha = 0.88f),
-                    Color.White.copy(alpha = 0.80f),
+            } else {
+                listOf(
+                    cs.surfaceContainerHigh.copy(alpha = 0.88f.scaledAlpha(fs)),
+                    cs.surfaceContainerLowest.copy(alpha = 0.82f.scaledAlpha(fs)),
                 )
             }
         )
@@ -1037,45 +1247,37 @@ fun GlassSegmentedControl(
         null
     }
 
-    val trackSolid = when {
-        glass -> Color.Transparent
-        isAmoled -> Color(0xFF0A0F0D)
-        else -> MaterialTheme.colorScheme.surfaceContainerHigh
-    }
+    val trackSolid = if (levels.enabled) Color.Transparent else cs.surfaceContainerHigh
 
-    val thumbBrush = if (glass) {
+    val thumbBrush = if (levels.enabled) {
+        val fs = levels.fillScale
         Brush.verticalGradient(
             listOf(
-                MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.34f else 0.22f),
-                MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.16f else 0.11f),
+                cs.primary.copy(alpha = (if (isDark) 0.34f else 0.22f).scaledAlpha(fs)),
+                cs.primary.copy(alpha = (if (isDark) 0.16f else 0.11f).scaledAlpha(fs)),
             )
         )
     } else {
         null
     }
 
-    val thumbBorder = BorderStroke(
-        width = 1.dp,
-        brush = if (glass) {
-            Brush.verticalGradient(
+    val thumbBorder = if (levels.enabled) {
+        BorderStroke(
+            width = 1.dp,
+            brush = Brush.verticalGradient(
                 listOf(
-                    MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.78f else 0.56f),
-                    MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.26f else 0.22f),
+                    cs.primary.copy(alpha = (if (isDark) 0.76f else 0.56f).scaledAlpha(levels.borderScale)),
+                    cs.primary.copy(alpha = (if (isDark) 0.26f else 0.22f).scaledAlpha(levels.borderScale)),
                 )
-            )
-        } else {
-            Brush.verticalGradient(
-                listOf(
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.46f),
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.46f),
-                )
-            )
-        },
-    )
+            ),
+        )
+    } else {
+        BorderStroke(1.dp, cs.primary.copy(alpha = 0.46f))
+    }
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = CircleShape,
+        shape = shapes.chipShape,
         color = trackSolid,
         border = glassSpecularBorder(),
     ) {
@@ -1089,10 +1291,7 @@ fun GlassSegmentedControl(
             val segmentWidth = maxWidth / items.size
             val thumbOffset by animateDpAsState(
                 targetValue = segmentWidth * safeIndex,
-                animationSpec = spring(
-                    stiffness = Spring.StiffnessMediumLow,
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                ),
+                animationSpec = motion.springSpec(),
                 label = "segmentedThumbOffset",
             )
 
@@ -1101,14 +1300,14 @@ fun GlassSegmentedControl(
                     .offset(x = thumbOffset)
                     .width(segmentWidth)
                     .fillMaxHeight(),
-                shape = CircleShape,
-                color = if (glass) {
+                shape = shapes.chipShape,
+                color = if (levels.enabled) {
                     Color.Transparent
                 } else {
-                    MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.22f else 0.16f)
+                    cs.primary.copy(alpha = if (isDark) 0.22f else 0.16f)
                 },
                 border = thumbBorder,
-                shadowElevation = if (glass) 4.dp else 0.dp,
+                shadowElevation = if (levels.enabled) 4.dp else 0.dp,
             ) {
                 Box(
                     modifier = Modifier
@@ -1125,14 +1324,13 @@ fun GlassSegmentedControl(
                     val isSelected = idx == safeIndex
                     val interaction = remember { MutableInteractionSource() }
                     val targetFg = when {
-                        isSelected && isDark -> Color(0xFFFFFFFF)
-                        isSelected -> MaterialTheme.colorScheme.onPrimaryContainer
-                        isDark -> Color(0xFFC8D7CE)
-                        else -> Color(0xFF334155)
+                        isSelected && isDark -> cs.onSurface
+                        isSelected -> cs.onPrimaryContainer
+                        else -> cs.onSurfaceVariant
                     }
                     val fg by animateColorAsState(
                         targetValue = targetFg,
-                        animationSpec = tween(180),
+                        animationSpec = motion.tweenSpec(180),
                         label = "segmentedFg",
                     )
 
@@ -1140,15 +1338,16 @@ fun GlassSegmentedControl(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .clip(CircleShape)
-                            .semantics {
-                                role = Role.Tab
-                                selected = isSelected
-                            }
+                            .clip(shapes.chipShape)
+                            .semantics { selected = isSelected }
                             .clickable(
                                 interactionSource = interaction,
-                                indication = null,
-                                onClick = { onSelect(idx) },
+                                indication = if (motion.allowPressScale) null else LocalIndication.current,
+                                role = Role.Tab,
+                                onClick = {
+                                    if (!isSelected) haptic()
+                                    onSelect(idx)
+                                },
                             )
                             .padding(horizontal = 8.dp),
                         contentAlignment = Alignment.Center,
@@ -1171,8 +1370,8 @@ fun GlassSegmentedControl(
 }
 
 /**
- * Crisp circular status indicator dot with a subtle breathing halo via
- * [rememberInfiniteTransition] when [pulsing] is true.
+ * Circular status indicator dot with a subtle breathing halo when [pulsing] is
+ * true and motion is not reduced or disabled.
  */
 @Composable
 fun PulsingStatusDot(
@@ -1181,18 +1380,20 @@ fun PulsingStatusDot(
     size: Dp = 7.dp,
     modifier: Modifier = Modifier,
 ) {
+    val motion = LocalMotionConfig.current
     val containerSize = size + 6.dp
     Box(
         modifier = modifier.size(containerSize),
         contentAlignment = Alignment.Center,
     ) {
-        if (pulsing) {
+        if (pulsing && motion.allowPulse) {
+            val cycleMs = motion.durationMs(1100).coerceAtLeast(300)
             val transition = rememberInfiniteTransition(label = "pulsingStatusDot")
             val haloScale by transition.animateFloat(
                 initialValue = 1.0f,
                 targetValue = 1.85f,
                 animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
+                    animation = tween(durationMillis = cycleMs, easing = FastOutSlowInEasing),
                     repeatMode = RepeatMode.Reverse,
                 ),
                 label = "dotHaloScale",
@@ -1201,7 +1402,7 @@ fun PulsingStatusDot(
                 initialValue = 0.52f,
                 targetValue = 0.10f,
                 animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
+                    animation = tween(durationMillis = cycleMs, easing = FastOutSlowInEasing),
                     repeatMode = RepeatMode.Reverse,
                 ),
                 label = "dotHaloAlpha",
@@ -1225,7 +1426,7 @@ fun PulsingStatusDot(
     }
 }
 
-/** Tracked uppercase micro-label for grouping Bento sections and panels. */
+/** Tracked uppercase section label for grouping cards and settings. */
 @Composable
 fun GlassSectionLabel(
     text: String,
@@ -1244,13 +1445,16 @@ fun GlassSectionLabel(
     )
 }
 
-data class NavDockItem(val label: String, val icon: ImageVector)
+data class NavDockItem(
+    val label: String,
+    val icon: ImageVector,
+    val badge: Boolean = false,
+)
 
 /**
- * Detached Dribbble-style floating island liquid-glass dock (`32.dp` radius,
- * luminous top specular rim, gradient active capsule) when [LocalLiquidGlass]
- * is enabled, or a crisp flat rounded bottom bar on pure `#000000` AMOLED when
- * disabled.
+ * Floating island navigation dock when glass is enabled, or flat docked bar
+ * when glass is off. Uses stacked icon + compact label layout so 4 tabs fit
+ * cleanly on narrow 360dp displays without truncation.
  */
 @Composable
 fun GlassFloatingNavBar(
@@ -1259,42 +1463,42 @@ fun GlassFloatingNavBar(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val glass = LocalLiquidGlass.current
+    val levels = rememberGlassLevels()
     val isDark = LocalIsDarkTheme.current
-    val isAmoled = LocalIsAmoled.current
+    val motion = LocalMotionConfig.current
+    val shapes = LocalGlassShapes.current
+    val haptic = rememberGlassHaptic()
+    val cs = MaterialTheme.colorScheme
 
-    val outerMod = if (glass) {
+    val outerMod = if (levels.enabled) {
         modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 12.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
     } else {
         modifier
             .fillMaxWidth()
             .navigationBarsPadding()
     }
 
-    val shape = if (glass) {
-        RoundedCornerShape(GlassRadius.Dock)
+    val shape = if (levels.enabled) {
+        shapes.dock
     } else {
-        RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+        RoundedCornerShape(topStart = shapes.bentoRadius, topEnd = shapes.bentoRadius)
     }
 
-    val fillBrush = if (glass) {
+    val fillBrush = if (levels.enabled) {
+        val fs = levels.fillScale
         Brush.verticalGradient(
-            when {
-                isAmoled -> listOf(
-                    Color(0xFF1F3128).copy(alpha = 0.78f),
-                    Color(0xFF0C1511).copy(alpha = 0.88f),
-                    Color(0xFF080E0B).copy(alpha = 0.92f),
+            if (isDark) {
+                listOf(
+                    cs.surfaceContainerHigh.copy(alpha = 0.82f.scaledAlpha(fs)),
+                    cs.surfaceContainerLow.copy(alpha = 0.90f.scaledAlpha(fs)),
                 )
-                isDark -> listOf(
-                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.86f),
-                    MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.92f),
-                )
-                else -> listOf(
-                    Color.White.copy(alpha = 0.90f),
-                    Color(0xFFF3F8F5).copy(alpha = 0.82f),
+            } else {
+                listOf(
+                    cs.surfaceContainerLowest.copy(alpha = 0.92f.scaledAlpha(fs)),
+                    cs.surfaceContainerLow.copy(alpha = 0.86f.scaledAlpha(fs)),
                 )
             }
         )
@@ -1302,41 +1506,50 @@ fun GlassFloatingNavBar(
         null
     }
 
-    val dockBorder = if (glass) {
+    val dockBorder = if (levels.enabled) {
+        val bs = levels.borderScale
         BorderStroke(
             width = 1.dp,
             brush = Brush.verticalGradient(
                 colorStops = arrayOf(
-                    0.0f to if (isDark) Color.White.copy(alpha = 0.46f) else Color.White.copy(alpha = 0.96f),
-                    0.35f to if (isDark) Color.White.copy(alpha = 0.14f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f),
-                    0.80f to if (isDark) Color.White.copy(alpha = 0.05f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
-                    1.0f to if (isDark) MaterialTheme.colorScheme.primary.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.80f),
+                    0.0f to Color.White.copy(alpha = (if (isDark) 0.42f else 0.96f).scaledAlpha(bs)),
+                    0.35f to if (isDark) {
+                        Color.White.copy(alpha = 0.13f.scaledAlpha(bs))
+                    } else {
+                        cs.outlineVariant.copy(alpha = 0.42f.scaledAlpha(bs))
+                    },
+                    0.80f to if (isDark) {
+                        Color.White.copy(alpha = 0.05f.scaledAlpha(bs))
+                    } else {
+                        cs.outlineVariant.copy(alpha = 0.25f.scaledAlpha(bs))
+                    },
+                    1.0f to if (isDark) {
+                        cs.primary.copy(alpha = 0.24f.scaledAlpha(bs))
+                    } else {
+                        Color.White.copy(alpha = 0.80f.scaledAlpha(bs))
+                    },
                 ),
             ),
         )
     } else {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        BorderStroke(1.dp, cs.outlineVariant)
     }
 
-    val solidColor = when {
-        glass -> Color.Transparent
-        isAmoled -> Color(0xFF080C0A)
-        else -> MaterialTheme.colorScheme.surfaceContainer
-    }
+    val solidColor = if (levels.enabled) Color.Transparent else cs.surfaceContainer
 
     Surface(
         modifier = outerMod,
         shape = shape,
         color = solidColor,
         border = dockBorder,
-        shadowElevation = if (glass) 16.dp else 0.dp,
+        shadowElevation = if (levels.enabled) 14.dp else 0.dp,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(if (fillBrush != null) Modifier.background(fillBrush) else Modifier)
-                .padding(horizontal = 7.dp, vertical = 7.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             items.forEachIndexed { idx, item ->
@@ -1344,95 +1557,109 @@ fun GlassFloatingNavBar(
                 val interaction = remember { MutableInteractionSource() }
                 val activeProgress by animateFloatAsState(
                     targetValue = if (isSelected) 1f else 0f,
-                    animationSpec = tween(200),
+                    animationSpec = motion.tweenSpec(200),
                     label = "dockActiveProgress",
                 )
-                val activeCapsuleBrush = if (glass && activeProgress > 0.01f) {
+                val activeCapsuleBrush = if (levels.enabled && activeProgress > 0.01f) {
+                    val fs = levels.fillScale
                     Brush.verticalGradient(
                         listOf(
-                            MaterialTheme.colorScheme.primary.copy(alpha = (if (isDark) 0.34f else 0.22f) * activeProgress),
-                            MaterialTheme.colorScheme.primary.copy(alpha = (if (isDark) 0.16f else 0.10f) * activeProgress),
+                            cs.primary.copy(alpha = ((if (isDark) 0.32f else 0.20f) * activeProgress).scaledAlpha(fs)),
+                            cs.primary.copy(alpha = ((if (isDark) 0.14f else 0.09f) * activeProgress).scaledAlpha(fs)),
                         )
                     )
                 } else {
                     null
                 }
                 val activeSolidBg by animateColorAsState(
-                    targetValue = if (!glass && isSelected) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.20f else 0.15f)
+                    targetValue = if (!levels.enabled && isSelected) {
+                        cs.primary.copy(alpha = if (isDark) 0.20f else 0.15f)
                     } else {
                         Color.Transparent
                     },
-                    animationSpec = tween(180),
+                    animationSpec = motion.tweenSpec(180),
                     label = "dockSolidBg",
                 )
                 val activeBorder = if (isSelected) {
-                    BorderStroke(
-                        width = 1.dp,
-                        brush = if (glass) {
-                            Brush.verticalGradient(
+                    if (levels.enabled) {
+                        BorderStroke(
+                            width = 1.dp,
+                            brush = Brush.verticalGradient(
                                 listOf(
-                                    MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.76f else 0.54f),
-                                    MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.26f else 0.20f),
+                                    cs.primary.copy(alpha = (if (isDark) 0.72f else 0.52f).scaledAlpha(levels.borderScale)),
+                                    cs.primary.copy(alpha = (if (isDark) 0.24f else 0.18f).scaledAlpha(levels.borderScale)),
                                 )
-                            )
-                        } else {
-                            Brush.verticalGradient(
-                                listOf(
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.38f),
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.38f),
-                                )
-                            )
-                        },
-                    )
+                            ),
+                        )
+                    } else {
+                        BorderStroke(1.dp, cs.primary.copy(alpha = 0.38f))
+                    }
                 } else {
                     null
                 }
 
-                val activeFg = if (isDark) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onPrimaryContainer
-                val inactiveFg = if (isDark) Color(0xFFDDE7E1) else Color(0xFF1E293B)
+                val activeFg = if (isDark) cs.primary else cs.onPrimaryContainer
+                val inactiveFg = cs.onSurfaceVariant
                 val fg by animateColorAsState(
                     targetValue = if (isSelected) activeFg else inactiveFg,
-                    animationSpec = tween(180),
+                    animationSpec = motion.tweenSpec(180),
                     label = "dockFg",
                 )
 
+                val itemShape = shapes.bento
+
                 Surface(
-                    shape = CircleShape,
+                    shape = itemShape,
                     color = activeSolidBg,
                     border = activeBorder,
                     modifier = Modifier
                         .weight(1f)
                         .glassPressScale(interaction)
-                        .clip(CircleShape)
-                        .semantics {
-                            role = Role.Tab
-                            selected = isSelected
-                        }
-                        .clickable(interactionSource = interaction, indication = null) { onSelect(idx) },
+                        .clip(itemShape)
+                        .semantics { selected = isSelected }
+                        .clickable(
+                            interactionSource = interaction,
+                            indication = if (motion.allowPressScale) null else LocalIndication.current,
+                            role = Role.Tab,
+                            onClick = {
+                                if (!isSelected) haptic()
+                                onSelect(idx)
+                            },
+                        ),
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .then(if (activeCapsuleBrush != null) Modifier.background(activeCapsuleBrush) else Modifier)
-                            .padding(horizontal = 8.dp, vertical = 9.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Icon(
-                            imageVector = item.icon,
-                            contentDescription = item.label,
-                            tint = fg,
-                            modifier = Modifier.size(19.dp),
-                        )
+                        Box(contentAlignment = Alignment.TopEnd) {
+                            Icon(
+                                imageVector = item.icon,
+                                contentDescription = item.label,
+                                tint = fg,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            if (item.badge) {
+                                Box(
+                                    modifier = Modifier
+                                        .offset(x = 3.dp, y = (-2).dp)
+                                        .size(8.dp)
+                                        .background(cs.primary, CircleShape)
+                                        .border(1.dp, cs.surface, CircleShape),
+                                )
+                            }
+                        }
                         Text(
                             text = item.label,
                             color = fg,
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
+                            lineHeight = 13.sp,
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = 5.dp),
                         )
                     }
                 }
@@ -1443,26 +1670,14 @@ fun GlassFloatingNavBar(
 
 @Composable
 fun glassSheetContainerColor(): Color {
-    val isAmoled = LocalIsAmoled.current
-    val glass = LocalLiquidGlass.current
-    val isDark = LocalIsDarkTheme.current
-    return when {
-        isAmoled && glass -> Color(0xFF0E1713)
-        isAmoled -> Color(0xFF090D0B)
-        glass && isDark -> Color(0xFF141E1A)
-        else -> MaterialTheme.colorScheme.surfaceContainerLow
-    }
+    val cs = MaterialTheme.colorScheme
+    val levels = rememberGlassLevels()
+    return if (levels.enabled) cs.surfaceContainer else cs.surfaceContainerLow
 }
 
 @Composable
 fun glassDialogContainerColor(): Color {
-    val isAmoled = LocalIsAmoled.current
-    val glass = LocalLiquidGlass.current
-    val isDark = LocalIsDarkTheme.current
-    return when {
-        isAmoled && glass -> Color(0xFF101915)
-        isAmoled -> Color(0xFF0A0F0D)
-        glass && isDark -> Color(0xFF16211D)
-        else -> MaterialTheme.colorScheme.surfaceContainerHigh
-    }
+    val cs = MaterialTheme.colorScheme
+    val levels = rememberGlassLevels()
+    return if (levels.enabled) cs.surfaceContainerHigh else cs.surfaceContainer
 }

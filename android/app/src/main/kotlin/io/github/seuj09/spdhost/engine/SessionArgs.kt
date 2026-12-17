@@ -211,9 +211,19 @@ object SessionArgs {
     fun unlockSendLoader(
         splUnlockPath: String,
         fdl1Addr: String,
+        execAddr: String? = null,
+        execStubPath: String? = null,
         options: SessionOptions = SessionOptions(),
-    ): List<String> =
-        (leadingOpts(options) + listOf("fdl", splUnlockPath, fdl1Addr)).also(EngineArgv::validate)
+    ): List<String> {
+        val kc = if (!options.keepCharge) listOf("keep_charge", "0") else emptyList()
+        val ea = if (execAddr != null && execStubPath != null && options.hexMode != HexMode.NONE) {
+            val verb = if (options.execAddr2) "exec_addr2" else "exec_addr"
+            listOf(verb, execAddr, execStubPath)
+        } else {
+            emptyList()
+        }
+        return (leadingOpts(options) + kc + ea + listOf("fdl", splUnlockPath, fdl1Addr)).also(EngineArgv::validate)
+    }
 
     fun dump(
         loaders: List<String>,

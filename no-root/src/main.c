@@ -1464,6 +1464,7 @@ static int spdhost_main(int argc, char **argv)
 		} else if (strcmp(cmd, "check-part") == 0) {
 			uint64_t sz;
 			spd_need(argc, i, 1, "check-part");
+			spd_need_fdl2(io, cmd);
 			if (io->nparts <= 0)
 				sz = spd_check_partition(io, argv[i + 1], 0, 0);
 			else
@@ -1475,6 +1476,7 @@ static int spdhost_main(int argc, char **argv)
 		} else if (strcmp(cmd, "part-size") == 0) {
 			uint64_t sz;
 			spd_need(argc, i, 1, cmd);
+			spd_need_fdl2(io, cmd);
 			sz = spd_check_part(io, argv[i + 1]);
 			printf("%llu\n", (unsigned long long)sz);
 			if (!sz)

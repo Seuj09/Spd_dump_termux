@@ -60,7 +60,7 @@ private val QUICK_STEPS = listOf(
 
 /**
  * Unified single-page first-install screen combining Welcome, Quick Tutorial,
- * and Safety Warning (also re-readable anytime from About -> Quick Guide).
+ * and Safety Warning (also re-readable anytime from Settings -> Quick Guide).
  */
 @Composable
 fun WelcomeGateScreen(
@@ -117,7 +117,7 @@ fun WelcomeGateScreen(
                 }
 
                 // Quick Tutorial
-                GlassCard(contentPadding = 16.dp) {
+                GlassCard {
                     Text(
                         text = "Quick start",
                         style = MaterialTheme.typography.titleMedium,
@@ -163,7 +163,7 @@ fun WelcomeGateScreen(
                 }
 
                 // Safety Warning
-                GlassCard(accent = sem.warning, contentPadding = 16.dp) {
+                GlassCard(accent = sem.warning) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),

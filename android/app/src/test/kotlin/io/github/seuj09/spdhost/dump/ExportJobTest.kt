@@ -16,6 +16,7 @@ class ExportJobTest {
     /** In-memory provider. Handles are paths like "/root/dump/boot_a.img". */
     class FakeSink : DocSink<String> {
         val files = LinkedHashMap<String, ByteArrayOutputStream>()
+        val createdMimes = LinkedHashMap<String, String>()
         val dirs = linkedSetOf("/root")
         val modes = ArrayList<String>()
         var failWriteOn: String? = null       // throw IOException mid-copy
@@ -29,7 +30,10 @@ class ExportJobTest {
         override fun createFile(parent: String, mime: String, name: String): String? {
             if (name == failCreateOn) throw IllegalStateException("provider said no")
             if (name == lostGrantOn) throw SecurityException("grant revoked")
-            return "$parent/$name".also { files[it] = ByteArrayOutputStream() }
+            return "$parent/$name".also {
+                files[it] = ByteArrayOutputStream()
+                createdMimes[it] = mime
+            }
         }
         override fun displayName(doc: String) = doc.substringAfterLast('/').let { if (it == renameOn) "$it (1)" else it }
         override fun openRwt(doc: String): OutputStream? {
@@ -79,6 +83,7 @@ class ExportJobTest {
         run(s, d, imgs)
         val root = "/root/${d.name}"
         assertEquals(setOf("$root/boot_a.img", "$root/vbmeta_a.img", "$root/meta/SHA256SUMS", "$root/meta/partition_list.txt"), s.files.keys)
+        assertEquals("application/octet-stream", s.createdMimes["$root/meta/SHA256SUMS"])
         assertTrue(s.modes.all { it == "rwt" })
         assertEquals(Sums.parse(File(d, "meta/SHA256SUMS").readText()), Sums.parse(s.files["$root/meta/SHA256SUMS"]!!.toString()))
     }

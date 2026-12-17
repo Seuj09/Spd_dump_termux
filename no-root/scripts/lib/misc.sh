@@ -215,18 +215,20 @@ restore_misc_menu() {
 	reply=${reply:-1}
 	[[ $reply =~ ^[0-9]+$ ]] && (( 10#$reply >= 1 && 10#$reply <= ${#list[@]} )) || { echo "Unchanged."; return 1; }
 	f=${list[10#$reply - 1]}
-	local sumkey=$f sums sums_abs match_line=""
-	[[ $sumkey == "$DUMP_DIR"/* ]] && sumkey=${sumkey#"$DUMP_DIR"/}
+	local sumkey=$f ddir=${DUMP_DIR%/} sums sums_abs match_line=""
+	[[ $sumkey == "$ddir"/* ]] && sumkey=${sumkey#"$ddir"/}
+	sumkey=${sumkey#/}
 	sums=$(dump_meta_file SHA256SUMS read)
 	if [[ -f $sums ]]; then
 		sums_abs=$(cd "$(dirname "$sums")" && printf '%s/%s' "$(pwd)" "$(basename "$sums")")
 		match_line=$(awk -v k1="$sumkey" -v k2="${f##*/}" '{
 			n = $0; sub(/^[0-9a-f]+  /, "", n);
-			if (n == k1 || n == k2) { print; exit }
-		}' "$sums_abs")
+			if (n == k1) { print; found = 1; exit }
+			if (n == k2 && !fallback) { fallback = $0 }
+		} END { if (!found && fallback) print fallback }' "$sums_abs")
 	fi
 	if [[ -n $match_line ]]; then
-		( cd "$DUMP_DIR" && printf '%s\n' "$match_line" | sha256sum -c --quiet ) || { echo "sha256 mismatch for $f; refusing." >&2; return 1; }
+		( cd "$(dirname "$f")" && printf '%s  %s\n' "${match_line%% *}" "${f##*/}" | sha256sum -c --quiet ) || { echo "sha256 mismatch for $f; refusing." >&2; return 1; }
 		echo "sha256 OK (SHA256SUMS)"
 	else
 		echo "note: $f has no SHA256SUMS line"

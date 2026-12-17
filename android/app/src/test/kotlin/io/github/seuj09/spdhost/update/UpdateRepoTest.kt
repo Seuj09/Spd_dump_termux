@@ -99,4 +99,50 @@ class UpdateRepoTest {
         assertTrue(repo.state.value.error.orEmpty().contains("offline", ignoreCase = true))
         assertTrue(repo.state.value.error.orEmpty().contains("internet", ignoreCase = true))
     }
+
+    @Test fun bypassesEtagWhenCachedLatestIsNull() {
+        val prefs = ctx.getSharedPreferences("spdhost_prefs", Context.MODE_PRIVATE)
+        prefs.edit()
+            .remove("update_cached_release_json")
+            .putString("update_cached_etag", "\"stale-etag\"")
+            .putLong("update_last_checked_ms", 0L)
+            .commit()
+
+        val releaseJson = """
+            {
+              "tag_name": "v2.1.0",
+              "name": "spdhost CLI v2.1.0 / Android App v1.4.0",
+              "html_url": "https://github.com/Seuj09/Spd_dump_termux/releases/tag/v2.1.0",
+              "assets": [
+                {
+                  "name": "spdhost-app-1.4.0-release.apk",
+                  "browser_download_url": "https://github.com/Seuj09/Spd_dump_termux/releases/download/v2.1.0/spdhost-app-1.4.0-release.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        var sentEtag: String? = "SENTINEL"
+        val fakeHttp = object : UpdateHttpClient {
+            override fun get(url: String, etag: String?): HttpTextResponse {
+                sentEtag = etag
+                return if (etag != null) HttpTextResponse(304, null, etag)
+                else HttpTextResponse(200, releaseJson, "\"fresh-etag\"")
+            }
+        }
+
+        val repo = UpdateRepo(
+            ctx = ctx,
+            currentAppVersion = "1.3.0",
+            http = fakeHttp,
+            connectivityCheck = { true },
+            nowMs = { 5_000_000L },
+            runAsync = { it.run() },
+        )
+        assertEquals(null, repo.state.value.latest)
+        repo.checkIfOnlineAndStale()
+        assertEquals(null, sentEtag)
+        assertEquals("1.4.0", repo.state.value.latest?.latestAppVersion)
+        assertTrue(repo.state.value.hasAppUpdate)
+    }
 }

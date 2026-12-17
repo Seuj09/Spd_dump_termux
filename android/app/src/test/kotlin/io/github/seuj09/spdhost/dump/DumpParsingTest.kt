@@ -48,6 +48,7 @@ class DumpParsingTest {
         assertEquals(PartRow(4, "boot_a", 65536, 64L shl 20), p.rows[3])
 
         // Exact format written by spd_table_text() to spdhost-state/table-last (plan.c:157-159)
+        // E5: without an explicit verified 1 marker, table-last defaults conservatively to unverified.
         val stateTbl = """
             # spdhost-table 1 rows 3
             misc 1048576
@@ -56,10 +57,16 @@ class DumpParsingTest {
         """.trimIndent()
         val s = PartsTable.parse(stateTbl)
         assertEquals(0, s.shift)
-        assertTrue(s.verified)
+        assertFalse(s.verified)
         assertEquals(3, s.rows.size)
         assertEquals(PartRow(1, "misc", 1048576L, 1048576L), s.rows[0])
         assertEquals(PartRow(2, "boot_a", 67108864L, 67108864L), s.rows[1])
+
+        val stateTblVerified = """
+            # spdhost-table 1 rows 1 verified 1
+            boot_a 67108864
+        """.trimIndent()
+        assertTrue(PartsTable.parse(stateTblVerified).verified)
     }
 
     @Test fun imagesListJsonFilteredByTable() {
@@ -73,6 +80,16 @@ class DumpParsingTest {
         assertEquals(listOf("boot_a"), l.filterBy(PartsTable.parse(parts)).map { it.name })
         assertEquals(emptyList<ImageFile>(), l.filterBy(null))
         assertNull(l.images[0].verified)
+    }
+
+    @Test fun imagesListFilterRetainsSyntheticSplloader() {
+        val json = """{"v":1,"dir":"/d","layout":"meta","images":[""" +
+            """{"name":"splloader","file":"splloader.img","bytes":262144,"slot":null,"sha256":"11"},""" +
+            """{"name":"boot_a","file":"boot_a.img","bytes":67108864,"slot":"a","sha256":"ab"},""" +
+            """{"name":"rogue","file":"rogue.img","bytes":1024,"slot":null,"sha256":"cc"}]}"""
+        val l = ImagesList.parse(json)
+        assertEquals(listOf("splloader", "boot_a"), l.filterBy(PartsTable.parse(parts)).map { it.name })
+        assertEquals(emptyList<ImageFile>(), l.filterBy(null))
     }
 
     @Test fun imagesListJsonParsesVerifiedFlag() {

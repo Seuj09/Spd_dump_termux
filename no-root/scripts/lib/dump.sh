@@ -13,7 +13,7 @@ ops_dump_session() {
 	done
 	ready || return 1
 	run_session --keep-going fdl "$FDL1" "$FDL1_ADDR" fdl "$FDL2" "$FDL2_ADDR" \
-		ops dump "$DUMP_DIR" "${pre[@]}" "$BOOT_AFTER"
+		ops dump "$DUMP_DIR" "${pre[@]}" "$(read_only_ending)"
 	rc=$?
 	if [[ -s $(parts_cache_path) ]]; then
 		load_parts_state && echo "table refreshed: $(parts_cache_path) (slot ${ACTIVE_SLOT:-unknown})"

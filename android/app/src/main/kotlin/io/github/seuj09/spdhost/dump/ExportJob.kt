@@ -169,7 +169,8 @@ class ExportJob<D>(
             if (meta == null) log("FAIL meta/: cannot create; the export has no SHA256SUMS")
             else try {
                 val text = Exporter.sumsFor(done).toByteArray()
-                put(meta, "SHA256SUMS", "text/plain", text.size.toLong(),
+                // Use application/octet-stream so ExternalStorageProvider does not append ".txt" to extensionless SHA256SUMS.
+                put(meta, "SHA256SUMS", "application/octet-stream", text.size.toLong(),
                     Exporter.hex(MessageDigest.getInstance("SHA-256").digest(text))) { ByteArrayInputStream(text) }
                 File(dir, "meta/partition_list.txt").takeIf { it.isFile }?.let { pl ->
                     put(meta, "partition_list.txt", "text/plain", pl.length(), Exporter.sha256(pl)) { pl.inputStream() }

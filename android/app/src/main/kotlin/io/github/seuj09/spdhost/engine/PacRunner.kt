@@ -71,14 +71,12 @@ class PacRunner(private val ctx: Context) {
 
     fun importPac(uri: Uri) {
         if (_state.value.busy) return
+        val prevFile = _state.value.stagedFile
         _state.update {
             it.copy(
                 busy = true,
                 status = "Importing .pac…",
                 error = null,
-                checkResult = null,
-                extractedDir = null,
-                extractedFiles = emptyList(),
             )
         }
         worker.execute {
@@ -87,12 +85,11 @@ class PacRunner(private val ctx: Context) {
                 if (!stageDir.isDirectory && !stageDir.mkdirs()) {
                     throw IllegalStateException("cannot create pac staging dir")
                 }
-                // Replace any previously staged .pac so internal storage does not accumulate GiBs.
-                stageDir.listFiles()?.forEach { f -> if (f.isFile) f.delete() }
 
                 val display = queryDisplayName(uri) ?: "firmware.pac"
                 val safe = sanitizeName(display)
-                val out = File(stageDir, safe)
+                // Stage to a new timestamped file so the previous valid .pac stays intact if this import fails.
+                val out = File(stageDir, "p${System.currentTimeMillis()}-$safe")
                 val input = ctx.contentResolver.openInputStream(uri)
                     ?: throw IllegalStateException("cannot open picked .pac file")
                 var total = 0L
@@ -119,7 +116,10 @@ class PacRunner(private val ctx: Context) {
                 }
                 _state.update { s -> s.copy(status = "Reading .pac header…") }
                 val core = CoreRunner.corePath(ctx)
-                if (!core.isFile) throw IllegalStateException("native core is not packaged in this APK")
+                if (!core.isFile) {
+                    out.delete()
+                    throw IllegalStateException("native core is not packaged in this APK")
+                }
                 val (rc, stdout, stderr) = runProcess(listArgv(core.path, out.absolutePath), LIST_TIMEOUT_MS)
                 if (rc != 0) {
                     out.delete()
@@ -127,6 +127,10 @@ class PacRunner(private val ctx: Context) {
                     throw IllegalStateException(msg)
                 }
                 val info = parseListOutput(stdout)
+                // New .pac validated cleanly; now prune older staged .pac files so internal storage stays bounded.
+                stageDir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.absolutePath != out.absolutePath) f.delete()
+                }
                 Triple(out, display, info)
             }.onSuccess { (file, display, info) ->
                 _state.update {
@@ -137,11 +141,23 @@ class PacRunner(private val ctx: Context) {
                         stagedFile = file,
                         displayName = display,
                         info = info,
+                        checkResult = null,
+                        extractedDir = null,
+                        extractedFiles = emptyList(),
                     )
                 }
             }.onFailure { e ->
+                val keepPrev = prevFile != null && prevFile.isFile
                 _state.update {
-                    it.copy(busy = false, status = null, error = e.message ?: "Failed to read .pac")
+                    it.copy(
+                        busy = false,
+                        status = null,
+                        error = e.message ?: "Failed to read .pac",
+                        stagedFile = if (keepPrev) it.stagedFile else null,
+                        displayName = if (keepPrev) it.displayName else null,
+                        info = if (keepPrev) it.info else null,
+                        checkResult = if (keepPrev) it.checkResult else null,
+                    )
                 }
             }
         }
@@ -264,12 +280,23 @@ class PacRunner(private val ctx: Context) {
 
         fun stageDir(ctx: Context): File = File(ctx.noBackupFilesDir, "pac-stage")
 
-        fun sanitizeName(raw: String): String =
-            raw.replace(Regex("[^A-Za-z0-9._-]"), "_").take(96).ifEmpty { "firmware.pac" }
+        fun sanitizeName(raw: String): String {
+            val cleaned = raw.replace(Regex("[^A-Za-z0-9._-]"), "_").take(96)
+            return if (cleaned.isEmpty() || cleaned == "." || cleaned == ".." || cleaned.all { it == '.' }) {
+                "firmware.pac"
+            } else {
+                cleaned
+            }
+        }
 
         fun sanitizeBaseName(raw: String): String {
             val base = raw.substringBeforeLast('.').ifBlank { raw }
-            return base.replace(Regex("[^A-Za-z0-9._-]"), "_").trim('_').take(64).ifEmpty { "pac" }
+            val cleaned = base.replace(Regex("[^A-Za-z0-9._-]"), "_").trim('_').take(64)
+            return if (cleaned.isEmpty() || cleaned == "." || cleaned == ".." || cleaned.all { it == '.' }) {
+                "pac"
+            } else {
+                cleaned
+            }
         }
 
         fun listArgv(core: String, pacPath: String): List<String> {

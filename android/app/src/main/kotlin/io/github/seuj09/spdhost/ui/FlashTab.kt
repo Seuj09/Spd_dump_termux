@@ -3,7 +3,6 @@ package io.github.seuj09.spdhost.ui
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -11,13 +10,18 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CleaningServices
@@ -50,13 +54,17 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import io.github.seuj09.spdhost.SpdhostApp
 import io.github.seuj09.spdhost.dump.DumpState
@@ -70,6 +78,9 @@ import io.github.seuj09.spdhost.engine.UnlockState
 import io.github.seuj09.spdhost.engine.formatBytes
 import io.github.seuj09.spdhost.loader.LoaderState
 import io.github.seuj09.spdhost.usb.UsbState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -95,13 +106,20 @@ fun FlashTab(
     options: SessionOptions,
     planUi: PlanUiState,
     unlock: UnlockState,
-    onStart: (List<String>, String?) -> Unit,
+    onRunReadOnly: (String, (List<String>, String) -> List<String>) -> Unit,
+    onRequestPlan: (String, String?, (List<String>, String) -> List<String>) -> Unit,
     onOpenUnlockWizard: () -> Unit,
     onGoToDevice: () -> Unit,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val sem = LocalSpdhostColors.current
+    val shapes = LocalGlassShapes.current
+    val density = LocalUiDensity.current
+    val motion = LocalMotionConfig.current
+    val focusManager = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
+
     val caps = core?.caps?.caps.orEmpty()
     val table = dumps.table
     val ending = options.ending
@@ -123,7 +141,12 @@ fun FlashTab(
     var eraseTargetInput by rememberSaveable { mutableStateOf("cache") }
     var showEraseList by rememberSaveable { mutableStateOf(false) }
     var partSizeQuery by rememberSaveable { mutableStateOf("") }
-    var frpChoice by rememberSaveable { mutableStateOf("frp") }
+
+    // C11: Never pre-select "frp" when both frp and persist exist in the table.
+    var frpChoice by rememberSaveable { mutableStateOf<String?>(null) }
+
+    // C1: Staged misc.img path for offline pack-slot (falls back to current dump's misc.img).
+    var pickedMiscPath by rememberSaveable { mutableStateOf<String?>(null) }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { app.plans.stageImage(it) }
@@ -134,6 +157,51 @@ fun FlashTab(
     val xmlPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { app.plans.stageXml(it) }
     }
+    val miscPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let {
+            app.plans.stageMiscInput(it) { file, err ->
+                scope.launch {
+                    if (file != null) {
+                        pickedMiscPath = file.absolutePath
+                        onNotify("Selected misc input: ${file.name}")
+                    } else if (err != null) {
+                        onNotify(err)
+                    }
+                }
+            }
+        }
+    }
+
+    val dumpMiscFile by produceState<File?>(
+        initialValue = null,
+        key1 = dumps.dir?.absolutePath,
+        key2 = dumps.images,
+    ) {
+        val d = dumps.dir
+        value = if (d == null) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                File(d, "misc.img").takeIf { it.isFile && it.length() > 0L }
+            }
+        }
+    }
+
+    val pickedMiscFile by produceState<File?>(
+        initialValue = null,
+        key1 = pickedMiscPath,
+    ) {
+        val p = pickedMiscPath
+        value = if (p == null) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                File(p).takeIf { it.isFile && it.length() > 0L }
+            }
+        }
+    }
+
+    val activeMiscInput = pickedMiscFile ?: dumpMiscFile
 
     val writableParts = table?.rows
         ?.map { it.name }
@@ -148,6 +216,8 @@ fun FlashTab(
     val tableNames = table?.names.orEmpty()
     val hasFrp = tableNames.any { it == "frp" || it == "frp_a" || it == "frp_b" }
     val hasPersist = tableNames.any { it == "persist" || it == "persist_a" || it == "persist_b" }
+    val frpBothPresent = hasFrp && hasPersist
+    val frpSingleDetected = hasFrp xor hasPersist
 
     // Auto-fill target partition from staged image filename (e.g. boot_a.img -> boot_a) when valid.
     LaunchedEffect(planUi.stagedImage?.file?.absolutePath) {
@@ -158,9 +228,13 @@ fun FlashTab(
         }
     }
 
+    // C11: Auto-fill only when unambiguous; reset to null when both frp and persist exist.
     LaunchedEffect(hasFrp, hasPersist) {
-        if (hasFrp && !hasPersist) frpChoice = "frp"
-        else if (hasPersist && !hasFrp) frpChoice = "persist"
+        frpChoice = when {
+            hasFrp && !hasPersist -> "frp"
+            hasPersist && !hasFrp -> "persist"
+            else -> null
+        }
     }
 
     val nonEmptyFolders = dumps.folders.filter { it.imageCount > 0 }
@@ -172,57 +246,13 @@ fun FlashTab(
 
     val hasStateTable = dumps.hasStateTable
     val busy = engine.running || planUi.busy
-    val canPlan = !busy && loaders.hasActiveLoader && "confirm-plan" in caps && hasStateTable
-
-    fun runOrArmReadOnly(label: String, build: (List<String>, String) -> List<String>) {
-        val dir = app.dumps.dir() ?: return
-        val loaderArgs = runCatching {
-            SessionArgs.activeLoaders(app.loaders.root.absolutePath, loaders, options)
-        }.getOrElse {
-            app.engine.refused(it.message ?: "Pick a model or Custom Loaders first")
-            return
-        }
-        runCatching { build(loaderArgs, dir.absolutePath) }
-            .onSuccess { cmds ->
-                if (isLiveUsb) onStart(cmds, null)
-                else {
-                    app.arm.arm(label, cmds)
-                    onNotify("Armed: $label — hold boot key and plug OTG")
-                }
-            }
-            .onFailure { app.engine.refused(it.message ?: "Refused") }
-    }
-
-    fun requestPlan(title: String, frpPart: String? = null, build: (List<String>, String) -> List<String>) {
-        if (!loaders.hasActiveLoader) {
-            onNotify("Pick a model or Custom Loaders on the Device tab first")
-            return
-        }
-        if (!hasStateTable) {
-            onNotify("Tap 'Read & Arm Partition Table' at the top first")
-            return
-        }
-        val dir = app.dumps.dir() ?: return
-        val loaderArgs = runCatching {
-            SessionArgs.activeLoaders(app.loaders.root.absolutePath, loaders, options)
-        }.getOrElse {
-            app.engine.refused(it.message ?: "Loader error")
-            return
-        }
-        val cmds = runCatching { build(loaderArgs, dir.absolutePath) }
-            .getOrElse {
-                app.engine.refused(it.message ?: "Refused")
-                return
-            }
-        app.plans.generatePlan(title, cmds, frpPart)
-    }
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(density.sectionGap),
     ) {
         // 1. Top priority unlock restore alert
         GlassReveal(visible = unlock.needsRestore) {
@@ -245,7 +275,7 @@ fun FlashTab(
                                 color = sem.danger,
                             )
                             Text(
-                                "Finish Step 6 Restore in the Bootloader Unlock wizard before rebooting Android.",
+                                "Finish Step 6 Restore in the Unlock Wizard before rebooting Android.",
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
@@ -266,7 +296,7 @@ fun FlashTab(
 
         // 2. Plan staging / generation progress
         GlassReveal(visible = planUi.busy) {
-            GlassCard(contentPadding = 14.dp) {
+            GlassCard {
                 Text(planUi.status ?: "Working…", fontWeight = FontWeight.SemiBold)
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             }
@@ -296,7 +326,7 @@ fun FlashTab(
             }
         }
 
-        // 4. Inline readiness banner — never forces hunting across tabs
+        // 4. Inline readiness banner
         if (!loaders.hasActiveLoader || !hasStateTable || "confirm-plan" !in caps) {
             GlassBanner(accent = sem.info) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -306,7 +336,7 @@ fun FlashTab(
                         "confirm-plan" !in caps ->
                             "This native core build does not report confirm-plan support."
                         else ->
-                            "Read your phone's partition table once so every write is verified against its real layout. You can still pick files and configure targets below now."
+                            "Read your phone's partition table once so every write is verified against its layout."
                     }
                     Text(msg, style = MaterialTheme.typography.bodySmall)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -315,7 +345,7 @@ fun FlashTab(
                         } else if (!hasStateTable) {
                             GlassButton(
                                 onClick = {
-                                    runOrArmReadOnly("Read partition table") { l, dir ->
+                                    onRunReadOnly("Read partition table") { l, dir ->
                                         SessionArgs.parts(l, dir, ending, options)
                                     }
                                 },
@@ -340,15 +370,17 @@ fun FlashTab(
 
         AnimatedContent(
             targetState = panelIdx,
-            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(130)) },
+            transitionSpec = {
+                fadeIn(motion.tweenSpec(180)) togetherWith fadeOut(motion.tweenSpec(130))
+            },
             label = "flashHubPanel",
         ) { panel ->
             when (panel) {
                 0 -> {
                     // ==================== PANEL 0: FLASH ====================
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(density.sectionGap)) {
                         // Ending selector strip
-                        GlassCard(contentPadding = 14.dp) {
+                        GlassCard {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -358,7 +390,7 @@ fun FlashTab(
                                 if (table != null) {
                                     GlassPill(accent = sem.success) {
                                         Text(
-                                            "${table.rows.size} parts",
+                                            UserMessages.plural(table.rows.size, "part"),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = sem.success,
                                         )
@@ -380,19 +412,14 @@ fun FlashTab(
                         }
 
                         // Single Partition (write-part)
-                        GlassCard(contentPadding = 16.dp) {
+                        GlassCard {
                             FlashCardHeader(
                                 title = "Flash Single Partition",
-                                subtitle = "write-part · filename auto-fills target",
+                                subtitle = "Blocked: misc, splloader, persist, frp, userdata · A/B requires _a/_b",
                                 icon = Icons.Rounded.FlashOn,
                                 accent = MaterialTheme.colorScheme.primary,
                                 badge = if (planUi.stagedImage != null) "Staged" else null,
                                 badgeAccent = sem.success,
-                            )
-                            Text(
-                                "Pick an image and choose or type the target partition. Blocked from direct flash: misc, splloader, persist, frp, userdata. A/B slots require _a or _b.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             val cleanTarget = targetPartInput.trim()
                             val targetError = when {
@@ -408,16 +435,20 @@ fun FlashTab(
                                 value = targetPartInput,
                                 onValueChange = { targetPartInput = it },
                                 label = "Target partition name",
-                                placeholder = "e.g. boot_a, vbmeta_a, recovery",
+                                placeholder = "boot_a, vbmeta_a, recovery",
+                                isError = targetError != null,
+                                supportingText = targetError,
+                                keyboardOptions = KeyboardOptions(
+                                    autoCorrectEnabled = false,
+                                    imeAction = ImeAction.Done,
+                                ),
+                                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                                 trailingIcon = if (targetPartInput.isNotEmpty()) {
                                     {
                                         TextButton(onClick = { targetPartInput = "" }) { Text("Clear") }
                                     }
                                 } else null,
                             )
-                            targetError?.let {
-                                Text(it, style = MaterialTheme.typography.bodySmall, color = sem.danger)
-                            }
 
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -449,6 +480,11 @@ fun FlashTab(
                                         value = partQuery,
                                         onValueChange = { partQuery = it },
                                         label = "Filter table partitions",
+                                        keyboardOptions = KeyboardOptions(
+                                            autoCorrectEnabled = false,
+                                            imeAction = ImeAction.Search,
+                                        ),
+                                        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
                                         leadingIcon = {
                                             Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
                                         },
@@ -483,7 +519,7 @@ fun FlashTab(
                             planUi.stagedImage?.let { img ->
                                 Surface(
                                     color = sem.monoSurface,
-                                    shape = GlassInnerShape,
+                                    shape = shapes.inner,
                                     border = glassSpecularBorder(),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
@@ -508,7 +544,7 @@ fun FlashTab(
                             GlassButton(
                                 onClick = {
                                     val img = planUi.stagedImage ?: return@GlassButton
-                                    requestPlan("write-part $cleanTarget") { l, dir ->
+                                    onRequestPlan("write-part $cleanTarget", null) { l, dir ->
                                         SessionArgs.writePart(l, dir, cleanTarget, img.file.absolutePath, ending, table, options)
                                     }
                                 },
@@ -520,23 +556,18 @@ fun FlashTab(
                         }
 
                         // Batch Flash (write-files)
-                        GlassCard(contentPadding = 16.dp) {
+                        GlassCard {
                             FlashCardHeader(
                                 title = "Batch Flash Images",
-                                subtitle = "write-files · targets matched by filename",
+                                subtitle = "Pick images named after their target partition (e.g. boot_a.img)",
                                 icon = Icons.Rounded.Layers,
                                 accent = sem.info,
-                                badge = planUi.stagedBatch?.let { "${it.files.size} files" },
+                                badge = planUi.stagedBatch?.let { UserMessages.plural(it.files.size, "file") },
                                 badgeAccent = sem.info,
                             )
-                            Text(
-                                "Pick one or more images named after their target partition (e.g. boot_a.img, vbmeta_a.img).",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Row(
+                            FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 GlassOutlinedButton(
                                     onClick = { batchImagePicker.launch(arrayOf("*/*")) },
@@ -555,7 +586,7 @@ fun FlashTab(
                             planUi.stagedBatch?.let { batch ->
                                 Mono(
                                     buildString {
-                                        appendLine("Staged ${batch.files.size} file(s) · ${formatBytes(batch.totalBytes)}")
+                                        appendLine("Staged ${UserMessages.plural(batch.files.size, "file")} · ${formatBytes(batch.totalBytes)}")
                                         batch.files.forEach { f ->
                                             appendLine("  ${f.displayName} (${formatBytes(f.sizeBytes)}) ${f.sha256.take(12)}…")
                                         }
@@ -565,7 +596,7 @@ fun FlashTab(
                             GlassButton(
                                 onClick = {
                                     val batch = planUi.stagedBatch ?: return@GlassButton
-                                    requestPlan("write-files (${batch.files.size} files)") { l, dir ->
+                                    onRequestPlan("write-files (${UserMessages.plural(batch.files.size, "file")})", null) { l, dir ->
                                         SessionArgs.writeFiles(l, dir, batch.dir.absolutePath, ending, options)
                                     }
                                 },
@@ -580,7 +611,7 @@ fun FlashTab(
                         }
 
                         // Restore Dump Folder (write-parts / -a / -b)
-                        GlassCard(contentPadding = 16.dp) {
+                        GlassCard {
                             FlashCardHeader(
                                 title = "Restore Dump Folder",
                                 subtitle = "write-parts · auto, slot A, or slot B",
@@ -625,7 +656,7 @@ fun FlashTab(
                             GlassButton(
                                 onClick = {
                                     val srcDir = restoreFolderPath ?: return@GlassButton
-                                    requestPlan("${writeSlotMode.cmd} (${srcDir.substringAfterLast('/')})") { l, dir ->
+                                    onRequestPlan("${writeSlotMode.cmd} (${srcDir.substringAfterLast('/')})", null) { l, dir ->
                                         SessionArgs.writeParts(l, dir, srcDir, writeSlotMode, ending, options)
                                     }
                                 },
@@ -640,11 +671,13 @@ fun FlashTab(
 
                 1 -> {
                     // ==================== PANEL 1: SYSTEM ====================
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        // 2-column Bento Power Control row
+                    Column(verticalArrangement = Arrangement.spacedBy(density.sectionGap)) {
+                        // 2-column Bento Power Control row (equal height via IntrinsicSize.Max)
                         GlassSectionLabel("Power Control")
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Max),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             BentoActionTile(
@@ -655,11 +688,13 @@ fun FlashTab(
                                 enabled = !busy && loaders.hasActiveLoader,
                                 badge = if (isLiveUsb) "Live" else "Arm",
                                 onClick = {
-                                    runOrArmReadOnly("Reboot to system") { l, _ ->
+                                    onRunReadOnly("Reboot to system") { l, _ ->
                                         SessionArgs.powerControl(l, SessionArgs.Ending.RESET, options)
                                     }
                                 },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight(),
                             )
                             BentoActionTile(
                                 title = "Power Off",
@@ -669,16 +704,18 @@ fun FlashTab(
                                 enabled = !busy && loaders.hasActiveLoader,
                                 badge = if (isLiveUsb) "Live" else "Arm",
                                 onClick = {
-                                    runOrArmReadOnly("Power off") { l, _ ->
+                                    onRunReadOnly("Power off") { l, _ ->
                                         SessionArgs.powerControl(l, SessionArgs.Ending.POWER_OFF, options)
                                     }
                                 },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight(),
                             )
                         }
 
                         // Slot & Misc Reboot card
-                        GlassCard(contentPadding = 16.dp) {
+                        GlassCard {
                             FlashCardHeader(
                                 title = "Slot & Misc Reboot",
                                 subtitle = "ops set-active A/B · BCB reboot",
@@ -720,7 +757,7 @@ fun FlashTab(
                             }
                             GlassButton(
                                 onClick = {
-                                    requestPlan("set-active ${activeSlot.word}") { l, dir ->
+                                    onRequestPlan("set-active ${activeSlot.word}", null) { l, dir ->
                                         SessionArgs.setActive(l, dir, activeSlot, ending, activeBcb, options)
                                     }
                                 },
@@ -736,19 +773,19 @@ fun FlashTab(
                             )
 
                             GlassSectionLabel("Reboot via Misc BCB")
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 SessionArgs.RebootTarget.entries.forEach { target ->
                                     GlassOutlinedButton(
                                         onClick = {
-                                            requestPlan("misc-reboot ${target.word}") { l, dir ->
+                                            onRequestPlan("misc-reboot ${target.word}", null) { l, dir ->
                                                 SessionArgs.miscReboot(l, dir, target, options)
                                             }
                                         },
                                         enabled = !busy && "ops-misc" in caps,
-                                        modifier = Modifier.weight(1f),
                                     ) {
                                         Text("Reboot ${target.label}")
                                     }
@@ -757,17 +794,12 @@ fun FlashTab(
                         }
 
                         // Guarded Partition Erase (erase-part)
-                        GlassCard(contentPadding = 16.dp) {
+                        GlassCard {
                             FlashCardHeader(
                                 title = "Guarded Partition Erase",
-                                subtitle = "erase-part · protected targets refused",
+                                subtitle = "Refuses persist, splloader, userdata, misc, and all",
                                 icon = Icons.Rounded.CleaningServices,
                                 accent = sem.warning,
-                            )
-                            Text(
-                                "Quick wipe for cache/metadata, or enter any non-protected partition name. Permanently refuses persist, splloader, userdata, misc, and all.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -816,12 +848,18 @@ fun FlashTab(
                                 onValueChange = { eraseTargetInput = it },
                                 label = "Partition to erase",
                                 placeholder = "cache, metadata, boot_b…",
+                                isError = eraseErr != null,
+                                supportingText = eraseErr,
+                                keyboardOptions = KeyboardOptions(
+                                    autoCorrectEnabled = false,
+                                    imeAction = ImeAction.Done,
+                                ),
+                                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                             )
-                            eraseErr?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = sem.danger) }
                             val isSafeQuick = cleanErase in EngineArgv.SAFE_ERASE_PARTS
                             GlassOutlinedButton(
                                 onClick = {
-                                    requestPlan("erase-part $cleanErase") { l, dir ->
+                                    onRequestPlan("erase-part $cleanErase", null) { l, dir ->
                                         SessionArgs.erasePart(l, dir, cleanErase, ending, table, options)
                                     }
                                 },
@@ -835,8 +873,8 @@ fun FlashTab(
                             }
                         }
 
-                        // Live Partition Size (part-size) + Offline pack-slot
-                        GlassCard(contentPadding = 16.dp) {
+                        // Live Partition Size (part-size) + Offline pack-slot (C1)
+                        GlassCard {
                             FlashCardHeader(
                                 title = "Partition Probe & Offline Tools",
                                 subtitle = "part-size · offline pack-slot misc builder",
@@ -848,17 +886,22 @@ fun FlashTab(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                val q = partSizeQuery.trim()
                                 GlassTextField(
                                     value = partSizeQuery,
                                     onValueChange = { partSizeQuery = it },
                                     label = "Partition name",
                                     placeholder = "boot_a, super, misc…",
+                                    keyboardOptions = KeyboardOptions(
+                                        autoCorrectEnabled = false,
+                                        imeAction = ImeAction.Done,
+                                    ),
+                                    keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                                     modifier = Modifier.weight(1f),
                                 )
-                                val q = partSizeQuery.trim()
                                 GlassOutlinedButton(
                                     onClick = {
-                                        runOrArmReadOnly("part-size $q") { l, dir ->
+                                        onRunReadOnly("part-size $q") { l, dir ->
                                             SessionArgs.partSize(l, dir, q, ending, options)
                                         }
                                     },
@@ -875,28 +918,54 @@ fun FlashTab(
                                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                             )
 
+                            // C1: Offline pack-slot requires input misc.img -> writes meta/misc-slot[ab].img
                             GlassSectionLabel("Offline pack-slot Misc Image")
                             Text(
-                                "Generates a standalone slot A/B misc image in your current dump folder without connecting a phone.",
+                                text = when {
+                                    pickedMiscFile != null -> "Input: ${pickedMiscFile!!.name} (picked) · outputs to meta/"
+                                    dumpMiscFile != null -> "Input: ${dumpMiscFile!!.name} from active dump · outputs to meta/"
+                                    else -> "Select an input misc.img (or dump misc first) to patch active slot offline into meta/."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (activeMiscInput != null) sem.success else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            Row(
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                GlassOutlinedButton(
+                                    onClick = { miscPicker.launch(arrayOf("*/*")) },
+                                    enabled = !planUi.busy,
+                                ) {
+                                    Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.size(6.dp))
+                                    Text(if (pickedMiscFile != null) "Change misc.img…" else "Pick misc.img…")
+                                }
+                                if (pickedMiscPath != null) {
+                                    TextButton(onClick = { pickedMiscPath = null }, enabled = !planUi.busy) {
+                                        Text(if (dumpMiscFile != null) "Use dump misc.img" else "Clear")
+                                    }
+                                }
+                            }
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 SessionArgs.Slot.entries.forEach { slot ->
                                     GlassOutlinedButton(
                                         onClick = {
+                                            val inFile = activeMiscInput ?: return@GlassOutlinedButton
                                             val dir = app.dumps.dir() ?: return@GlassOutlinedButton
-                                            val out = File(dir, "misc-slot${slot.word}.img")
-                                            app.plans.runPackSlot(slot, out) { ok, msg ->
-                                                if (ok) app.dumps.refresh()
-                                                onNotify(msg)
+                                            val out = File(SessionArgs.meta(dir.absolutePath), "misc-slot${slot.word}.img")
+                                            app.plans.runPackSlot(slot, inFile, out) { ok, msg ->
+                                                scope.launch {
+                                                    if (ok) app.dumps.refresh()
+                                                    onNotify(msg)
+                                                }
                                             }
                                         },
-                                        enabled = !planUi.busy,
-                                        modifier = Modifier.weight(1f),
+                                        enabled = !planUi.busy && activeMiscInput != null,
                                     ) {
                                         Text("Pack Slot ${slot.word.uppercase(Locale.US)}")
                                     }
@@ -908,14 +977,12 @@ fun FlashTab(
 
                 else -> {
                     // ==================== PANEL 2: DANGER ====================
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        GlassSectionLabel("High-Risk Device Operations")
-
-                        // Highlighted crimson Bento hero tile for Bootloader Unlock Wizard
+                    Column(verticalArrangement = Arrangement.spacedBy(density.sectionGap)) {
+                        // Bootloader Unlock Wizard hero tile
                         BentoActionTile(
                             title = "Bootloader Unlock Wizard",
                             subtitle = unlock.lockStatus?.summary
-                                ?: "Check lock status & run guided unlock / splloader restore",
+                                ?: "Check lock status & run 6-step unlock / splloader restore",
                             icon = Icons.Rounded.LockOpen,
                             accent = sem.danger,
                             badge = if (unlock.needsRestore) "Restore needed" else unlock.stage.label,
@@ -924,21 +991,16 @@ fun FlashTab(
                         )
 
                         // Factory Reset (Recovery Wipe BCB)
-                        GlassCard(accent = sem.danger, contentPadding = 16.dp) {
+                        GlassCard(accent = sem.danger) {
                             FlashCardHeader(
                                 title = "Factory Reset (Recovery Wipe BCB)",
-                                subtitle = "ops misc-reboot wipe · preserves persist",
+                                subtitle = "Backs up misc, writes recovery --wipe_data BCB, preserves persist",
                                 icon = Icons.Rounded.DeleteForever,
                                 accent = sem.danger,
                             )
-                            Text(
-                                "Backs up misc, writes the recovery --wipe_data BCB, verifies read-back, and reboots into recovery to format userdata (never erases persist).",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
                             GlassButton(
                                 onClick = {
-                                    requestPlan("Factory Reset (misc-wipe)") { l, dir ->
+                                    onRequestPlan("Factory Reset (misc-wipe)", null) { l, dir ->
                                         SessionArgs.factoryResetWipe(l, dir, options)
                                     }
                                 },
@@ -947,12 +1009,12 @@ fun FlashTab(
                                 contentColor = sem.onDanger,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Review Plan: Factory Reset (Wipe BCB)", fontWeight = FontWeight.SemiBold)
+                                Text("Review Plan: Factory Reset", fontWeight = FontWeight.SemiBold)
                             }
                         }
 
                         // dm-verity
-                        GlassCard(accent = sem.danger, contentPadding = 16.dp) {
+                        GlassCard(accent = sem.danger) {
                             FlashCardHeader(
                                 title = "dm-verity",
                                 subtitle = "vbmeta byte 0x7B · backs up vbmeta first",
@@ -965,7 +1027,7 @@ fun FlashTab(
                             ) {
                                 GlassButton(
                                     onClick = {
-                                        requestPlan("verity 0 (disable)") { l, dir ->
+                                        onRequestPlan("verity 0 (disable)", null) { l, dir ->
                                             SessionArgs.verity(
                                                 l,
                                                 dir,
@@ -983,7 +1045,7 @@ fun FlashTab(
                                 ) { Text("Disable (0)") }
                                 GlassOutlinedButton(
                                     onClick = {
-                                        requestPlan("verity 1 (enable)") { l, dir ->
+                                        onRequestPlan("verity 1 (enable)", null) { l, dir ->
                                             SessionArgs.verity(
                                                 l,
                                                 dir,
@@ -1000,27 +1062,27 @@ fun FlashTab(
                             }
                         }
 
-                        // FRP Reset — always selectable (frp / persist)
-                        GlassCard(accent = sem.danger, contentPadding = 16.dp) {
+                        // C11: FRP Reset — require explicit un-defaulted pick when both frp & persist exist
+                        GlassCard(accent = sem.danger) {
                             FlashCardHeader(
                                 title = "FRP Reset",
-                                subtitle = "backs up partition first, then erases",
+                                subtitle = "Backs up target first, then erases",
                                 icon = Icons.Rounded.Shield,
                                 accent = sem.danger,
                                 badge = frpChoice,
                                 badgeAccent = sem.danger,
                             )
                             val frpHint = when {
-                                hasFrp && hasPersist -> "Both frp and persist exist in your table — pick the one `ro.frp.pst` uses:"
+                                frpBothPresent -> "Both frp and persist exist in your table — pick the exact partition ro.frp.pst uses:"
                                 hasFrp -> "Detected frp partition in table."
                                 hasPersist -> "Detected persist partition in table."
-                                table != null -> "Neither frp nor persist was named in the table; choose explicitly if needed:"
-                                else -> "Choose target partition (read partition table above before running):"
+                                table != null -> "Neither frp nor persist was named in the table — pick one explicitly:"
+                                else -> "Read the partition table above, then choose the target partition:"
                             }
                             Text(
                                 frpHint,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (frpBothPresent && frpChoice == null) sem.warning else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf("frp", "persist").forEach { opt ->
@@ -1032,42 +1094,49 @@ fun FlashTab(
                                     )
                                 }
                             }
+                            val pickedFrp = frpChoice
                             GlassButton(
                                 onClick = {
+                                    val target = pickedFrp ?: return@GlassButton
                                     val ts = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-                                    requestPlan("frp-reset ($frpChoice)", frpPart = frpChoice) { l, dir ->
+                                    // C11: Pass frpPart = null when only one exists; pass explicit target when ambiguous/absent.
+                                    val overridePart = if (frpSingleDetected && ((hasFrp && target == "frp") || (hasPersist && target == "persist"))) {
+                                        null
+                                    } else {
+                                        target
+                                    }
+                                    onRequestPlan("frp-reset ($target)", overridePart) { l, dir ->
                                         SessionArgs.frpReset(
                                             l,
                                             dir,
-                                            "${SessionArgs.meta(dir)}/${frpChoice}-before-$ts.img",
+                                            "${SessionArgs.meta(dir)}/${target}-before-$ts.img",
                                             ending,
                                             options,
                                         )
                                     }
                                 },
-                                enabled = !busy,
+                                enabled = !busy && pickedFrp != null,
                                 accent = sem.danger,
                                 contentColor = sem.onDanger,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Review Plan: FRP Reset ($frpChoice)", fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = if (pickedFrp != null) "Review Plan: FRP Reset ($pickedFrp)"
+                                    else "Select frp or persist above",
+                                    fontWeight = FontWeight.SemiBold,
+                                )
                             }
                         }
 
                         // Repartition XML (+ Export Current XML & Validation Preview)
-                        GlassCard(accent = sem.danger, contentPadding = 16.dp) {
+                        GlassCard(accent = sem.danger) {
                             FlashCardHeader(
                                 title = "Repartition from XML",
-                                subtitle = "export current XML, validate & review plan",
+                                subtitle = "Export current XML, edit a copy, then validate & plan",
                                 icon = Icons.Rounded.TableRows,
                                 accent = sem.danger,
-                                badge = planUi.xmlPreview?.takeIf { it.ok }?.let { "${it.entryCount} parts" },
+                                badge = planUi.xmlPreview?.takeIf { it.ok }?.let { UserMessages.plural(it.entryCount, "part") },
                                 badgeAccent = sem.warning,
-                            )
-                            Text(
-                                "Export the phone's current XML first, edit a copy, then pick it below to validate and plan.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1076,7 +1145,7 @@ fun FlashTab(
                                 GlassOutlinedButton(
                                     onClick = {
                                         val ts = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-                                        runOrArmReadOnly("Export partition XML") { l, dir ->
+                                        onRunReadOnly("Export partition XML") { l, dir ->
                                             SessionArgs.exportPartitionXml(
                                                 l,
                                                 dir,
@@ -1113,7 +1182,7 @@ fun FlashTab(
                                 if (prev.ok) {
                                     GlassBanner(accent = sem.warning) {
                                         Text(
-                                            "Valid XML: ${prev.entryCount} partition(s) — ${prev.partitionNames.take(12).joinToString(", ")}" +
+                                            "Valid XML: ${UserMessages.plural(prev.entryCount, "partition")} — ${prev.partitionNames.take(12).joinToString(", ")}" +
                                                 if (prev.partitionNames.size > 12) "…" else "",
                                             style = MaterialTheme.typography.bodySmall,
                                         )
@@ -1132,7 +1201,7 @@ fun FlashTab(
                             GlassButton(
                                 onClick = {
                                     val xml = planUi.stagedXml ?: return@GlassButton
-                                    requestPlan("repartition (${xml.displayName})") { l, dir ->
+                                    onRequestPlan("repartition (${xml.displayName})", null) { l, dir ->
                                         SessionArgs.repartition(l, dir, xml.file.absolutePath, ending, options)
                                     }
                                 },
@@ -1149,7 +1218,7 @@ fun FlashTab(
             }
         }
 
-        if (!canPlan && loaders.hasActiveLoader && hasStateTable) {
+        if (busy) {
             Text(
                 "A session or plan check is currently running.",
                 style = MaterialTheme.typography.bodySmall,

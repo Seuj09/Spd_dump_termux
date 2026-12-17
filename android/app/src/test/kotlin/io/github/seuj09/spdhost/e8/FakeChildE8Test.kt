@@ -9,8 +9,14 @@ import io.github.seuj09.spdhost.engine.EngineChild
 import io.github.seuj09.spdhost.engine.EngineEvent
 import io.github.seuj09.spdhost.engine.EngineLauncher
 import io.github.seuj09.spdhost.engine.EngineService
+import io.github.seuj09.spdhost.ui.GlassIntensity
+import io.github.seuj09.spdhost.ui.ThemeCanvas
+import io.github.seuj09.spdhost.ui.ThemeMode
+import io.github.seuj09.spdhost.ui.UiAppearance
 import io.github.seuj09.spdhost.usb.DeviceInfo
 import io.github.seuj09.spdhost.usb.UsbIds
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -140,5 +146,60 @@ class FakeChildE8Test {
         app.engine.refused("gate refused")
         assertNull(app.engine.state.value.lastRc)
         assertEquals("gate refused", app.engine.state.value.refusal)
+    }
+
+    @Test fun stopDuringStartupCancelsCleanlyWithoutSpawningChild() {
+        val gateEntered = CountDownLatch(1)
+        val releaseGate = CountDownLatch(1)
+        EngineService.launcher = object : EngineLauncher {
+            override fun gateRefusal(ctx: Context): String? {
+                gateEntered.countDown()
+                releaseGate.await(3, TimeUnit.SECONDS)
+                return null
+            }
+            override fun create(
+                ctx: Context, usbFd: Int, commands: List<String>,
+                onLog: (String) -> Unit, onEvent: (EngineEvent) -> Unit, onExit: (Int?) -> Unit,
+            ): EngineChild {
+                throw AssertionError("child should not be created after pendingStop")
+            }
+        }
+        open(21)
+        val svc = Robolectric.buildService(EngineService::class.java, startIntent()).create().startCommand(0, 1).get()
+        assertTrue(gateEntered.await(3, TimeUnit.SECONDS))
+        EngineService.stop(app)
+        assertTrue(app.engine.state.value.stopping)
+        releaseGate.countDown()
+        until("service stopped after startup cancel") { shadowOf(svc).isStoppedBySelf }
+        assertFalse(app.broker.engineHeld)
+        assertFalse(app.engine.state.value.running)
+        assertFalse(app.engine.state.value.stopping)
+        assertNull(app.engine.session)
+    }
+
+    @Test fun appearanceSyncsWithLegacyFlowsAndBrokerClearLogWorks() {
+        val custom = UiAppearance.Default.copy(
+            canvas = ThemeCanvas.WARM_PAPER,
+            glassIntensity = GlassIntensity.OFF,
+        )
+        app.setAppearance(custom)
+        assertEquals(custom, app.appearance.value)
+        assertEquals(ThemeMode.LIGHT, app.themeMode.value)
+        assertFalse(app.liquidGlass.value)
+
+        app.setThemeMode(ThemeMode.DARK)
+        assertEquals(ThemeCanvas.SLATE_DARK, app.appearance.value.canvas)
+        assertEquals(ThemeMode.DARK, app.themeMode.value)
+
+        app.setLiquidGlass(true)
+        assertTrue(app.appearance.value.isGlassEnabled)
+        assertTrue(app.liquidGlass.value)
+
+        app.resetAppearance()
+        assertEquals(UiAppearance.Default, app.appearance.value)
+
+        assertTrue(app.broker.log.value.isNotEmpty())
+        app.broker.clearLog()
+        assertTrue(app.broker.log.value.isEmpty())
     }
 }

@@ -25,7 +25,10 @@ object EngineArgv {
     val PRESET_WORDS: Set<String> = setOf("all", "all_lite", "imei", "preset_modem", "preset_resign")
 
     /** Partitions blocked from direct `write-part` in the app. */
-    val WRITE_BLOCKED_PARTS: Set<String> = setOf("misc", "splloader", "persist", "frp", "userdata")
+    val WRITE_BLOCKED_PARTS: Set<String> = setOf("misc", "splloader", "splloader_bak", "persist", "frp", "userdata")
+
+    /** Max `--preset` entries accepted by C core `ops dump` (`SPD_OPS_MAX_PRESETS`). */
+    const val MAX_DUMP_PRESETS = 16
 
     /** Safe non-critical partitions offered as quick chips for `erase-part`. */
     val SAFE_ERASE_PARTS: Set<String> = setOf("cache", "metadata")
@@ -205,7 +208,7 @@ object EngineArgv {
                 "part-size" -> {
                     if (fdl != 2 || work) throw Refused("part-size needs both fdl, once")
                     val name = at(i + 1, "PARTITION")
-                    if (!PART_NAME.matches(name)) throw Refused("bad partition name: $name")
+                    if (!PART_NAME.matches(name) || name.all { it.isDigit() }) throw Refused("bad partition name: $name")
                     work = true
                     i += 2
                 }
@@ -475,10 +478,11 @@ object EngineArgv {
 
     fun checkPresets(p: List<String>) {
         if (p.isEmpty()) throw Refused("ops dump needs a --preset")
+        if (p.size > MAX_DUMP_PRESETS) throw Refused("ops dump supports at most $MAX_DUMP_PRESETS --preset entries")
         if (p.any { it in PRESET_WORDS } && p.size != 1) throw Refused("preset word must be the only preset")
         for (x in p) {
             if (x in PRESET_WORDS) continue
-            if (!PART_NAME.matches(x)) throw Refused("bad partition name: $x")
+            if (!PART_NAME.matches(x) || x.all { it.isDigit() }) throw Refused("bad partition name: $x")
             if (x.lowercase(Locale.US).startsWith("userdata")) throw Refused("userdata is not offered by the app")
         }
     }
@@ -489,7 +493,7 @@ object EngineArgv {
 
     /** The app's partition-name rule (stricter than core name_ok; fails closed). */
     fun partNameOk(name: String): Boolean =
-        PART_NAME.matches(name) && !name.lowercase(Locale.US).startsWith("userdata")
+        PART_NAME.matches(name) && !name.all { it.isDigit() } && !name.lowercase(Locale.US).startsWith("userdata")
 
     /** Direct `write-part` target name rule: valid name and never a blocked critical partition. */
     fun writePartNameOk(name: String): Boolean {

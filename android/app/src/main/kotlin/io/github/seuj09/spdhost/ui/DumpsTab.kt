@@ -3,7 +3,6 @@ package io.github.seuj09.spdhost.ui
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -40,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -48,8 +47,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.seuj09.spdhost.SpdhostApp
 import io.github.seuj09.spdhost.dump.DumpState
@@ -57,6 +54,8 @@ import io.github.seuj09.spdhost.dump.Exporter
 import io.github.seuj09.spdhost.engine.EngineArgv
 import io.github.seuj09.spdhost.engine.EngineState
 import io.github.seuj09.spdhost.engine.formatBytes
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -71,6 +70,8 @@ fun DumpsTab(
     modifier: Modifier = Modifier,
 ) {
     val sem = LocalSpdhostColors.current
+    val shapes = LocalGlassShapes.current
+    val density = LocalUiDensity.current
     val ex by app.exports.state.collectAsStateWithLifecycle()
     var pendingDeletePath by rememberSaveable { mutableStateOf<String?>(null) }
     val pendingDelete = pendingDeletePath?.let { path ->
@@ -82,77 +83,84 @@ fun DumpsTab(
     val tableFiltered = imgs?.filterBy(table).orEmpty()
     // Show all discovered images even when no table is loaded yet so users always see their dumps.
     val visibleImages = if (tableFiltered.isNotEmpty()) tableFiltered else imgs?.images.orEmpty()
-    val exportableImages = if (tableFiltered.isNotEmpty()) tableFiltered else visibleImages
     val dir = dumps.dir
     val totalDumpBytes = dumps.folders.sumOf { it.totalBytes }
     val totalDumpImages = dumps.folders.sumOf { it.imageCount }
 
+    // Perform File.isFile checks off the main/Composition thread.
+    val directFlashable by produceState(
+        initialValue = emptySet<String>(),
+        key1 = dir?.absolutePath,
+        key2 = visibleImages,
+    ) {
+        value = if (dir == null) {
+            emptySet()
+        } else {
+            withContext(Dispatchers.IO) {
+                visibleImages.filter { img ->
+                    EngineArgv.writePartNameOk(img.name) && File(dir, img.file).isFile
+                }.map { it.file }.toSet()
+            }
+        }
+    }
+
     val pickExportTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null && dir != null) app.exports.export(uri, dir, exportableImages)
+        if (uri != null && dir != null) app.exports.export(uri, dir, visibleImages)
     }
 
     pendingDelete?.let { victim ->
-        Dialog(
+        GlassModalDialog(
             onDismissRequest = { pendingDeletePath = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false),
+            accent = sem.danger,
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 24.dp),
-                contentAlignment = Alignment.Center,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                GlassModalCard(accent = sem.danger) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        GlassIconTile(
-                            icon = Icons.Rounded.Delete,
-                            accent = sem.danger,
-                        )
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "Delete dump folder?",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = victim.name,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
+                GlassIconTile(
+                    icon = Icons.Rounded.Delete,
+                    accent = sem.danger,
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "Delete ${victim.name} (${victim.imageCount} image(s), ${formatBytes(victim.totalBytes)}) " +
-                            "from app storage? This cannot be undone.",
+                        text = "Delete dump folder?",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = victim.name,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        GlassOutlinedButton(
-                            onClick = { pendingDeletePath = null },
-                            modifier = Modifier.weight(1f),
-                        ) { Text("Cancel") }
-                        GlassButton(
-                            onClick = {
-                                app.dumps.deleteFolder(victim.dir)
-                                pendingDeletePath = null
-                            },
-                            accent = sem.danger,
-                            contentColor = sem.onDanger,
-                            modifier = Modifier.weight(1f),
-                        ) { Text("Delete", fontWeight = FontWeight.SemiBold) }
-                    }
                 }
+            }
+            Text(
+                text = "Delete ${victim.name} (${UserMessages.plural(victim.imageCount, "image")}, ${formatBytes(victim.totalBytes)}) " +
+                    "from app storage? This cannot be undone.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                GlassOutlinedButton(
+                    onClick = { pendingDeletePath = null },
+                    modifier = Modifier.weight(1f),
+                ) { Text("Cancel") }
+                GlassButton(
+                    onClick = {
+                        app.dumps.deleteFolder(victim.dir)
+                        pendingDeletePath = null
+                    },
+                    accent = sem.danger,
+                    contentColor = sem.onDanger,
+                    modifier = Modifier.weight(1f),
+                ) { Text("Delete", fontWeight = FontWeight.SemiBold) }
             }
         }
     }
@@ -161,8 +169,8 @@ fun DumpsTab(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(density.sectionGap),
     ) {
         // 2-column Bento top header row: saved storage metric + Firmware .pac extractor
         Row(
@@ -175,8 +183,8 @@ fun DumpsTab(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight(),
-                shape = RoundedCornerShape(20.dp),
-                contentPadding = 14.dp,
+                shape = shapes.bento,
+                contentPadding = density.tilePadding,
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -191,7 +199,7 @@ fun DumpsTab(
                         accent = if (dumps.folders.isNotEmpty()) MaterialTheme.colorScheme.primary else null,
                     ) {
                         Text(
-                            text = "${dumps.folders.size} dir",
+                            text = UserMessages.plural(dumps.folders.size, "dir"),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = if (dumps.folders.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -210,7 +218,7 @@ fun DumpsTab(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "$totalDumpImages image(s) saved",
+                        text = "${UserMessages.plural(totalDumpImages, "image")} saved",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -233,43 +241,26 @@ fun DumpsTab(
         }
 
         // Saved Dump Folders
-        GlassSectionLabel("Dump archives")
         GlassCard {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    GlassIconTile(
-                        icon = Icons.Rounded.FolderCopy,
-                        accent = MaterialTheme.colorScheme.primary,
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                        Text(
-                            text = "Saved Dump Folders",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "Select a folder to verify, flash, or export",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                GlassPill {
+                GlassIconTile(
+                    icon = Icons.Rounded.FolderCopy,
+                    accent = MaterialTheme.colorScheme.primary,
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
-                        text = "${dumps.folders.size}",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
+                        text = "Saved Dump Folders",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "Select a folder to verify, flash, or export",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false,
                     )
                 }
             }
@@ -302,7 +293,7 @@ fun DumpsTab(
                 dumps.folders.forEach { f ->
                     val selected = dumps.dir == f.dir
                     val badges = buildList {
-                        add("${f.imageCount} img")
+                        add(UserMessages.plural(f.imageCount, "img"))
                         add(formatBytes(f.totalBytes))
                         if (f.hasSums) add("SHA256SUMS")
                         if (f.hasTable) add("table")
@@ -370,7 +361,6 @@ fun DumpsTab(
         }
 
         // Selected Folder Details & SHA-256 Verification
-        GlassSectionLabel("Inspect & verify")
         GlassCard {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -397,7 +387,8 @@ fun DumpsTab(
                         text = if (dir == null) {
                             "Select or create a dump folder above."
                         } else {
-                            "${visibleImages.size} image(s)" + if (tableFiltered.isNotEmpty()) " (matched to partition table)" else ""
+                            UserMessages.plural(visibleImages.size, "image") +
+                                if (tableFiltered.isNotEmpty()) " · matched to partition table" else ""
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -459,11 +450,10 @@ fun DumpsTab(
                 if (visibleImages.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         visibleImages.forEach { img ->
-                            val file = File(dir, img.file)
-                            val canDirectFlash = file.isFile && EngineArgv.writePartNameOk(img.name)
+                            val canDirectFlash = img.file in directFlashable
                             Surface(
                                 color = sem.monoSurface.copy(alpha = 0.78f),
-                                shape = GlassInnerShape,
+                                shape = shapes.inner,
                                 border = glassSpecularBorder(),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -522,7 +512,7 @@ fun DumpsTab(
                                     }
                                     if (canDirectFlash) {
                                         GlassOutlinedButton(
-                                            onClick = { onFlashImage(file, img.file) },
+                                            onClick = { onFlashImage(File(dir, img.file), img.file) },
                                             enabled = !engine.running,
                                             accent = MaterialTheme.colorScheme.primary,
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
@@ -570,7 +560,6 @@ fun DumpsTab(
         }
 
         // Export via SAF (dataSync FGS)
-        GlassSectionLabel("SAF export")
         GlassCard {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -599,10 +588,10 @@ fun DumpsTab(
                         )
                     }
                 }
-                if (exportableImages.isNotEmpty()) {
+                if (visibleImages.isNotEmpty()) {
                     GlassPill(accent = sem.success) {
                         Text(
-                            text = "${exportableImages.size} ready",
+                            text = "${visibleImages.size} ready",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = sem.success,
@@ -613,7 +602,7 @@ fun DumpsTab(
                 }
             }
 
-            val big = exportableImages.filter { Exporter.needsFat32Warning(it.bytes) }
+            val big = visibleImages.filter { Exporter.needsFat32Warning(it.bytes) }
             if (big.isNotEmpty()) {
                 GlassBanner(accent = sem.warning) {
                     Text(
@@ -625,10 +614,10 @@ fun DumpsTab(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 GlassButton(
                     onClick = { pickExportTree.launch(null) },
-                    enabled = dir != null && exportableImages.isNotEmpty() && !engine.running && !ex.running,
+                    enabled = dir != null && visibleImages.isNotEmpty() && !engine.running && !ex.running,
                 ) {
                     Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.size(6.dp))

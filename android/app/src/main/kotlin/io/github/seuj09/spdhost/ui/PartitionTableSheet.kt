@@ -8,10 +8,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -36,8 +39,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import io.github.seuj09.spdhost.dump.PartRow
 import io.github.seuj09.spdhost.dump.PartsTable
@@ -47,7 +52,8 @@ import io.github.seuj09.spdhost.engine.formatBytes
 /**
  * Full searchable Partition Table browser sheet (matches `menu.sh [4]` + `parts.sh`),
  * showing #, name, human size, exact bytes, slot tag, fixed `splloader` entry,
- * multi-select checkboxes for individual backup, and live `part-size` probe trigger.
+ * multi-select checkboxes for individual backup (capped at [EngineArgv.MAX_DUMP_PRESETS]),
+ * and live `part-size` probe trigger.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -64,8 +70,13 @@ fun PartitionTableSheet(
     onDismiss: () -> Unit,
 ) {
     val sem = LocalSpdhostColors.current
+    val shapes = LocalGlassShapes.current
+    val focusManager = LocalFocusManager.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var query by rememberSaveable { mutableStateOf("") }
+
+    val maxSelect = EngineArgv.MAX_DUMP_PRESETS
+    val atSelectionCap = selectedParts.size >= maxSelect
 
     val displayRows = remember(table) {
         buildList {
@@ -85,12 +96,13 @@ fun PartitionTableSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = GlassSheetShape,
+        shape = shapes.sheet,
         containerColor = glassSheetContainerColor(),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -121,6 +133,11 @@ fun PartitionTableSheet(
                 onValueChange = { query = it },
                 label = "Search partitions",
                 placeholder = "boot, vbmeta, super, nv…",
+                keyboardOptions = KeyboardOptions(
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Search,
+                ),
+                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 trailingIcon = if (query.isNotEmpty()) {
                     {
@@ -131,6 +148,16 @@ fun PartitionTableSheet(
                 } else null,
             )
 
+            if (atSelectionCap) {
+                GlassBanner(accent = sem.warning) {
+                    Text(
+                        text = "Maximum $maxSelect partitions selected per dump. Deselect one to pick another, or use a preset.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = sem.warning,
+                    )
+                }
+            }
+
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -140,6 +167,7 @@ fun PartitionTableSheet(
                 items(filtered, key = { "${it.index}-${it.name}" }) { row ->
                     val allowed = EngineArgv.partNameOk(row.name)
                     val selected = row.name in selectedParts
+                    val canTap = allowed && (selected || !atSelectionCap)
                     val slotTag = when {
                         row.name.endsWith("_a") -> "A"
                         row.name.endsWith("_b") -> "B"
@@ -147,7 +175,7 @@ fun PartitionTableSheet(
                         else -> null
                     }
                     Surface(
-                        shape = GlassInnerShape,
+                        shape = shapes.inner,
                         color = if (selected) {
                             MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                         } else {
@@ -156,8 +184,8 @@ fun PartitionTableSheet(
                         border = glassSpecularBorder(accent = if (selected) MaterialTheme.colorScheme.primary else null),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(GlassInnerShape)
-                            .clickable(enabled = allowed) { onToggleSelect(row.name) },
+                            .clip(shapes.inner)
+                            .clickable(enabled = canTap) { onToggleSelect(row.name) },
                     ) {
                         Row(
                             modifier = Modifier
@@ -170,7 +198,7 @@ fun PartitionTableSheet(
                                 imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
                                 contentDescription = null,
                                 tint = when {
-                                    !allowed -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                                    !canTap -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
                                     selected -> MaterialTheme.colorScheme.primary
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 },
@@ -239,12 +267,12 @@ fun PartitionTableSheet(
                         onDumpSelected()
                         onDismiss()
                     },
-                    enabled = canRunSession && selectedParts.isNotEmpty(),
+                    enabled = canRunSession && selectedParts.isNotEmpty() && selectedParts.size <= maxSelect,
                     modifier = Modifier.weight(1f),
                 ) {
                     Text(
-                        if (selectedParts.isEmpty()) "Tap partitions above to select"
-                        else "${armPrefix}Dump selected (${selectedParts.size})",
+                        if (selectedParts.isEmpty()) "Select partitions above (max $maxSelect)"
+                        else "${armPrefix}Dump selected (${selectedParts.size}/$maxSelect)",
                         fontWeight = FontWeight.SemiBold,
                     )
                 }

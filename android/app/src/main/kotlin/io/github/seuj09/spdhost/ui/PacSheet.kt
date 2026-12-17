@@ -10,14 +10,17 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Search
@@ -27,6 +30,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -38,12 +42,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.seuj09.spdhost.engine.PacRunner
@@ -58,7 +65,9 @@ fun PacSheet(
     onDismiss: () -> Unit,
 ) {
     val ctx = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val sem = LocalSpdhostColors.current
+    val shapes = LocalGlassShapes.current
     val ui by runner.state.collectAsStateWithLifecycle()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -69,7 +78,9 @@ fun PacSheet(
         uri?.let { runner.importPac(it) }
     }
 
-    val extractable = ui.info?.entries?.filter { it.extractable }.orEmpty()
+    val extractable = remember(ui.info) {
+        ui.info?.entries?.filter { it.extractable }.orEmpty()
+    }
     LaunchedEffect(ui.stagedFile?.absolutePath) {
         selectedNames = emptyList()
         query = ""
@@ -78,12 +89,13 @@ fun PacSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = GlassSheetShape,
+        shape = shapes.sheet,
         containerColor = glassSheetContainerColor(),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 28.dp),
@@ -103,18 +115,11 @@ fun PacSheet(
                         icon = Icons.Rounded.Archive,
                         accent = sem.info,
                     )
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "Offline .pac Extractor",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "libspdhost.so unpac",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    Text(
+                        text = "Firmware .pac Extractor",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
                 }
                 GlassOutlinedButton(
                     onClick = onDismiss,
@@ -125,12 +130,15 @@ fun PacSheet(
             }
 
             Text(
-                "Inspect, CRC-check, and extract FDL1/FDL2, boot, vbmeta, or partition XML directly from stock .pac firmware (offline via libspdhost.so unpac).",
+                "Inspect, CRC-check, and extract FDL1/FDL2, boot, vbmeta, or partition XML offline.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 GlassButton(
                     onClick = { pickPac.launch(arrayOf("*/*")) },
                     enabled = !ui.busy,
@@ -163,7 +171,7 @@ fun PacSheet(
             ui.error?.let { err ->
                 GlassBanner(accent = sem.danger) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("unpac error", fontWeight = FontWeight.SemiBold, color = sem.danger)
+                        Text("Extraction error", fontWeight = FontWeight.SemiBold, color = sem.danger)
                         Mono(err)
                         TextButton(onClick = runner::clearError) { Text("Dismiss") }
                     }
@@ -171,7 +179,7 @@ fun PacSheet(
             }
 
             ui.info?.let { info ->
-                GlassCard(shape = GlassInnerShape, contentPadding = 12.dp) {
+                GlassCard(shape = shapes.inner, contentPadding = 12.dp) {
                     Text(ui.displayName ?: "firmware.pac", fontWeight = FontWeight.SemiBold)
                     Mono(
                         buildString {
@@ -185,7 +193,10 @@ fun PacSheet(
                     )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     GlassOutlinedButton(
                         onClick = runner::checkPac,
                         enabled = !ui.busy,
@@ -235,7 +246,7 @@ fun PacSheet(
                     GlassBanner(accent = sem.success) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                "Extracted ${ui.extractedFiles.size} file(s)",
+                                "Extracted ${UserMessages.plural(ui.extractedFiles.size, "file")}",
                                 fontWeight = FontWeight.SemiBold,
                                 color = sem.success,
                             )
@@ -261,7 +272,19 @@ fun PacSheet(
                     onValueChange = { query = it },
                     label = "Search .pac entries",
                     placeholder = "FDL, boot, vbmeta, xml…",
-                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                    keyboardOptions = KeyboardOptions(
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Search,
+                    ),
+                    keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    trailingIcon = if (query.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { query = "" }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Clear search", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    } else null,
                     singleLine = true,
                 )
 
@@ -286,49 +309,54 @@ fun PacSheet(
                     ) { Text("Clear", style = MaterialTheme.typography.labelMedium) }
                 }
 
-                val filtered = extractable.filter { e ->
-                    query.isBlank() ||
-                        e.name.contains(query, ignoreCase = true) ||
-                        e.id.contains(query, ignoreCase = true)
+                val filtered = remember(extractable, query) {
+                    val q = query.trim()
+                    if (q.isEmpty()) extractable
+                    else extractable.filter { e ->
+                        e.name.contains(q, ignoreCase = true) || e.id.contains(q, ignoreCase = true)
+                    }
                 }
 
                 Surface(
                     color = sem.monoSurface.copy(alpha = 0.72f),
-                    shape = GlassInnerShape,
+                    shape = shapes.inner,
                     border = glassSpecularBorder(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 260.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .verticalScroll(rememberScrollState())
-                            .padding(6.dp),
-                    ) {
-                        filtered.forEach { e ->
-                            val checked = e.name in selectedNames
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Checkbox(
-                                    checked = checked,
-                                    onCheckedChange = { on ->
-                                        selectedNames = if (on) selectedNames + e.name else selectedNames - e.name
-                                    },
-                                )
-                                Column(Modifier.weight(1f)) {
-                                    Text(e.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                    Text(
-                                        buildString {
-                                            append(e.id)
-                                            append(" · ")
-                                            append(formatBytes(e.sizeBytes))
-                                            e.addr?.let { append(" · $it") }
+                    Column(modifier = Modifier.padding(6.dp)) {
+                        if (filtered.isEmpty()) {
+                            Text(
+                                text = "No entries match \"$query\".",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(8.dp),
+                            )
+                        } else {
+                            filtered.forEach { e ->
+                                val checked = e.name in selectedNames
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Checkbox(
+                                        checked = checked,
+                                        onCheckedChange = { on ->
+                                            selectedNames = if (on) selectedNames + e.name else selectedNames - e.name
                                         },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
+                                    Column(Modifier.weight(1f)) {
+                                        Text(e.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                        Text(
+                                            buildString {
+                                                append(e.id)
+                                                append(" · ")
+                                                append(formatBytes(e.sizeBytes))
+                                                e.addr?.let { append(" · $it") }
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
                             }
                         }

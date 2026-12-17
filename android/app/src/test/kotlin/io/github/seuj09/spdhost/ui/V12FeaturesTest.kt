@@ -31,20 +31,26 @@ class V12FeaturesTest {
         val planNoTable = UserMessages.planError("plan: no saved partition table in state dir (table-last)")
         assertTrue(planNoTable.contains("partition table", ignoreCase = true))
 
+        val okOne = UserMessages.sessionSummary(0, stopped = false, logTail = emptyList(), okFiles = 1)
+        assertTrue(okOne.contains("1 partition "))
+
         val okMsg = UserMessages.sessionSummary(0, stopped = false, logTail = emptyList(), okFiles = 5)
-        assertTrue(okMsg.contains("5 partition(s)"))
+        assertTrue(okMsg.contains("5 partitions"))
+
+        val stoppedMsg = UserMessages.sessionSummary(143, stopped = true, logTail = emptyList())
+        assertTrue(stoppedMsg.contains("Stopped", ignoreCase = true))
 
         val unplug = UserMessages.sessionSummary(1, stopped = false, logTail = listOf("usb read: ENODEV no such device"))
         assertTrue(unplug.contains("disconnected", ignoreCase = true))
     }
 
-    @Test fun changelogHasLatest130AndHistory() {
+    @Test fun changelogHasLatest140AndHistory() {
         val latest = AppChangelog.latest()
-        assertEquals("1.3.0", latest.versionName)
-        assertEquals(10300, latest.versionCode)
+        assertEquals("1.4.0", latest.versionName)
+        assertEquals(10400, latest.versionCode)
         assertTrue(latest.entries.isNotEmpty())
         assertTrue(latest.items.isNotEmpty())
-        assertTrue(AppChangelog.releases.size >= 5)
+        assertTrue(AppChangelog.releases.size >= 6)
     }
 
     @Test fun unlockLockStatusDecodesLockedAndUnlockedBlobs() {

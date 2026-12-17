@@ -88,14 +88,19 @@ class LoaderRepo(private val ctx: Context) {
         } else {
             LoaderPin.INDEX_SHA256
         }
-        val ix = runCatching { LoaderPack.installed(root, expectedIndexSha) }.getOrNull()
-            ?: if (expectedIndexSha != LoaderPin.INDEX_SHA256) {
-                runCatching { LoaderPack.installed(root, LoaderPin.INDEX_SHA256) }.getOrNull()
-            } else {
-                null
+        val primaryIx = runCatching { LoaderPack.installed(root, expectedIndexSha) }.getOrNull()
+        var fellBackToPinned = false
+        val ix = primaryIx ?: if (expectedIndexSha != LoaderPin.INDEX_SHA256) {
+            runCatching { LoaderPack.installed(root, LoaderPin.INDEX_SHA256) }.getOrNull()?.also {
+                fellBackToPinned = true
+                persistPackMeta(PackSource.PINNED_OFFLINE, LoaderPin.PACK_SHA256, LoaderPin.INDEX_SHA256, releaseTag = null)
             }
+        } else {
+            null
+        }
         val resolvedSource = when {
             ix == null -> null
+            fellBackToPinned -> PackSource.PINNED_OFFLINE
             savedSource == PackSource.ONLINE_RELEASE && !savedIndexSha.isNullOrBlank() -> PackSource.ONLINE_RELEASE
             else -> PackSource.PINNED_OFFLINE
         }
@@ -145,6 +150,8 @@ class LoaderRepo(private val ctx: Context) {
                 it.copy(
                     busy = false,
                     index = res.index,
+                    selected = null,
+                    lastCheck = null,
                     packSource = PackSource.PINNED_OFFLINE,
                     installedPackSha256 = res.packSha256,
                     installedReleaseTag = null,
@@ -156,10 +163,13 @@ class LoaderRepo(private val ctx: Context) {
             res.index
         } catch (e: Exception) {
             val existing = reloadInstalledIndex()
-            _state.update {
-                it.copy(
+            _state.update { cur ->
+                val keepSelected = existing != null && cur.selected != null && existing.pairs.any { p -> p.id == cur.selected.id }
+                cur.copy(
                     busy = false,
                     index = existing,
+                    selected = if (keepSelected) cur.selected else null,
+                    lastCheck = if (keepSelected) cur.lastCheck else null,
                     downloadProgress = null,
                     message = "Refused: ${e.message}",
                     error = true,
@@ -170,7 +180,11 @@ class LoaderRepo(private val ctx: Context) {
         if (imported != null) {
             val savedId = prefs.getString(KEY_SELECTED_PAIR, null)
             val savedPair = savedId?.let { id -> imported.pairs.firstOrNull { it.id == id } }
-            if (savedPair != null) verifyPairNow(imported, savedPair, switchToPack = !_state.value.useCustom)
+            if (savedPair != null) {
+                verifyPairNow(imported, savedPair, switchToPack = !_state.value.useCustom)
+            } else if (savedId != null) {
+                prefs.edit().remove(KEY_SELECTED_PAIR).apply()
+            }
         }
     }
 
@@ -230,6 +244,8 @@ class LoaderRepo(private val ctx: Context) {
                     it.copy(
                         busy = false,
                         index = res.index,
+                        selected = null,
+                        lastCheck = null,
                         packSource = PackSource.ONLINE_RELEASE,
                         installedPackSha256 = res.packSha256,
                         installedReleaseTag = release.tagName,
@@ -244,10 +260,13 @@ class LoaderRepo(private val ctx: Context) {
             }
         } catch (e: Exception) {
             val existing = reloadInstalledIndex()
-            _state.update {
-                it.copy(
+            _state.update { cur ->
+                val keepSelected = existing != null && cur.selected != null && existing.pairs.any { p -> p.id == cur.selected.id }
+                cur.copy(
                     busy = false,
                     index = existing,
+                    selected = if (keepSelected) cur.selected else null,
+                    lastCheck = if (keepSelected) cur.lastCheck else null,
                     downloadProgress = null,
                     message = UserMessages.networkError(
                         e,
@@ -261,7 +280,11 @@ class LoaderRepo(private val ctx: Context) {
         if (imported != null) {
             val savedId = prefs.getString(KEY_SELECTED_PAIR, null)
             val savedPair = savedId?.let { id -> imported.pairs.firstOrNull { it.id == id } }
-            if (savedPair != null) verifyPairNow(imported, savedPair, switchToPack = !_state.value.useCustom)
+            if (savedPair != null) {
+                verifyPairNow(imported, savedPair, switchToPack = !_state.value.useCustom)
+            } else if (savedId != null) {
+                prefs.edit().remove(KEY_SELECTED_PAIR).apply()
+            }
         }
     }
 
@@ -301,7 +324,7 @@ class LoaderRepo(private val ctx: Context) {
             .putString(KEY_PACK_ZIP_SHA, packSha)
             .putString(KEY_PACK_INDEX_SHA, indexSha)
             .putString(KEY_PACK_RELEASE_TAG, releaseTag)
-            .apply()
+            .commit()
     }
 
     private fun reloadInstalledIndex(): LoaderIndex? {
@@ -341,6 +364,7 @@ class LoaderRepo(private val ctx: Context) {
         stubUri: Uri?,
         stubAddr: String?,
         clearStub: Boolean = false,
+        onResult: (ok: Boolean, error: String?) -> Unit = { _, _ -> },
     ) = worker.execute {
         _state.update { it.copy(busy = true, message = "Saving custom loaders…", error = false) }
         try {
@@ -442,14 +466,17 @@ class LoaderRepo(private val ctx: Context) {
                     error = false,
                 )
             }
+            onResult(true, null)
         } catch (e: Exception) {
+            val msg = "Custom loader error: ${e.message}"
             _state.update {
                 it.copy(
                     busy = false,
-                    message = "Custom loader error: ${e.message}",
+                    message = msg,
                     error = true,
                 )
             }
+            onResult(false, msg)
         }
     }
 

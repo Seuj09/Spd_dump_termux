@@ -7,14 +7,20 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -44,7 +50,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.seuj09.spdhost.BuildConfig
@@ -55,7 +63,7 @@ import java.util.Locale
 
 private enum class LogFilter(val label: String) {
     ALL("All"),
-    ERRORS("Errors"),
+    ERRORS("Issues"),
     EVENTS("Events"),
     OUTPUT("Output"),
     USB("USB"),
@@ -64,6 +72,9 @@ private enum class LogFilter(val label: String) {
 private enum class LogSeverity { ERROR, WARN, OK, INFO }
 
 private data class TaggedLogLine(val source: String, val text: String, val severity: LogSeverity)
+
+private fun isIssueSeverity(s: LogSeverity): Boolean =
+    s == LogSeverity.ERROR || s == LogSeverity.WARN
 
 private fun classifyLine(line: String): LogSeverity {
     val low = line.lowercase(Locale.US)
@@ -76,7 +87,7 @@ private fun classifyLine(line: String): LogSeverity {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun LogsSheet(
     usbLog: List<String>,
@@ -87,7 +98,9 @@ fun LogsSheet(
     onDismiss: () -> Unit,
 ) {
     val ctx = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val sem = LocalSpdhostColors.current
+    val shapes = LocalGlassShapes.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var filter by rememberSaveable { mutableStateOf(LogFilter.ALL) }
     var search by rememberSaveable { mutableStateOf("") }
@@ -101,14 +114,19 @@ fun LogsSheet(
         }
     }
 
-    val errorCount = remember(allLines) { allLines.count { it.severity == LogSeverity.ERROR } }
+    val totalRawCount = engine.events.size + engine.log.size + usbLog.size
+    val issueCount = remember(allLines) { allLines.count { isIssueSeverity(it.severity) } }
+    val hasErrors = remember(allLines) { allLines.any { it.severity == LogSeverity.ERROR } }
+    val shownEventsCount = remember(allLines) { allLines.count { it.source == "EV" } }
+    val shownOutputCount = remember(allLines) { allLines.count { it.source == "OUT" } }
+    val shownUsbCount = remember(allLines) { allLines.count { it.source == "USB" } }
 
     val filteredLines = remember(allLines, filter, search) {
         val q = search.trim()
         allLines.filter { line ->
             val catOk = when (filter) {
                 LogFilter.ALL -> true
-                LogFilter.ERRORS -> line.severity == LogSeverity.ERROR || line.severity == LogSeverity.WARN
+                LogFilter.ERRORS -> isIssueSeverity(line.severity)
                 LogFilter.EVENTS -> line.source == "EV"
                 LogFilter.OUTPUT -> line.source == "OUT"
                 LogFilter.USB -> line.source == "USB"
@@ -116,6 +134,8 @@ fun LogsSheet(
             catOk && (q.isEmpty() || line.text.contains(q, ignoreCase = true) || line.source.contains(q, ignoreCase = true))
         }
     }
+
+    val isFiltered = filter != LogFilter.ALL || search.isNotBlank()
 
     val fullExportText = remember(engine.events, engine.log, usbLog, diagSummary) {
         buildString {
@@ -136,23 +156,32 @@ fun LogsSheet(
         }.trimEnd()
     }
 
+    val activeExportText = remember(isFiltered, fullExportText, filteredLines, filter, search, diagSummary) {
+        if (!isFiltered) {
+            fullExportText
+        } else {
+            buildString {
+                appendLine("=== spdhost filtered log (${filter.label}${if (search.isNotBlank()) ", query='${search.trim()}'" else ""}) ===")
+                appendLine("App:     ${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE}, sha ${BuildConfig.GIT_SHA.take(12)})")
+                appendLine("Android: API ${Build.VERSION.SDK_INT} (${Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"})")
+                if (diagSummary.isNotBlank()) appendLine(diagSummary.trim())
+                appendLine()
+                if (filteredLines.isEmpty()) {
+                    appendLine("(no matching lines)")
+                } else {
+                    filteredLines.forEach { appendLine("[${it.source}] ${it.text}") }
+                }
+            }.trimEnd()
+        }
+    }
+
     val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         runCatching {
-            val content = if (filter == LogFilter.ALL && search.isBlank()) {
-                fullExportText
-            } else {
-                buildString {
-                    appendLine("=== spdhost filtered log (${filter.label}${if (search.isNotBlank()) ", query='$search'" else ""}) ===")
-                    appendLine("App: ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA.take(12)}) · API ${Build.VERSION.SDK_INT}")
-                    appendLine()
-                    filteredLines.forEach { appendLine("[${it.source}] ${it.text}") }
-                }.trimEnd()
-            }
-            ctx.contentResolver.openOutputStream(uri)?.use { it.write(content.toByteArray(Charsets.UTF_8)) }
+            ctx.contentResolver.openOutputStream(uri)?.use { it.write(activeExportText.toByteArray(Charsets.UTF_8)) }
                 ?: error("Could not open file for writing")
         }.onSuccess {
-            onNotify("Logs saved to file")
+            onNotify(if (isFiltered) "Filtered logs saved" else "Logs saved to file")
         }.onFailure {
             onNotify("Couldn't save logs file — try another folder")
         }
@@ -165,12 +194,13 @@ fun LogsSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = GlassSheetShape,
+        shape = shapes.sheet,
         containerColor = glassSheetContainerColor(),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -180,12 +210,21 @@ fun LogsSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text("Session & USB Logs", style = MaterialTheme.typography.titleLarge)
+                    val summaryLine = buildString {
+                        append("${UserMessages.plural(filteredLines.size, "line")} shown")
+                        if (totalRawCount > allLines.size) append(" (${allLines.size} of $totalRawCount)")
+                        if (issueCount > 0) append(" · ${UserMessages.plural(issueCount, "issue")}")
+                    }
                     Text(
-                        "${filteredLines.size} line(s) shown" + if (errorCount > 0) " · $errorCount error(s)" else "",
+                        summaryLine,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (errorCount > 0) sem.danger else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = when {
+                            hasErrors -> sem.danger
+                            issueCount > 0 -> sem.warning
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                     )
                 }
                 TextButton(onClick = onDismiss) { Text("Done") }
@@ -200,16 +239,20 @@ fun LogsSheet(
                 LogFilter.entries.forEach { f ->
                     val count = when (f) {
                         LogFilter.ALL -> allLines.size
-                        LogFilter.ERRORS -> allLines.count { it.severity == LogSeverity.ERROR || it.severity == LogSeverity.WARN }
-                        LogFilter.EVENTS -> engine.events.size
-                        LogFilter.OUTPUT -> engine.log.size
-                        LogFilter.USB -> usbLog.size
+                        LogFilter.ERRORS -> issueCount
+                        LogFilter.EVENTS -> shownEventsCount
+                        LogFilter.OUTPUT -> shownOutputCount
+                        LogFilter.USB -> shownUsbCount
                     }
                     GlassChip(
                         selected = filter == f,
                         onClick = { filter = f },
                         label = "${f.label} ($count)",
-                        accent = if (f == LogFilter.ERRORS && count > 0) sem.danger else MaterialTheme.colorScheme.primary,
+                        accent = if (f == LogFilter.ERRORS && count > 0) {
+                            if (hasErrors) sem.danger else sem.warning
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
                     )
                 }
             }
@@ -219,6 +262,11 @@ fun LogsSheet(
                 onValueChange = { search = it },
                 label = "Search logs",
                 placeholder = "timeout, vbmeta, sha256, error…",
+                keyboardOptions = KeyboardOptions(
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Search,
+                ),
+                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 trailingIcon = if (search.isNotEmpty()) {
                     {
@@ -231,7 +279,7 @@ fun LogsSheet(
 
             Surface(
                 color = sem.monoSurface,
-                shape = GlassInnerShape,
+                shape = shapes.inner,
                 border = glassSpecularBorder(),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -275,27 +323,29 @@ fun LogsSheet(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-            Row(
+            val btnPad = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 GlassOutlinedButton(
                     onClick = {
                         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
                         saveLauncher.launch("spdhost-log-$stamp.txt")
                     },
-                    modifier = Modifier.weight(1f),
+                    contentPadding = btnPad,
                 ) {
                     Icon(Icons.Rounded.SaveAlt, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.size(5.dp))
-                    Text("Save")
+                    Text(if (isFiltered) "Save view" else "Save")
                 }
                 GlassOutlinedButton(
                     onClick = {
-                        copyToClipboard(ctx, "spdhost logs", fullExportText)
-                        onNotify("Logs copied to clipboard")
+                        copyToClipboard(ctx, "spdhost logs", activeExportText)
+                        onNotify(if (isFiltered) "Filtered logs copied" else "Logs copied to clipboard")
                     },
-                    modifier = Modifier.weight(1f),
+                    contentPadding = btnPad,
                 ) {
                     Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.size(5.dp))
@@ -306,12 +356,12 @@ fun LogsSheet(
                         val send = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
                             putExtra(Intent.EXTRA_SUBJECT, "spdhost logs (${BuildConfig.VERSION_NAME})")
-                            putExtra(Intent.EXTRA_TEXT, fullExportText)
+                            putExtra(Intent.EXTRA_TEXT, activeExportText)
                         }
                         runCatching { ctx.startActivity(Intent.createChooser(send, "Share logs")) }
                             .onFailure { onNotify("No app found to share logs") }
                     },
-                    modifier = Modifier.weight(1f),
+                    contentPadding = btnPad,
                 ) {
                     Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.size(5.dp))
@@ -322,8 +372,12 @@ fun LogsSheet(
                         onClear()
                         onNotify("Logs cleared")
                     },
+                    accent = sem.danger,
+                    contentPadding = btnPad,
                 ) {
-                    Icon(Icons.Rounded.Delete, contentDescription = "Clear logs", modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.size(5.dp))
+                    Text("Clear")
                 }
             }
             Spacer(Modifier.height(4.dp))

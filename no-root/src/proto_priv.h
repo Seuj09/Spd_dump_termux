@@ -88,6 +88,7 @@ static inline uint64_t rd64le(const uint8_t *p)
 
 /* proto.c */
 void spd_die(const char *msg);
+int spd_recv_once(struct spd *io, int timeout_ms);
 int spd_wait_ack(struct spd *io, int quiet);
 int spd_wait_ack_timeout(struct spd *io, int timeout_ms, int quiet);
 

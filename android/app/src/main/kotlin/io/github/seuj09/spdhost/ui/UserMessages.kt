@@ -14,6 +14,10 @@ import javax.net.ssl.SSLException
  * available in the Session & USB Logs sheet.
  */
 object UserMessages {
+    /** Clean English singular/plural formatting (e.g. `1 file`, `3 files`). */
+    fun plural(count: Int, singular: String, pluralForm: String = "${singular}s"): String =
+        "$count ${if (count == 1) singular else pluralForm}"
+
     /** Friendly message for GitHub update checks and online FDL downloads. */
     fun networkError(t: Throwable, fallback: String = "Couldn't connect — check your internet connection and try again."): String {
         val msg = t.message.orEmpty()
@@ -81,7 +85,7 @@ object UserMessages {
         if (stopped) return "Stopped by user."
         if (rc == 0) {
             return when {
-                okFiles > 0 -> "Done — $okFiles partition(s) saved & verified."
+                okFiles > 0 -> "Done — ${plural(okFiles, "partition")} saved & verified."
                 else -> "Done — completed cleanly."
             }
         }

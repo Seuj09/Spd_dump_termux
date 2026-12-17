@@ -72,12 +72,6 @@ unlock_make_spl_unlock() {
 
 unlock_bootloader_menu() {
 	local cboot unlock can_gen=0 mdir work spl uboot slotf rc erase_rc=0
-	if [[ ${DEVICE:-} == universal ]]; then
-		echo "DANGEROUS unlock: nothing sent."
-		echo "The generic 'universal' loader set has no model-specific fdl2-cboot.bin."
-		echo "Pick your phone's own brand/model in menu [3] first."
-		return 1
-	fi
 	cboot=$(find_model_file fdl2-cboot.bin || true)
 	unlock=$(find_model_file spl-unlock.bin || true)
 	if [[ -n $unlock ]]; then
@@ -89,8 +83,13 @@ unlock_bootloader_menu() {
 	if [[ -z $cboot || ( -z $unlock && $can_gen == 0 ) ]]; then
 		echo "DANGEROUS unlock: nothing sent."
 		if [[ -z $cboot ]]; then
-			echo "Missing fdl2-cboot.bin (looked only beside FDL1: $(dirname "${FDL1:-<fdl1>}")/fdl2-cboot.bin)."
-			echo "Pick your phone's model in menu [3], or place its fdl2-cboot.bin beside FDL1."
+			if [[ ${DEVICE:-} == universal ]]; then
+				echo "The generic 'universal' loader set for ${SOC:-this SoC} has no model-specific fdl2-cboot.bin."
+				echo "Pick your phone's own brand/model in menu [3] first."
+			else
+				echo "Missing fdl2-cboot.bin (looked only beside FDL1: $(dirname "${FDL1:-<fdl1>}")/fdl2-cboot.bin)."
+				echo "Pick your phone's model in menu [3], or place its fdl2-cboot.bin beside FDL1."
+			fi
 		fi
 		if [[ -z $unlock && $can_gen == 0 ]]; then
 			echo "Missing spl-unlock.bin, and this spdhost build lacks built-in image-tools."

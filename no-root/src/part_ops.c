@@ -315,8 +315,9 @@ int spd_frp_reset(struct spd *io, const char *out)
 	 * device instead, or do not touch it. G1: a table the probe corrected
 	 * has device-confirmed sizes already. */
 	if (!spd_ptab_sizes_verified(io)) {
-		uint64_t probed = spd_check_partition(io, resolved, 1, 0);
-		if (probed && probed < (2ull << 20))
+		int exact = 0;
+		uint64_t probed = spd_check_partition_ex(io, resolved, 1, slot, &exact);
+		if (probed && !exact && probed < (2ull << 20))
 			probed = 0; /* N2 */
 		if (!probed) {
 			fprintf(stderr, "frp-reset: table unit unverified and the device gave no size for %s;"

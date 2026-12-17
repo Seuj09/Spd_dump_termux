@@ -15,10 +15,10 @@ data class ImageFile(
 )
 
 data class ImagesList(val dir: String, val layout: String, val images: List<ImageFile>) {
-    /** Only images whose name is a row of [table]; no table = nothing offered. */
+    /** Only images whose name is a row of [table] (plus synthetic `splloader`); no table = nothing offered. */
     fun filterBy(table: PartsTable?): List<ImageFile> {
         val names = table?.names ?: return emptyList()
-        return images.filter { it.name in names }
+        return images.filter { it.name in names || it.name == "splloader" }
     }
 
     companion object {

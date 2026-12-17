@@ -375,6 +375,207 @@ check "ops misc-reboot wipe executes via --confirm-plan and writes exact misc-wi
 	bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ] && ls "$4"/meta/misc-before-*.img >/dev/null 2>&1' \
 	_ "$wrc" "$got_bcb_sha" "$want_bcb_sha" "$tmp/wipe_dir"
 
+echo "== 18. v2.1.0 audit fixes (C3/C9/C10/C11) =="
+# C9: rawdata mode 1 & 2 clear io->enc_len and never resend stale HDLC on timeout
+cat >"$tmp/c9_raw_timeout.c" <<'EOF'
+#define _POSIX_C_SOURCE 200809L
+#define _FILE_OFFSET_BITS 64
+#include "proto_priv.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+volatile sig_atomic_t spd_interrupted = 0;
+
+static int raw_sent = 0, send_after_raw = 0, enc_len_at_raw = -1;
+static struct spd *g_io = NULL;
+static FILE *g_report = NULL;
+
+int spd_usb_open(struct spd_usb *u, int fd, unsigned vid, unsigned pid, int timeout_ms) {
+	(void)u; (void)fd; (void)vid; (void)pid; (void)timeout_ms; return 0;
+}
+void spd_usb_close(struct spd_usb *u) { (void)u; }
+int spd_usb_reacquire(struct spd_usb *u) { (void)u; return -1; }
+int spd_usb_line_state(struct spd_usb *u) { (void)u; return 0; }
+void spd_usb_clear_halts(struct spd_usb *u) { (void)u; }
+int spd_usb_bulk_send(struct spd_usb *u, const uint8_t *buf, int len) {
+	(void)u;
+	if (raw_sent) {
+		send_after_raw++;
+	} else if (len == 4096 && buf[0] == 0xAA) {
+		raw_sent = 1;
+		enc_len_at_raw = g_io ? g_io->enc_len : -2;
+	}
+	return len;
+}
+int spd_usb_bulk_recv(struct spd_usb *u, uint8_t *buf, int cap, int timeout_ms) {
+	static const uint8_t ack[] = { 0x7e, 0x00, 0x80, 0x00, 0x00, 0xff, 0x7f, 0x7e };
+	(void)u; (void)timeout_ms;
+	if (raw_sent) {
+		if (g_report) {
+			fprintf(g_report, "raw_sent=%d enc_len_at_raw=%d send_after_raw=%d\n",
+				raw_sent, enc_len_at_raw, send_after_raw);
+			fflush(g_report);
+		}
+		return 0;
+	}
+	if (cap < (int)sizeof(ack))
+		return -1;
+	memcpy(buf, ack, sizeof(ack));
+	return (int)sizeof(ack);
+}
+void spd_slot_forget(struct spd *io) { (void)io; }
+
+static int run_mode(int mode, const char *img_path, const char *rep_path) {
+	pid_t pid = fork();
+	if (pid == 0) {
+		struct spd *io = spd_new(0, 4096);
+		g_io = io;
+		g_report = fopen(rep_path, "w");
+		io->fdl_stage = 2;
+		io->flags = SPD_F_TRANSCODE;
+		io->da_rawdata = 2;
+		io->da_flush_size = 4;
+		io->rawdata_mode = mode;
+		spd_write_part(io, "boot_a", img_path);
+		_exit(0);
+	}
+	int st = 0;
+	if (waitpid(pid, &st, 0) < 0)
+		return 1;
+	FILE *f = fopen(rep_path, "r");
+	if (!f)
+		return 2;
+	int rs = 0, el = -1, sar = -1;
+	int got = fscanf(f, "raw_sent=%d enc_len_at_raw=%d send_after_raw=%d", &rs, &el, &sar);
+	fclose(f);
+	if (WIFEXITED(st) && WEXITSTATUS(st) != 0 && got == 3 && rs == 1 && el == 0 && sar == 0)
+		return 0;
+	fprintf(stderr, "mode %d failed: st=0x%x got=%d rs=%d el=%d sar=%d\n", mode, st, got, rs, el, sar);
+	return 3;
+}
+
+int main(int argc, char **argv) {
+	if (argc < 4)
+		return 2;
+	if (run_mode(1, argv[1], argv[2]) != 0)
+		return 1;
+	if (run_mode(2, argv[1], argv[3]) != 0)
+		return 1;
+	return 0;
+}
+EOF
+# shellcheck disable=SC2086
+cc ${SPD_TEST_CFLAGS:--O2 -Wall -Wextra -std=c11 -D_FILE_OFFSET_BITS=64} \
+	-I"$root/src" "$tmp/c9_raw_timeout.c" "$root/src/proto.c" "$root/src/proto_io.c" \
+	"$root/src/events.c" -o "$tmp/c9_raw_timeout" && \
+	python3 -c 'import sys; open(sys.argv[1], "wb").write(b"\xaa" * 4096)' "$tmp/c9.img" && \
+	"$tmp/c9_raw_timeout" "$tmp/c9.img" "$tmp/c9_m1.rep" "$tmp/c9_m2.rep" 2>"$tmp/c9.err"
+rc=$?
+check "C9: rawdata mode 1 & 2 clear io->enc_len and never resend HDLC on timeout (rc $rc)" test "$rc" = 0
+
+# C10: check-part & part-size require FDL2 (stage 0 and stage 1)
+for cmd in "check-part boot" "part-size boot" "fdl $FDL1 0x65000800 check-part boot" "fdl $FDL1 0x65000800 part-size boot"; do
+	# shellcheck disable=SC2086
+	out=$("$sh_bin" --dry-run $cmd 2>&1); rc=$?
+	check "C10: '$cmd' refused without FDL2 (rc $rc)" \
+		bash -c '[ "$1" != 0 ] && grep -q "requires FDL2 (fdl_stage >= 2)" <<<"$2"' _ "$rc" "$out"
+done
+
+# C10: spd_frp_reset accepts exact < 2 MiB A/B _size probe on unverified table, still refuses inexact
+printf '%s\n' 'prodnv 5120' 'misc 1024' 'uboot_a 1024' 'uboot_b 1024' 'frp 512' 'boot_a 4096' 'boot_b 4096' >"$tmp/pt_frp_c10"
+MOCK_PTABLE="$tmp/pt_frp_c10" MOCK_NOPROBE=prodnv MOCK_SLOT=a MOCK_SIZEQ=1 \
+	run_mock "$tmp/frp_c10_ok.seq" --yes --dangerous "${LOAD[@]}" parts "$tmp/frp_c10_ok.pt" \
+	frp-reset "$tmp/frp_c10_ok.img" >"$tmp/frp_c10_ok.log" 2>&1; rc=$?
+fsz=$(stat -c%s "$tmp/frp_c10_ok.img" 2>/dev/null || echo 0)
+check "C10: frp-reset succeeds with exact 512 KiB _size probe on unverified A/B table (rc $rc, sz=$fsz)" \
+	bash -c '[ "$1" = 0 ] && [ "$2" = 524288 ] && grep -q "verified 0" "$3" && grep -q "DANGEROUS frp-reset: erased frp" "$4"' \
+	_ "$rc" "$fsz" "$tmp/frp_c10_ok.pt" "$tmp/frp_c10_ok.log"
+
+MOCK_PTABLE="$tmp/pt_frp_c10" MOCK_NOPROBE=prodnv MOCK_SLOT=a \
+	run_mock "$tmp/frp_c10_no.seq" --yes --dangerous "${LOAD[@]}" parts "$tmp/frp_c10_no.pt" \
+	frp-reset "$tmp/frp_c10_no.img" >"$tmp/frp_c10_no.log" 2>&1; rc=$?
+check "C10: frp-reset still refuses inexact < 2 MiB binary-search probe on unverified table (rc $rc)" \
+	bash -c '[ "$1" != 0 ] && grep -q "device gave no size for frp; nothing erased" "$2" && [ ! -e "$3" ]' \
+	_ "$rc" "$tmp/frp_c10_no.log" "$tmp/frp_c10_no.img"
+
+# C11: dump.sh ops_dump_session uses read_only_ending
+cat >"$tmp/c11_runner" <<'R'
+#!/usr/bin/env bash
+printf '%s\n' "$*" > "$REC"
+exit 0
+R
+chmod +x "$tmp/c11_runner"
+for ba in reboot-recovery reboot-fastboot; do
+	mkdir -p "$tmp/c11_dd_$ba/meta"
+	printf 'ok boot_a boot_a.img\n' >"$tmp/c11_dd_$ba/meta/dump-manifest.txt"
+	REC="$tmp/c11_rec_$ba" SPDHOST_MENU_LIB=1 SPDHOST_MENU_RUNNER="$tmp/c11_runner" \
+		SPDHOST_MENU_CONFIG="$tmp/none.conf" SPDHOST_DUMP_DIR="$tmp/c11_dd_$ba" \
+		bash -c 'source "$1/scripts/menu.sh" >/dev/null 2>&1
+		BOOT_AFTER=$2 FDL1=$3 FDL1_ADDR=0x65000800 FDL2=$4 FDL2_ADDR=0x9efffe00
+		require_spdhost_cap() { return 0; }; ready() { return 0; }; exec_addr_value() { return 1; }
+		ops_dump_session boot' _ "$root" "$ba" "$FDL1" "$FDL2" >/dev/null 2>&1
+	check "C11: ops_dump_session with BOOT_AFTER=$ba ends with power-off" \
+		bash -c 'grep -q " power-off$" "$1" && ! grep -q " $2" "$1"' _ "$tmp/c11_rec_$ba" "$ba"
+done
+
+# C11: misc.sh restore_misc_menu SHA256SUMS basename match in meta/
+mkdir -p "$tmp/c11_md/meta"
+printf 'MISC-BACKUP-PAYLOAD-1234' >"$tmp/c11_md/meta/misc-before-20260101-000000.img"
+bsha=$(sha256sum "$tmp/c11_md/meta/misc-before-20260101-000000.img" | awk '{print $1}')
+printf '%s  %s\n' "$bsha" "misc-before-20260101-000000.img" >"$tmp/c11_md/meta/SHA256SUMS"
+out=$(SPDHOST_MENU_LIB=1 SPDHOST_MENU_RUNNER=/bin/true SPDHOST_MENU_CONFIG="$tmp/none.conf" \
+	SPDHOST_DUMP_DIR="$tmp/c11_md" \
+	bash -c 'source "$1/scripts/menu.sh" >/dev/null 2>&1
+	need_loaders() { return 0; }
+	confirm_misc_write() { return 0; }
+	guarded_misc_session() { echo "RESTORED:$*"; return 0; }
+	printf "1\n" | restore_misc_menu' _ "$root" 2>&1); rc=$?
+check "C11: restore_misc_menu verifies meta/ backup against basename SHA256SUMS line (rc $rc)" \
+	bash -c '[ "$1" = 0 ] && grep -q "sha256 OK (SHA256SUMS)" <<<"$2" && grep -q "RESTORED:restore misc write-part misc " <<<"$2"' \
+	_ "$rc" "$out"
+
+printf 'TAMPERED-PAYLOAD' >"$tmp/c11_md/meta/misc-before-20260101-000000.img"
+out=$(SPDHOST_MENU_LIB=1 SPDHOST_MENU_RUNNER=/bin/true SPDHOST_MENU_CONFIG="$tmp/none.conf" \
+	SPDHOST_DUMP_DIR="$tmp/c11_md" \
+	bash -c 'source "$1/scripts/menu.sh" >/dev/null 2>&1
+	need_loaders() { return 0; }
+	confirm_misc_write() { return 0; }
+	guarded_misc_session() { echo "RESTORED:$*"; return 0; }
+	printf "1\n" | restore_misc_menu' _ "$root" 2>&1); rc=$?
+check "C11: restore_misc_menu refuses tampered meta/ backup (rc $rc)" \
+	bash -c '[ "$1" != 0 ] && grep -q "sha256 mismatch" <<<"$2" && ! grep -q "RESTORED:" <<<"$2"' \
+	_ "$rc" "$out"
+
+# C3: unlock.sh allows ums312/universal (ships fdl2-cboot.bin), refuses ums9230/universal
+if [[ -f $root/fdl/ums312/universal/fdl2-cboot.bin ]]; then
+	out=$(SPDHOST_MENU_LIB=1 SPDHOST_MENU_RUNNER=/bin/true SPDHOST_MENU_CONFIG="$tmp/none.conf" \
+		bash -c 'source "$1/scripts/menu.sh" >/dev/null 2>&1
+		SOC=ums312 DEVICE=universal
+		FDL1="$1/fdl/ums312/universal/fdl1-dl.bin"
+		FDL2="$1/fdl/ums312/universal/fdl2-dl.bin"
+		spdhost_has_image_tools() { return 0; }
+		confirm_dangerous() { echo "REACHED_CONFIRM"; return 1; }
+		unlock_bootloader_menu' _ "$root" 2>&1)
+	check "C3: unlock.sh allows ums312/universal (ships fdl2-cboot.bin)" \
+		bash -c 'grep -q "REACHED_CONFIRM" <<<"$1" && ! grep -q "no model-specific fdl2-cboot.bin" <<<"$1"' _ "$out"
+fi
+if [[ -f $root/fdl/ums9230/universal/fdl1-dl.bin ]]; then
+	out=$(SPDHOST_MENU_LIB=1 SPDHOST_MENU_RUNNER=/bin/true SPDHOST_MENU_CONFIG="$tmp/none.conf" \
+		bash -c 'source "$1/scripts/menu.sh" >/dev/null 2>&1
+		SOC=ums9230 DEVICE=universal
+		FDL1="$1/fdl/ums9230/universal/fdl1-dl.bin"
+		FDL2="$1/fdl/ums9230/universal/fdl2-dl.bin"
+		spdhost_has_image_tools() { return 0; }
+		confirm_dangerous() { echo "REACHED_CONFIRM"; return 1; }
+		unlock_bootloader_menu' _ "$root" 2>&1); rc=$?
+	check "C3: unlock.sh still refuses ums9230/universal (no fdl2-cboot.bin) (rc $rc)" \
+		bash -c '[ "$1" != 0 ] && grep -q "no model-specific fdl2-cboot.bin" <<<"$2" && ! grep -q "REACHED_CONFIRM" <<<"$2"' \
+		_ "$rc" "$out"
+fi
+
 echo
 echo "v2-core-regressions: $pass passed, $fail failed"
 (( fail == 0 ))

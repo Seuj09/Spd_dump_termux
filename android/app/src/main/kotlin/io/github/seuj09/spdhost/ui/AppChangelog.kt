@@ -24,51 +24,63 @@ data class ChangelogRelease(
 
 /**
  * Local in-app changelog history shown on startup (until the user selects
- * "Don't show again") and readable anytime from About -> Changelog.
+ * "Don't show on startup again") and readable anytime from Settings -> Changelog.
  */
 object AppChangelog {
     val releases: List<ChangelogRelease> = listOf(
         ChangelogRelease(
+            versionName = "1.4.0",
+            versionCode = 10400,
+            title = "Core Reliability Fixes & Appearance Studio",
+            entries = listOf(
+                ChangelogEntry(ChangelogTag.FIX, "Fixed rawdata flashing timeouts, A/B FRP detection on small partitions, offline pack-slot misc builds, and SAF SHA256SUMS export."),
+                ChangelogEntry(ChangelogTag.FIX, "Hardened Bootloader Unlock with preflight checks, fail-closed restore tracking, and chip exec_addr stub support on Step 5."),
+                ChangelogEntry(ChangelogTag.FIX, "Hardened USB reconnect recovery, EngineService stop/startup races, all-digit partition name validation, and 16-partition dump limits."),
+                ChangelogEntry(ChangelogTag.NEW, "Added a dedicated Settings tab and live-preview Appearance Studio with canvas themes, custom HEX accents, Material You, glass intensity, corner style, density, motion, and haptics."),
+                ChangelogEntry(ChangelogTag.UI, "Fixed dialog rotation loss, log filter/export mismatches, narrow-screen button clipping, and simplified copy across every screen."),
+            ),
+        ),
+        ChangelogRelease(
             versionName = "1.3.0",
             versionCode = 10300,
-            title = "Dribbble Dark-Glass & Bento UI Remaster",
+            title = "Redesigned Layout & Segmented Flash Hub",
             entries = listOf(
-                ChangelogEntry(ChangelogTag.UI, "Remastered Device, Flash, Dumps, and About with Bento action tiles, GlassIconTile headers, and a detached floating glass dock (still toggleable to flat AMOLED)."),
-                ChangelogEntry(ChangelogTag.UI, "Reorganized the Flash tab into a clean 3-panel segmented hub (Flash, System, Danger) for instant access with less scrolling."),
-                ChangelogEntry(ChangelogTag.NEW, "Added a 2-column Bento storage summary and one-tap Firmware .pac launcher to Dumps, plus a 2x2 Bento quick-link grid and hero card on About."),
-                ChangelogEntry(ChangelogTag.UI, "Upgraded Plan Review, Custom Loaders, Delete Confirmation, and PAC Extractor modals to unified frosted glass cards, text fields, and buttons."),
+                ChangelogEntry(ChangelogTag.UI, "Rebuilt Device, Flash, and Dumps with compact action tiles, unified status cards, and a floating bottom navigation bar."),
+                ChangelogEntry(ChangelogTag.UI, "Split the Flash tab into Flash, System, and Danger panels to cut down vertical scrolling."),
+                ChangelogEntry(ChangelogTag.NEW, "Added a storage summary tile and direct .pac extractor launcher on the Dumps tab."),
+                ChangelogEntry(ChangelogTag.UI, "Unified modal dialogs for Plan Review, Custom Loaders, Delete Confirmation, and PAC Extraction."),
             ),
         ),
         ChangelogRelease(
             versionName = "1.2.1",
             versionCode = 10201,
-            title = "Signed Release Updates & High-Contrast Glass UI",
+            title = "Signed Updates & High-Contrast Controls",
             entries = listOf(
-                ChangelogEntry(ChangelogTag.FIX, "Switched CI builds to a permanent release signing key so future updates install cleanly in-place without package conflicts."),
-                ChangelogEntry(ChangelogTag.FIX, "Fixed the top-bar 'No USB' badge wrapping vertically into a tall oblong shape."),
-                ChangelogEntry(ChangelogTag.UI, "Combined Welcome, Quick Tutorial, and Safety Warning into one cohesive first-install page."),
-                ChangelogEntry(ChangelogTag.UI, "Boosted icon, chip, text field, and floating dock contrast across AMOLED, Dark, Light, and Liquid Glass themes."),
-                ChangelogEntry(ChangelogTag.NEW, "Changelogs now show on app startup with a 'Don't show again' option (and can be toggled anytime in About)."),
+                ChangelogEntry(ChangelogTag.FIX, "Switched CI builds to a permanent release signing key so updates install in-place without uninstalling."),
+                ChangelogEntry(ChangelogTag.FIX, "Fixed the top-bar 'No USB' badge wrapping vertically on narrow screens."),
+                ChangelogEntry(ChangelogTag.UI, "Combined Welcome, Quick Start, and Safety Warning into a single first-run screen."),
+                ChangelogEntry(ChangelogTag.UI, "Raised contrast on icons, chips, text fields, and bottom navigation across all themes."),
+                ChangelogEntry(ChangelogTag.NEW, "Added a startup changelog dialog with a 'Don't show on startup again' option."),
             ),
         ),
         ChangelogRelease(
             versionName = "1.2.0",
             versionCode = 10200,
-            title = "Partition Fixes, Full Tool Parity & Liquid Glass",
+            title = "Partition Table Fixes & Full Tool Parity",
             entries = listOf(
-                ChangelogEntry(ChangelogTag.FIX, "Fixed 2-column partition table parsing so real device tables list every partition across Backup, Flash, FRP, and Dumps."),
-                ChangelogEntry(ChangelogTag.FIX, "Kept the partition table remembered across new dump folders and unblocked Flash, FRP, and Repartition with an inline Read & Arm Table button."),
-                ChangelogEntry(ChangelogTag.TOOLS, "Added always-visible Individual Backup + Full Partition Table sheet, Factory Reset (wipe BCB), live part-size, guarded erase-part, pack-slot, Smoke Test, and 6-step Guided Bootloader Unlock wizard."),
-                ChangelogEntry(ChangelogTag.UI, "Rebuilt toggleable Liquid Glass, subtle animations, plain-English error messages, and searchable/saveable Logs."),
+                ChangelogEntry(ChangelogTag.FIX, "Fixed 2-column partition table parsing so every device partition shows up across Backup, Flash, FRP, and Dumps."),
+                ChangelogEntry(ChangelogTag.FIX, "Kept the saved partition table across new dump folders and added an inline Read & Arm Table action."),
+                ChangelogEntry(ChangelogTag.TOOLS, "Added Individual Backup, full Partition Table sheet, Factory Reset (wipe BCB), live part-size, guarded erase-part, pack-slot, Smoke Test, and the 6-step Bootloader Unlock wizard."),
+                ChangelogEntry(ChangelogTag.UI, "Added plain-English error messages and searchable, saveable Session & USB logs."),
             ),
         ),
         ChangelogRelease(
             versionName = "1.1.0",
             versionCode = 10100,
-            title = "Online FDL Updater, Update Notifier & AMOLED UI",
+            title = "Online FDL Updater & AMOLED Theme",
             entries = listOf(
-                ChangelogEntry(ChangelogTag.NEW, "Added automatic GitHub Release update checks and online SHA-256 verified FDL pack downloads."),
-                ChangelogEntry(ChangelogTag.UI, "Added AMOLED dark theme, toggleable glass styling, and custom vector app icon."),
+                ChangelogEntry(ChangelogTag.NEW, "Added GitHub Release update checks and SHA-256 verified online FDL pack downloads."),
+                ChangelogEntry(ChangelogTag.UI, "Added true-black AMOLED theme, toggleable glass surfaces, and a vector app icon."),
             ),
         ),
         ChangelogRelease(
@@ -76,7 +88,7 @@ object AppChangelog {
             versionCode = 10000,
             title = "Initial Rootless Android Release",
             entries = listOf(
-                ChangelogEntry(ChangelogTag.NEW, "Rootless Unisoc BROM/FDL flashing and backup over USB OTG with Arm-and-Wait mode, PAC extractor, Custom Loaders, and --confirm-plan write safety."),
+                ChangelogEntry(ChangelogTag.NEW, "Rootless Unisoc BROM/FDL flashing and backup over USB OTG with Arm-and-Wait mode, PAC extractor, Custom Loaders, and plan-verified writes."),
             ),
         ),
     )
