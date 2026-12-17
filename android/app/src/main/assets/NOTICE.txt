@@ -1,49 +1,45 @@
-spdhost for Android — notices
-=============================
+spdhost for Android — Legal Notices & Attribution
+=================================================
 
-This app is a front-end to the spdhost core from
-https://github.com/Seuj09/Spd_dump_termux (no-root/). The app and the core
-are released under the MIT License below.
+Copyright (c) 2026 Seuj09
+Official Repository: https://github.com/Seuj09/Spd_dump_termux
+License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
 
-The core binary shipped inside this APK (lib/<abi>/libspdhost.so) is a
+Official Android release APKs are signed exclusively with Seuj09's release
+certificate (SHA-256):
+  60:60:14:D7:4E:EB:11:A5:DE:CF:2E:0E:2B:81:D7:66:4E:1B:E1:7F:77:70:26:51:46:D2:F5:03:52:76:76:FE
+
+Under GPLv3 Section 7(b), 7(c), and 7(e):
+  - Redistributions and modified forks must preserve copyright and origin
+    attribution pointing to https://github.com/Seuj09/Spd_dump_termux and
+    publish their corresponding source code under GPL-3.0-or-later.
+  - Redistributed forks must use a distinct app name, icon, and Android
+    applicationId (not io.github.seuj09.spdhost) per TRADEMARK.md.
+
+The full GNU GPL v3.0 license text is published in LICENSE at:
+  https://github.com/Seuj09/Spd_dump_termux/blob/main/LICENSE
+  https://www.gnu.org/licenses/gpl-3.0.txt
+
+Core Binary & Third-Party Components
+------------------------------------
+The native core binary shipped inside this APK (lib/<abi>/libspdhost.so) is a
 static executable built with zig cc against musl libc and libusb:
 
   * libusb 1.0 (v1.0.27, https://github.com/libusb/libusb)
-    GNU Lesser General Public License v2.1 or later.
-    libusb is statically linked into libspdhost.so. The complete source of
-    spdhost, the exact libusb tag and the build scripts that link them
-    (no-root/Makefile, no-root/scripts/cross-arm32.sh) are published at
-    https://github.com/Seuj09/Spd_dump_termux, so you can rebuild and relink
-    the core with a modified libusb and drop it into the APK's jniLibs.
-    The LGPL-2.1 text: https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt
+    GNU Lesser General Public License v2.1 or later (LGPL-2.1-or-later).
+    libusb is statically linked into libspdhost.so. Complete spdhost source,
+    exact libusb tag, and cross-build scripts (no-root/Makefile,
+    no-root/scripts/cross-arm32.sh) are published at
+    https://github.com/Seuj09/Spd_dump_termux so you can rebuild and relink
+    with a modified libusb.
+    LGPL-2.1 text: https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt
 
   * musl libc (https://musl.libc.org) — MIT License.
 
-The app itself uses AndroidX (core, activity, lifecycle) and Jetpack Compose
-(ui, material3), Apache License 2.0:
-https://www.apache.org/licenses/LICENSE-2.0
+  * AndroidX (core, activity, lifecycle) & Jetpack Compose (ui, material3) —
+    Apache License 2.0: https://www.apache.org/licenses/LICENSE-2.0
 
-FDL loaders, stub binaries and firmware images are NOT shipped in this APK.
+  * Upstream protocol reference: TomKing062 / ilyakurdyukov spreadtrum_flash
+    (https://github.com/TomKing062/spreadtrum_flash).
 
------------------------------------------------------------------------------
-MIT License
-
-Copyright (c) 2026 spdhost contributors
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+FDL loaders, stub binaries, and firmware images are NOT shipped in this APK.

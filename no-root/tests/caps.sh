@@ -35,9 +35,11 @@ check "line 2 is build_sha=<40 hex|unknown>" grep -qxE 'build_sha=([0-9a-f]{40}|
 check "line 3 is protocol=1" test "$(sed -n 3p "$tmp/caps.out")" = protocol=1
 check "line 4 is build_dirty=<0|1|unknown> (P0-3, additive)" grep -qxE 'build_dirty=(0|1|unknown)' <(sed -n 4p "$tmp/caps.out")
 check "line 5 is version=2.0.0" test "$(sed -n 5p "$tmp/caps.out")" = version=2.0.0
+check "line 6 is origin=<repo>" test "$(sed -n 6p "$tmp/caps.out")" = origin=https://github.com/Seuj09/Spd_dump_termux
+check "line 7 is license=GPL-3.0-or-later" test "$(sed -n 7p "$tmp/caps.out")" = license=GPL-3.0-or-later
 check "the last line is end" test "$(tail -n 1 "$tmp/caps.out")" = end
 check "every other line is cap=<name>, names [a-z0-9:-]" \
-	bash -c '[ -z "$(sed -e 1,5d -e "\$d" "$1" | grep -vxE "cap=[a-z0-9][a-z0-9:-]*")" ]' _ "$tmp/caps.out"
+	bash -c '[ -z "$(sed -e 1,7d -e "\$d" "$1" | grep -vxE "cap=[a-z0-9][a-z0-9:-]*")" ]' _ "$tmp/caps.out"
 got=$(sed -n 's/^cap=//p' "$tmp/caps.out")
 check "cap names are sorted and unique" test "$got" = "$(printf '%s\n' "$got" | LC_ALL=C sort -u)"
 check "the cap list is exactly: $want_caps" test "$(echo $got)" = "$want_caps"

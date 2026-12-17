@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (c) 2026 Seuj09 — https://github.com/Seuj09/Spd_dump_termux
+ */
 #define _GNU_SOURCE
 #define _FILE_OFFSET_BITS 64
 
@@ -635,11 +638,26 @@ const char *spd_build_dirty(void)
 	return (!strcmp(d, "0") || !strcmp(d, "1")) && is_sha1_hex(SPDHOST_BUILD_SHA) ? d : "unknown";
 }
 
+#ifndef SPDHOST_ORIGIN
+#define SPDHOST_ORIGIN "https://github.com/Seuj09/Spd_dump_termux"
+#endif
+#ifndef SPDHOST_LICENSE
+#define SPDHOST_LICENSE "GPL-3.0-or-later"
+#endif
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((used))
+#endif
+static const char spdhost_ident[] =
+	"@(#) spdhost " SPDHOST_VERSION " by Seuj09 - " SPDHOST_ORIGIN " (" SPDHOST_LICENSE ")";
+
 /* `spdhost caps`: stdout only, no USB, no device, no files. Format 1:
  *   caps_format=1
  *   build_sha=<40 lowercase hex | unknown>
  *   protocol=<n>
  *   build_dirty=<0 | 1 | unknown>     (additive key, P0-3)
+ *   origin=<url>                      (additive provenance key)
+ *   license=<spdx>                    (additive provenance key)
  *   cap=<name>        (zero or more, sorted)
  *   end
  * Readers check caps_format=1 on the first line, ignore keys they do not
@@ -652,6 +670,8 @@ static int print_caps(void)
 	printf("protocol=%d\n", SPDHOST_PROTOCOL);
 	printf("build_dirty=%s\n", spd_build_dirty());
 	printf("version=%s\n", SPDHOST_VERSION);
+	printf("origin=%s\n", SPDHOST_ORIGIN);
+	printf("license=%s\n", SPDHOST_LICENSE);
 	for (k = 0; k < sizeof(spd_caps) / sizeof(spd_caps[0]); k++)
 		printf("cap=%s\n", spd_caps[k]);
 	printf("end\n");

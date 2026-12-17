@@ -57,6 +57,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.seuj09.spdhost.BuildConfig
+import io.github.seuj09.spdhost.BuildProvenance
+import io.github.seuj09.spdhost.BuildTrust
 import io.github.seuj09.spdhost.engine.CoreProbe
 import io.github.seuj09.spdhost.engine.formatBytes
 import io.github.seuj09.spdhost.update.GitHubHosts
@@ -100,6 +102,7 @@ fun AboutScreen(
         runCatching { ctx.assets.open("NOTICE.txt").bufferedReader().use { it.readText() } }
             .getOrElse { "NOTICE.txt missing: ${it.message}" }
     }
+    val provenance = remember(ctx) { BuildProvenance.inspect(ctx) }
     val caps = core?.caps
     val shaMatches = caps?.buildSha != null &&
         BuildConfig.GIT_SHA != "unknown" &&
@@ -403,6 +406,50 @@ fun AboutScreen(
                 }
             }
 
+            val trustAccent = when (provenance.trust) {
+                BuildTrust.OFFICIAL -> sem.success
+                BuildTrust.DEBUG -> sem.info
+                BuildTrust.UNOFFICIAL -> sem.warning
+            }
+            GlassBanner(accent = trustAccent) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        imageVector = when (provenance.trust) {
+                            BuildTrust.OFFICIAL -> Icons.Rounded.Security
+                            BuildTrust.DEBUG -> Icons.Rounded.Code
+                            BuildTrust.UNOFFICIAL -> Icons.Rounded.Warning
+                        },
+                        contentDescription = null,
+                        tint = trustAccent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = provenance.summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        if (provenance.trust == BuildTrust.UNOFFICIAL) {
+                            Text(
+                                text = "Verify official releases at github.com/Seuj09/Spd_dump_termux",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (provenance.trust == BuildTrust.UNOFFICIAL) {
+                        GlassOutlinedButton(onClick = { onOpenUrl(GitHubHosts.RELEASES_WEB_URL) }) {
+                            Text("Verify")
+                        }
+                    }
+                }
+            }
+
             GlassBanner(accent = if (shaMatches) sem.success else sem.warning) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -445,11 +492,14 @@ fun AboutScreen(
                     Mono(
                         buildString {
                             appendLine("App version  ${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})")
+                            appendLine("Author       Seuj09 (${caps?.license ?: "GPL-3.0-or-later"})")
+                            appendLine("Authenticity ${provenance.summary}")
                             appendLine("Core CLI     ${caps?.version ?: "unknown"} (protocol ${caps?.protocol ?: "?"})")
                             appendLine("Package      ${BuildConfig.APPLICATION_ID}")
                             appendLine("Device ABI   $abi (API ${Build.VERSION.SDK_INT})")
                             appendLine("APK commit   ${BuildConfig.GIT_SHA.take(12)}")
                             appendLine("Core commit  ${caps?.buildSha?.take(12) ?: "unavailable"}")
+                            appendLine("Signer SHA   ${provenance.signerSha256 ?: "unavailable"}")
                             if (core != null && core.present) {
                                 appendLine("Core binary  ${formatBytes(core.sizeBytes)} (${core.elapsedMs} ms)")
                             }

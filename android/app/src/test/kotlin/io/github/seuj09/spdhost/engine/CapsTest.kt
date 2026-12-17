@@ -90,4 +90,17 @@ class CapsTest {
         assertNull(withoutVer.version)
         assertNull(Caps.parse("caps_format=1\nversion=\nend\n")!!.version)
     }
+
+    @Test fun parsesOptionalOriginAndLicenseFields() {
+        val withProv = Caps.parse(
+            "caps_format=1\nbuild_sha=$sha\nprotocol=1\n" +
+                "origin=https://github.com/Seuj09/Spd_dump_termux\n" +
+                "license=GPL-3.0-or-later\ncap=events\nend\n",
+        )!!
+        assertEquals("https://github.com/Seuj09/Spd_dump_termux", withProv.origin)
+        assertEquals("GPL-3.0-or-later", withProv.license)
+        val withoutProv = Caps.parse(real)!!
+        assertNull(withoutProv.origin)
+        assertNull(withoutProv.license)
+    }
 }

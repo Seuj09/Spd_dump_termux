@@ -145,6 +145,21 @@ else
 	apk_hint='spdhost-app-*.apk'
 fi
 
+if [ "$apk_kind" = 'signed release Android APK' ]; then
+	cat <<EOF
+
+### Verify Official APK Signature
+
+Official release APKs from \`Seuj09\` are signed with SHA-256 certificate fingerprint:
+
+\`\`\`text
+60:60:14:D7:4E:EB:11:A5:DE:CF:2E:0E:2B:81:D7:66:4E:1B:E1:7F:77:70:26:51:46:D2:F5:03:52:76:76:FE
+\`\`\`
+
+Verify locally with \`apksigner verify --print-certs ${apk_hint}\`, or open **Settings -> Build Info** inside the app.
+EOF
+fi
+
 if [ "$prerelease" = 1 ]; then
 	termux_install_cmd="curl -fsSL https://raw.githubusercontent.com/${repo}/${tag}/no-root/scripts/install-termux.sh | bash -s -- --tag ${tag}"
 else

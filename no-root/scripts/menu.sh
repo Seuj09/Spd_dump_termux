@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 Seuj09 — https://github.com/Seuj09/Spd_dump_termux
 # shellcheck disable=SC2034
 # Interactive no-root Unisoc/Spreadtrum flash menu over spdhost.
 set -u

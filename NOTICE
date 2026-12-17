@@ -1,0 +1,36 @@
+spdhost / Spd_dump_termux — Attribution & Origin Notice
+=======================================================
+
+Copyright (c) 2026 Seuj09
+Official Repository: https://github.com/Seuj09/Spd_dump_termux
+License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
+
+GPLv3 Section 7 Additional Terms (Attribution & Origin Preservation)
+--------------------------------------------------------------------
+Pursuant to Section 7(b), 7(c), and 7(e) of the GNU General Public License v3.0:
+
+1. Preservation of Attribution (Section 7(b)):
+   Redistributions of source code or binaries (including modified forks,
+   repackaged APKs, and bundled CLI archives) must preserve the copyright
+   notice ("Copyright (c) 2026 Seuj09"), this NOTICE file, and user-facing
+   attribution linking back to https://github.com/Seuj09/Spd_dump_termux.
+
+2. No Misrepresentation of Origin (Section 7(c)):
+   Modified versions must be clearly marked as changed so they are not
+   misrepresented as official Seuj09 releases. Redistributed forks must also
+   comply with TRADEMARK.md (distinct app name, icon, and Android package ID).
+
+3. Trademarks & Official Signing (Section 7(e)):
+   The license grants no rights to use the "spdhost" name, logo, or official
+   Android applicationId ("io.github.seuj09.spdhost") on redistributed forks.
+   Official Android release APKs are signed exclusively with Seuj09's release
+   certificate (SHA-256):
+   60:60:14:D7:4E:EB:11:A5:DE:CF:2E:0E:2B:81:D7:66:4E:1B:E1:7F:77:70:26:51:46:D2:F5:03:52:76:76:FE
+
+Upstream & Third-Party Credits
+------------------------------
+- TomKing062 / ilyakurdyukov — spreadtrum_flash (spd_dump), vendored in
+  no-root/spd_dump/ (see no-root/spd_dump/NOTICE).
+- libusb 1.0 (https://github.com/libusb/libusb) — LGPL-2.1-or-later.
+- musl libc (https://musl.libc.org) — MIT License.
+- AndroidX & Jetpack Compose — Apache License 2.0.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 Seuj09 — https://github.com/Seuj09/Spd_dump_termux
 package io.github.seuj09.spdhost
 
 import android.app.Application
