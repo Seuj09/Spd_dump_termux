@@ -247,9 +247,8 @@ static int claim_bulk(struct spd_usb *u)
 			}
 		}
 		err = libusb_claim_interface(h, num);
-		if (err == LIBUSB_ERROR_BUSY) {
-			int derr = libusb_detach_kernel_driver(h, num);
-			if (derr == 0 || derr == LIBUSB_ERROR_NOT_FOUND)
+		if (!u->fd_mode && err == LIBUSB_ERROR_BUSY) {
+			if (libusb_detach_kernel_driver(h, num) == 0)
 				err = libusb_claim_interface(h, num);
 		}
 		if (err < 0) {
