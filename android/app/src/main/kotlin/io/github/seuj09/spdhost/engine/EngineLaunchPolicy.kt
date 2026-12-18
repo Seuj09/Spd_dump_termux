@@ -3,20 +3,37 @@ package io.github.seuj09.spdhost.engine
 import io.github.seuj09.spdhost.usb.UsbState
 
 /**
- * When EngineService may call startForeground(connectedDevice) (#36 D1).
- * On 34+ that call throws SecurityException unless USB permission is held
- * (and the device is in use), so:
- *  - the UI starts the service only when the broker has the device open;
- *  - only START goes foreground; STOP and a null/unknown intent never do.
+ * When EngineService may call startForeground (#36 D1 + v2.0.0 Root Direct USB):
+ *  - NO_ROOT: requires UsbState.Opened and uses connectedDevice on 29+
+ *    (34+ throws SecurityException without USB permission).
+ *  - ROOT_DIRECT: libspdhost.so opens /dev/bus/usb directly via su (--wait),
+ *    so UsbState.Opened is not required and dataSync FGS is used on 29+.
+ *  - Only START goes foreground; STOP and a null/unknown intent never do.
  */
 object EngineLaunchPolicy {
     /** Null = may start a session; otherwise the reason it is refused. */
-    fun startRefusal(usb: UsbState): String? = when (usb) {
-        is UsbState.Opened -> null
-        else -> "the USB device is not open (${usb.javaClass.simpleName})"
+    fun startRefusal(
+        usb: UsbState,
+        transport: TransportMode = TransportMode.NO_ROOT,
+    ): String? = when (transport) {
+        TransportMode.ROOT_DIRECT -> null
+        TransportMode.NO_ROOT -> when (usb) {
+            is UsbState.Opened -> null
+            else -> "the USB device is not open (${usb.javaClass.simpleName})"
+        }
     }
 
-    /** Whether onStartCommand for [action] goes foreground (connectedDevice). */
+    /** Foreground service type for an active session on API [sdk]. */
+    fun sessionForegroundType(
+        sdk: Int,
+        transport: TransportMode = TransportMode.NO_ROOT,
+    ): Int = when {
+        sdk < 29 -> 0
+        transport == TransportMode.ROOT_DIRECT -> FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        else -> FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+    }
+
+    /** Whether onStartCommand for [action] goes foreground. */
     fun goesForeground(action: String?): Boolean = action == EngineService.ACTION_START
 
     /**
@@ -33,6 +50,12 @@ object EngineLaunchPolicy {
         sdk >= 34 -> FOREGROUND_SERVICE_TYPE_SHORT_SERVICE
         else -> 0
     }
+
+    /** ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC (API 29). */
+    const val FOREGROUND_SERVICE_TYPE_DATA_SYNC = 1
+
+    /** ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE (API 29). */
+    const val FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE = 16
 
     /** ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE (API 34). */
     const val FOREGROUND_SERVICE_TYPE_SHORT_SERVICE = 2048

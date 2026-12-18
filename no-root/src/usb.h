@@ -30,6 +30,7 @@ struct spd_usb {
 	                    * spdhost does, after libusb_close: see drop_handle(). */
 	int sock_mode;     /* P0-5: fd came over --usb-fd-sock; sock_fd is the channel */
 	int sock_fd;       /* that connected socket (valid only when sock_mode) */
+	int direct_usbfs;  /* 1 when opened via direct /dev/bus/usb/BBB/DDD + wrap_sys_device */
 	unsigned vid;
 	unsigned pid;
 	char self_path[512];
@@ -77,5 +78,11 @@ void spd_usb_clear_halts(struct spd_usb *u);
 int spd_usb_bulk_send(struct spd_usb *u, const uint8_t *buf, int len);
 /* >0 byte count, 0 timeout, -1 disconnect (u->gone set), -2 other error. */
 int spd_usb_bulk_recv(struct spd_usb *u, uint8_t *buf, int cap, int timeout_ms);
+
+/* Read-only USB bus scan (`spdhost usb-scan`): enumerates USB devices via
+ * libusb_get_device_list with /dev/bus/usb + /sys/bus/usb/devices fallback,
+ * printing `bus=<n> dev=<n> vid=<hex4> pid=<hex4> speed=<name> mfg=<str> prod=<str>`
+ * (prioritizing vid=1782). Opens no interface; returns 0 even with 0 devices. */
+int spd_usb_scan_print(void);
 
 #endif

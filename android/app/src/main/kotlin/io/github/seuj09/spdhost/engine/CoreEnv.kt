@@ -48,6 +48,25 @@ object CoreEnv {
         applyPlanEnv(env, stateDir, frpPart)
     }
 
+    /**
+     * Returns validated, POSIX-single-quoted `KEY='VALUE'` assignments for
+     * [RootEngineSession] (`su -c`). Keeps all `SPDHOST_` names strictly inside
+     * [CoreEnv].
+     */
+    fun rootEnvAssignments(stateDir: File?, frpPart: String? = null): List<String> = buildList {
+        if (stateDir != null) {
+            require(EngineArgv.isCleanAbsPath(stateDir.path)) {
+                "stateDir must be a clean absolute path: ${stateDir.path}"
+            }
+            ensurePrivateDir(stateDir)
+            add("SPDHOST_STATE_DIR=${RootEngineSession.posixQuote(stateDir.absolutePath)}")
+        }
+        if (frpPart != null) {
+            require(frpPart in ALLOWED_FRP_PARTS) { "unsupported FRP partition: $frpPart" }
+            add("SPDHOST_FRP_PART=${RootEngineSession.posixQuote(frpPart)}")
+        }
+    }
+
     private fun ensurePrivateDir(dir: File) {
         if (!dir.isDirectory && !dir.mkdirs()) {
             throw IllegalStateException("cannot create private state dir ${dir.path}")

@@ -4,6 +4,7 @@
 #include "usb_list.h"
 #include "util.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -239,13 +240,18 @@ static int claim_bulk(struct spd_usb *u)
 		err = libusb_kernel_driver_active(h, num);
 		if (err > 0) {
 			err = libusb_detach_kernel_driver(h, num);
-			if (err < 0 && err != LIBUSB_ERROR_NOT_SUPPORTED) {
+			if (err < 0 && err != LIBUSB_ERROR_NOT_SUPPORTED && err != LIBUSB_ERROR_NOT_FOUND) {
 				fprintf(stderr, "detach: %s\n", libusb_error_name(err));
 				libusb_free_config_descriptor(cfg);
 				return -1;
 			}
 		}
 		err = libusb_claim_interface(h, num);
+		if (err == LIBUSB_ERROR_BUSY) {
+			int derr = libusb_detach_kernel_driver(h, num);
+			if (derr == 0 || derr == LIBUSB_ERROR_NOT_FOUND)
+				err = libusb_claim_interface(h, num);
+		}
 		if (err < 0) {
 			fprintf(stderr, "claim interface %d: %s\n", num, libusb_error_name(err));
 			if (err == LIBUSB_ERROR_BUSY) {
@@ -326,7 +332,7 @@ static int adopt(struct spd_usb *u, libusb_device_handle *h, int strict_pid)
 	return 0;
 }
 
-static int init_ctx(struct spd_usb *u, int no_scan)
+static int init_ctx(struct spd_usb *u, int no_scan, int fatal)
 {
 	libusb_context *ctx = NULL;
 	int err;
@@ -346,9 +352,154 @@ static int init_ctx(struct spd_usb *u, int no_scan)
 	} else {
 		err = libusb_init(&ctx);
 	}
-	if (err < 0)
-		die_usb("libusb_init", err);
+	if (err < 0) {
+		if (fatal)
+			die_usb("libusb_init", err);
+		return -1;
+	}
 	u->ctx = ctx;
+	return 0;
+}
+
+static int is_digits_str(const char *s)
+{
+	if (!s || !s[0])
+		return 0;
+	for (; *s; s++) {
+		if (*s < '0' || *s > '9')
+			return 0;
+	}
+	return 1;
+}
+
+static const char *usbfs_root_dir(void)
+{
+	const char *r = getenv("SPDHOST_USBFS_ROOT");
+	return (r && r[0]) ? r : "/dev/bus/usb";
+}
+
+static const char *sysfs_root_dir(void)
+{
+	const char *r = getenv("USB_SYSFS_ROOT");
+	return (r && r[0]) ? r : "/sys/bus/usb/devices";
+}
+
+/* Read the 18-byte USB device descriptor directly from a /dev/bus/usb/BBB/DDD
+ * node (Linux usbfs serves the cached device descriptor at offset 0 on read()). */
+static int usbfs_read_desc(const char *path, uint16_t *vid, uint16_t *pid, uint16_t *bcd_usb)
+{
+	uint8_t desc[18];
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	ssize_t r;
+
+	if (fd < 0)
+		return -1;
+	r = read(fd, desc, sizeof(desc));
+	close(fd);
+	if (r < (ssize_t)sizeof(desc) || desc[0] < 18 || desc[1] != 0x01)
+		return -1;
+	*vid = (uint16_t)(desc[8] | ((uint16_t)desc[9] << 8));
+	*pid = (uint16_t)(desc[10] | ((uint16_t)desc[11] << 8));
+	if (bcd_usb)
+		*bcd_usb = (uint16_t)(desc[2] | ((uint16_t)desc[3] << 8));
+	return 0;
+}
+
+/* Direct /dev/bus/usb/BBB/DDD scan + open(O_RDWR) for rooted Android kernels
+ * where libusb netlink/sysfs discovery fails or returns an empty list. */
+static int usbfs_open_direct(unsigned want_vid, unsigned want_pid, int any_pid,
+	unsigned *out_pid, char *out_path, size_t out_cap)
+{
+	const char *usbfs = usbfs_root_dir();
+	DIR *root = opendir(usbfs);
+	struct dirent *be;
+	int found_fd = -1;
+
+	if (!root)
+		return -1;
+	while ((be = readdir(root)) != NULL && found_fd < 0) {
+		char busdir[512];
+		DIR *bd;
+		struct dirent *de;
+		int blen;
+
+		if (!is_digits_str(be->d_name))
+			continue;
+		blen = snprintf(busdir, sizeof(busdir), "%s/%s", usbfs, be->d_name);
+		if (blen < 0 || (size_t)blen >= sizeof(busdir))
+			continue;
+		bd = opendir(busdir);
+		if (!bd)
+			continue;
+		while ((de = readdir(bd)) != NULL) {
+			char node[768];
+			uint16_t v = 0, p = 0;
+			int fd, nlen;
+
+			if (!is_digits_str(de->d_name))
+				continue;
+			nlen = snprintf(node, sizeof(node), "%s/%s", busdir, de->d_name);
+			if (nlen < 0 || (size_t)nlen >= sizeof(node))
+				continue;
+			if (usbfs_read_desc(node, &v, &p, NULL) != 0)
+				continue;
+			if (v != (want_vid & 0xffff))
+				continue;
+			if (!any_pid && p != (want_pid & 0xffff))
+				continue;
+			fd = open(node, O_RDWR | O_CLOEXEC);
+			if (fd < 0)
+				continue;
+			if (out_pid)
+				*out_pid = p;
+			if (out_path && out_cap > 0) {
+				size_t copy = strlen(node);
+				if (copy >= out_cap)
+					copy = out_cap - 1;
+				memcpy(out_path, node, copy);
+				out_path[copy] = '\0';
+			}
+			found_fd = fd;
+			break;
+		}
+		closedir(bd);
+	}
+	closedir(root);
+	return found_fd;
+}
+
+static int wrap_direct_fd(struct spd_usb *u, int direct_fd, libusb_device_handle **out_h)
+{
+	libusb_device_handle *h = NULL;
+	int err;
+
+	if (direct_fd < 0)
+		return -1;
+	if (direct_fd < 3) {
+		int hi = fcntl(direct_fd, F_DUPFD_CLOEXEC, 3);
+		close(direct_fd);
+		if (hi < 0)
+			return -1;
+		direct_fd = hi;
+	}
+	if (!u->direct_usbfs) {
+		if (u->ctx) {
+			libusb_exit(u->ctx);
+			u->ctx = NULL;
+		}
+		if (init_ctx(u, 1, 0) < 0) {
+			close(direct_fd);
+			return -1;
+		}
+		u->direct_usbfs = 1;
+	}
+	err = libusb_wrap_sys_device(u->ctx, (intptr_t)direct_fd, &h);
+	if (err < 0 || !h) {
+		close(direct_fd);
+		return -1;
+	}
+	u->wrapped_fd = direct_fd;
+	*out_h = h;
 	return 0;
 }
 
@@ -424,7 +575,14 @@ int spd_usb_open_wait(struct spd_usb *u, int fd, unsigned vid, unsigned pid,
 		if (bus && bus[0] && strncmp(bus, "/dev/bus/usb/", 13) == 0)
 			snprintf(u->last_bus, sizeof(u->last_bus), "%s", bus);
 	}
-	init_ctx(u, u->fd_mode);
+	if (u->fd_mode) {
+		init_ctx(u, 1, 1);
+	} else if (init_ctx(u, 0, 0) < 0) {
+		/* Android 11-15 / KernelSU / APatch fallback: libusb netlink/udev
+		 * discovery can fail; use NO_DEVICE_DISCOVERY + direct /dev/bus/usb. */
+		init_ctx(u, 1, 1);
+		u->direct_usbfs = 1;
+	}
 
 	if (fd >= 0) {
 		if (fcntl(fd, F_GETFD) == -1) {
@@ -444,7 +602,16 @@ int spd_usb_open_wait(struct spd_usb *u, int fd, unsigned vid, unsigned pid,
 		long long deadline = wait_sec > 0 ? spd_mono_ms() + (long long)wait_sec * 1000LL : 0;
 		int logged = 0;
 		for (;;) {
-			h = libusb_open_device_with_vid_pid(u->ctx, (uint16_t)vid, (uint16_t)pid);
+			if (!u->direct_usbfs)
+				h = libusb_open_device_with_vid_pid(u->ctx, (uint16_t)vid, (uint16_t)pid);
+			if (!h) {
+				int dfd = usbfs_open_direct(vid, pid, 0, NULL,
+					u->last_bus, sizeof(u->last_bus));
+				if (dfd >= 0) {
+					if (wrap_direct_fd(u, dfd, &h) != 0)
+						h = NULL;
+				}
+			}
 			if (h)
 				break;
 			if (spd_interrupted) {
@@ -463,7 +630,7 @@ int spd_usb_open_wait(struct spd_usb *u, int fd, unsigned vid, unsigned pid,
 			usleep(200000);
 		}
 	}
-	usb_caps_probe(fd);
+	usb_caps_probe(u->wrapped_fd >= 0 ? u->wrapped_fd : fd);
 	if (adopt(u, h, fd < 0))
 		exit(1);
 	g_live_usb = u;
@@ -1298,62 +1465,87 @@ static int grab_enum(struct spd_usb *u)
 		}
 		if (i == 0)
 			fprintf(stderr, "waiting for vendor %04x to reappear (any product)\n", u->vid);
-		n = libusb_get_device_list(u->ctx, &list);
-		if (n < 0) {
-			usleep(250000);
-			continue;
-		}
-		for (k = 0; k < n; k++) {
-			struct libusb_device_descriptor d;
-			if (libusb_get_device_descriptor(list[k], &d) == 0 && d.idVendor == u->vid)
-				vendor_matches++;
-		}
-		/* Pass 1: exact match on the product id we had before the reset. */
-		for (k = 0; k < n; k++) {
-			struct libusb_device_descriptor d;
-			libusb_device_handle *h = NULL;
-			if (libusb_get_device_descriptor(list[k], &d) < 0)
-				continue;
-			if (d.idVendor != u->vid || d.idProduct != u->pid)
-				continue;
-			if (libusb_open(list[k], &h) < 0 || !h)
-				continue;
-			if (adopt(u, h, 1) == 0) { /* strict_pid=1: this pass only wants the exact match */
-				fprintf(stderr, "reopened %04x:%04x\n", u->vid, u->pid);
-				libusb_free_device_list(list, 1);
-				return 0;
+		if (!u->direct_usbfs)
+			n = libusb_get_device_list(u->ctx, &list);
+		else
+			n = -1;
+		if (n > 0 && list) {
+			for (k = 0; k < n; k++) {
+				struct libusb_device_descriptor d;
+				if (libusb_get_device_descriptor(list[k], &d) == 0 && d.idVendor == u->vid)
+					vendor_matches++;
 			}
-		}
-		if (vendor_matches > 1)
-			fprintf(stderr, "reacquire: %u devices share vendor %04x and none matches"
-				" the previous product id %04x; guessing the first one that opens\n",
-				vendor_matches, u->vid, u->pid);
-		/* Pass 2: any product under this vendor (loader legitimately changed it,
-		 * or this is the first reacquire after adopting by fd, pid unknown yet). */
-		for (k = 0; k < n; k++) {
-			struct libusb_device_descriptor d;
-			libusb_device_handle *h = NULL;
-			int err;
-			if (libusb_get_device_descriptor(list[k], &d) < 0)
-				continue;
-			if (d.idVendor != u->vid)
-				continue;
-			err = libusb_open(list[k], &h);
-			if (err < 0 || !h)
-				continue;
-			/* strict_pid=0: accept any product under this vendor. */
-			if (adopt(u, h, 0) == 0) {
-				if (d.idProduct != u->pid) {
-					fprintf(stderr, "reacquire: product id changed %04x -> %04x\n",
-						u->pid, d.idProduct);
-					u->pid = d.idProduct;
+			/* Pass 1: exact match on the product id we had before the reset. */
+			for (k = 0; k < n; k++) {
+				struct libusb_device_descriptor d;
+				libusb_device_handle *h = NULL;
+				if (libusb_get_device_descriptor(list[k], &d) < 0)
+					continue;
+				if (d.idVendor != u->vid || d.idProduct != u->pid)
+					continue;
+				if (libusb_open(list[k], &h) < 0 || !h)
+					continue;
+				if (adopt(u, h, 1) == 0) {
+					fprintf(stderr, "reopened %04x:%04x\n", u->vid, u->pid);
+					libusb_free_device_list(list, 1);
+					return 0;
 				}
-				fprintf(stderr, "reopened %04x:%04x\n", u->vid, u->pid);
-				libusb_free_device_list(list, 1);
-				return 0;
+			}
+			if (vendor_matches > 1)
+				fprintf(stderr, "reacquire: %u devices share vendor %04x and none matches"
+					" the previous product id %04x; guessing the first one that opens\n",
+					vendor_matches, u->vid, u->pid);
+			/* Pass 2: any product under this vendor. */
+			for (k = 0; k < n; k++) {
+				struct libusb_device_descriptor d;
+				libusb_device_handle *h = NULL;
+				int err;
+				if (libusb_get_device_descriptor(list[k], &d) < 0)
+					continue;
+				if (d.idVendor != u->vid)
+					continue;
+				err = libusb_open(list[k], &h);
+				if (err < 0 || !h)
+					continue;
+				if (adopt(u, h, 0) == 0) {
+					if (d.idProduct != u->pid) {
+						fprintf(stderr, "reacquire: product id changed %04x -> %04x\n",
+							u->pid, d.idProduct);
+						u->pid = d.idProduct;
+					}
+					fprintf(stderr, "reopened %04x:%04x\n", u->vid, u->pid);
+					libusb_free_device_list(list, 1);
+					return 0;
+				}
+			}
+			libusb_free_device_list(list, 1);
+		} else if (list) {
+			libusb_free_device_list(list, 1);
+		}
+		/* Direct /dev/bus/usb fallback whenever libusb fails OR found 0 matching devices. */
+		{
+			unsigned found_pid = u->pid;
+			int dfd = usbfs_open_direct(u->vid, u->pid, 0, &found_pid,
+				u->last_bus, sizeof(u->last_bus));
+			int strict = 1;
+			if (dfd < 0) {
+				dfd = usbfs_open_direct(u->vid, u->pid, 1, &found_pid,
+					u->last_bus, sizeof(u->last_bus));
+				strict = 0;
+			}
+			if (dfd >= 0) {
+				libusb_device_handle *h = NULL;
+				if (wrap_direct_fd(u, dfd, &h) == 0 && adopt(u, h, strict) == 0) {
+					if (found_pid != u->pid) {
+						fprintf(stderr, "reacquire: product id changed %04x -> %04x\n",
+							u->pid, found_pid);
+						u->pid = found_pid;
+					}
+					fprintf(stderr, "reopened %04x:%04x\n", u->vid, u->pid);
+					return 0;
+				}
 			}
 		}
-		libusb_free_device_list(list, 1);
 		usleep(250000);
 	}
 	return -1;
@@ -1380,4 +1572,309 @@ int spd_usb_reacquire(struct spd_usb *u)
 	if (u->fd_mode)
 		return grab_termux(u);
 	return grab_enum(u);
+}
+
+/* ---- Read-only `spdhost usb-scan` (v2.2.0) ------------------------------ */
+
+struct usb_scan_entry {
+	unsigned bus;
+	unsigned dev;
+	unsigned vid;
+	unsigned pid;
+	char speed[16];
+	char mfg[64];
+	char prod[96];
+};
+
+static void sanitize_token(const char *src, char *dst, size_t cap, int keep_spaces)
+{
+	size_t o = 0;
+	int prev_sp = 0;
+
+	if (!dst || cap == 0)
+		return;
+	if (!src || !src[0]) {
+		snprintf(dst, cap, "-");
+		return;
+	}
+	while (*src == ' ' || *src == '\t' || *src == '\r' || *src == '\n')
+		src++;
+	for (; *src && o + 1 < cap; src++) {
+		unsigned char c = (unsigned char)*src;
+		if (c == '\r' || c == '\n' || c == '\t')
+			continue;
+		if (c == ' ') {
+			if (!keep_spaces) {
+				if (!prev_sp && o > 0)
+					dst[o++] = '_';
+			} else if (!prev_sp && o > 0) {
+				dst[o++] = ' ';
+			}
+			prev_sp = 1;
+		} else if (c >= 0x21 && c <= 0x7e) {
+			dst[o++] = (char)c;
+			prev_sp = 0;
+		}
+	}
+	while (o > 0 && (dst[o - 1] == ' ' || (!keep_spaces && dst[o - 1] == '_')))
+		o--;
+	if (o == 0) {
+		snprintf(dst, cap, "-");
+		return;
+	}
+	dst[o] = '\0';
+}
+
+static void read_sysfs_str(const char *dir, const char *file, char *dst, size_t cap, int keep_spaces)
+{
+	char p[768], raw[160];
+	FILE *fp;
+	size_t n;
+	int plen;
+
+	plen = snprintf(p, sizeof(p), "%s/%s", dir, file);
+	if (plen < 0 || (size_t)plen >= sizeof(p)) {
+		sanitize_token(NULL, dst, cap, keep_spaces);
+		return;
+	}
+	fp = fopen(p, "r");
+	if (!fp) {
+		sanitize_token(NULL, dst, cap, keep_spaces);
+		return;
+	}
+	n = fread(raw, 1, sizeof(raw) - 1, fp);
+	fclose(fp);
+	raw[n] = '\0';
+	sanitize_token(raw, dst, cap, keep_spaces);
+}
+
+static void map_sysfs_speed(const char *sp, char *dst, size_t cap)
+{
+	if (strcmp(sp, "10000") == 0)
+		snprintf(dst, cap, "super+");
+	else if (strcmp(sp, "5000") == 0)
+		snprintf(dst, cap, "super");
+	else if (strcmp(sp, "480") == 0)
+		snprintf(dst, cap, "high");
+	else if (strcmp(sp, "12") == 0)
+		snprintf(dst, cap, "full");
+	else if (strcmp(sp, "1.5") == 0)
+		snprintf(dst, cap, "low");
+	else
+		snprintf(dst, cap, "unknown");
+}
+
+static void map_bcd_speed(uint16_t bcd, char *dst, size_t cap)
+{
+	if (bcd >= 0x0310)
+		snprintf(dst, cap, "super+");
+	else if (bcd >= 0x0300)
+		snprintf(dst, cap, "super");
+	else if (bcd >= 0x0200)
+		snprintf(dst, cap, "high");
+	else if (bcd >= 0x0110)
+		snprintf(dst, cap, "full");
+	else
+		snprintf(dst, cap, "unknown");
+}
+
+static int scan_sysfs_usb(struct usb_scan_entry *out, int cap)
+{
+	const char *sroot = sysfs_root_dir();
+	DIR *d = opendir(sroot);
+	struct dirent *de;
+	int count = 0;
+
+	if (!d)
+		return 0;
+	while ((de = readdir(d)) != NULL && count < cap) {
+		char dir[512], bstr[32], dstr[32], vstr[32], pstr[32], sp[32];
+		int dlen;
+		struct usb_scan_entry *e;
+
+		if (de->d_name[0] == '.' || strchr(de->d_name, ':') != NULL)
+			continue;
+		dlen = snprintf(dir, sizeof(dir), "%s/%s", sroot, de->d_name);
+		if (dlen < 0 || (size_t)dlen >= sizeof(dir))
+			continue;
+		read_sysfs_str(dir, "busnum", bstr, sizeof(bstr), 0);
+		read_sysfs_str(dir, "devnum", dstr, sizeof(dstr), 0);
+		read_sysfs_str(dir, "idVendor", vstr, sizeof(vstr), 0);
+		read_sysfs_str(dir, "idProduct", pstr, sizeof(pstr), 0);
+		if (bstr[0] == '-' || dstr[0] == '-' || vstr[0] == '-' || pstr[0] == '-')
+			continue;
+		e = &out[count++];
+		memset(e, 0, sizeof(*e));
+		e->bus = (unsigned)strtoul(bstr, NULL, 10);
+		e->dev = (unsigned)strtoul(dstr, NULL, 10);
+		e->vid = (unsigned)strtoul(vstr, NULL, 16) & 0xffff;
+		e->pid = (unsigned)strtoul(pstr, NULL, 16) & 0xffff;
+		read_sysfs_str(dir, "speed", sp, sizeof(sp), 0);
+		map_sysfs_speed(sp, e->speed, sizeof(e->speed));
+		read_sysfs_str(dir, "manufacturer", e->mfg, sizeof(e->mfg), 0);
+		read_sysfs_str(dir, "product", e->prod, sizeof(e->prod), 1);
+	}
+	closedir(d);
+	return count;
+}
+
+static int has_bus_dev(const struct usb_scan_entry *list, int n, unsigned bus, unsigned dev)
+{
+	int i;
+	for (i = 0; i < n; i++) {
+		if (list[i].bus == bus && list[i].dev == dev)
+			return 1;
+	}
+	return 0;
+}
+
+static int has_vid_pid(const struct usb_scan_entry *list, int n, unsigned vid, unsigned pid)
+{
+	int i;
+	for (i = 0; i < n; i++) {
+		if (list[i].vid == vid && list[i].pid == pid)
+			return 1;
+	}
+	return 0;
+}
+
+static int merge_dev_bus_usb(struct usb_scan_entry *out, int count, int cap)
+{
+	const char *usbfs = usbfs_root_dir();
+	DIR *root = opendir(usbfs);
+	struct dirent *be;
+
+	if (!root)
+		return count;
+	while ((be = readdir(root)) != NULL && count < cap) {
+		char busdir[512];
+		DIR *bd;
+		struct dirent *de;
+		int blen;
+
+		if (!is_digits_str(be->d_name))
+			continue;
+		blen = snprintf(busdir, sizeof(busdir), "%s/%s", usbfs, be->d_name);
+		if (blen < 0 || (size_t)blen >= sizeof(busdir))
+			continue;
+		bd = opendir(busdir);
+		if (!bd)
+			continue;
+		while ((de = readdir(bd)) != NULL && count < cap) {
+			char node[768];
+			uint16_t v = 0, p = 0, bcd = 0;
+			unsigned b, dv;
+			int nlen;
+			struct usb_scan_entry *e;
+
+			if (!is_digits_str(de->d_name))
+				continue;
+			b = (unsigned)strtoul(be->d_name, NULL, 10);
+			dv = (unsigned)strtoul(de->d_name, NULL, 10);
+			if (has_bus_dev(out, count, b, dv))
+				continue;
+			nlen = snprintf(node, sizeof(node), "%s/%s", busdir, de->d_name);
+			if (nlen < 0 || (size_t)nlen >= sizeof(node))
+				continue;
+			if (usbfs_read_desc(node, &v, &p, &bcd) != 0)
+				continue;
+			e = &out[count++];
+			memset(e, 0, sizeof(*e));
+			e->bus = b;
+			e->dev = dv;
+			e->vid = v;
+			e->pid = p;
+			map_bcd_speed(bcd, e->speed, sizeof(e->speed));
+			snprintf(e->mfg, sizeof(e->mfg), "-");
+			snprintf(e->prod, sizeof(e->prod), "-");
+		}
+		closedir(bd);
+	}
+	closedir(root);
+	return count;
+}
+
+static int scan_rank(const struct usb_scan_entry *e)
+{
+	if (e->vid == 0x1782 && e->pid == 0x4d00)
+		return 0;
+	if (e->vid == 0x1782 && e->pid == 0x4d03)
+		return 1;
+	if (e->vid == 0x1782)
+		return 2;
+	return 3;
+}
+
+static int scan_entry_cmp(const void *a, const void *b)
+{
+	const struct usb_scan_entry *ea = (const struct usb_scan_entry *)a;
+	const struct usb_scan_entry *eb = (const struct usb_scan_entry *)b;
+	int ra = scan_rank(ea);
+	int rb = scan_rank(eb);
+
+	if (ra != rb)
+		return ra - rb;
+	if (ea->bus != eb->bus)
+		return ea->bus < eb->bus ? -1 : 1;
+	if (ea->dev != eb->dev)
+		return ea->dev < eb->dev ? -1 : 1;
+	if (ea->vid != eb->vid)
+		return ea->vid < eb->vid ? -1 : 1;
+	if (ea->pid != eb->pid)
+		return ea->pid < eb->pid ? -1 : 1;
+	return 0;
+}
+
+int spd_usb_scan_print(void)
+{
+	struct usb_scan_entry entries[64];
+	int count = 0;
+	const char *no_libusb = getenv("SPDHOST_USB_SCAN_NO_LIBUSB");
+
+	/* 1. Sysfs gives bus/dev/vid/pid/speed/mfg/prod with zero device opens. */
+	count = scan_sysfs_usb(entries, 64);
+
+	/* 2. Merge direct /dev/bus/usb/BBB/DDD 18-byte descriptors when sysfs is
+	 * restricted or missing. */
+	count = merge_dev_bus_usb(entries, count, 64);
+
+	/* 3. Enrich / add any devices only visible via libusb_get_device_list
+	 * (avoids libusb_get_bus_number/device_address for mock_fdl2 compatibility). */
+	if (!(no_libusb && no_libusb[0] && strcmp(no_libusb, "0") != 0)) {
+		libusb_context *ctx = NULL;
+		if (libusb_init(&ctx) == 0 && ctx) {
+			libusb_device **list = NULL;
+			ssize_t n = libusb_get_device_list(ctx, &list);
+			if (n > 0 && list) {
+				ssize_t k;
+				for (k = 0; k < n && count < 64; k++) {
+					struct libusb_device_descriptor d;
+					if (libusb_get_device_descriptor(list[k], &d) < 0)
+						continue;
+					if (has_vid_pid(entries, count, d.idVendor, d.idProduct))
+						continue;
+					entries[count].bus = 0;
+					entries[count].dev = 0;
+					entries[count].vid = d.idVendor;
+					entries[count].pid = d.idProduct;
+					snprintf(entries[count].speed, sizeof(entries[count].speed), "%s",
+						speed_name(libusb_get_device_speed(list[k])));
+					snprintf(entries[count].mfg, sizeof(entries[count].mfg), "-");
+					snprintf(entries[count].prod, sizeof(entries[count].prod), "-");
+					count++;
+				}
+				libusb_free_device_list(list, 1);
+			}
+			libusb_exit(ctx);
+		}
+	}
+
+	if (count > 1)
+		qsort(entries, (size_t)count, sizeof(entries[0]), scan_entry_cmp);
+	for (int i = 0; i < count; i++) {
+		printf("bus=%u dev=%u vid=%04x pid=%04x speed=%s mfg=%s prod=%s\n",
+			entries[i].bus, entries[i].dev, entries[i].vid, entries[i].pid,
+			entries[i].speed, entries[i].mfg, entries[i].prod);
+	}
+	return fflush(stdout) == 0 && !ferror(stdout) ? 0 : 1;
 }

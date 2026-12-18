@@ -22,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Code
@@ -63,6 +64,8 @@ import io.github.seuj09.spdhost.engine.CoreProbe
 import io.github.seuj09.spdhost.engine.formatBytes
 import io.github.seuj09.spdhost.update.GitHubHosts
 import io.github.seuj09.spdhost.update.UpdateState
+import io.github.seuj09.spdhost.usb.RootProbeState
+import io.github.seuj09.spdhost.usb.RootStatus
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -79,8 +82,10 @@ fun AboutScreen(
     core: CoreProbe?,
     updates: UpdateState,
     appearance: UiAppearance,
+    rootStatus: RootStatus? = null,
     showChangelogOnStartup: Boolean = true,
     onOpenAppearanceStudio: () -> Unit,
+    onOpenDiagnostics: () -> Unit = {},
     onShowChangelogOnStartupChange: (Boolean) -> Unit = {},
     onRetryCore: () -> Unit,
     onCheckUpdates: () -> Unit,
@@ -215,6 +220,79 @@ fun AboutScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            }
+        }
+
+        // 1b. Expert Diagnostics Tile
+        val rootBadge = when (rootStatus?.state) {
+            RootProbeState.AVAILABLE -> rootStatus.suProvider?.let { "Root: $it" } ?: "Root ready"
+            RootProbeState.PROBING -> "Probing…"
+            RootProbeState.UNAVAILABLE -> "No root"
+            else -> null
+        }
+        GlassCard(
+            accent = sem.info,
+            modifier = Modifier
+                .clip(shapes.card)
+                .clickable(role = Role.Button, onClick = onOpenDiagnostics),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    GlassIconTile(
+                        icon = Icons.Rounded.Build,
+                        accent = sem.info,
+                        size = 42.dp,
+                        iconSize = 22.dp,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "Expert Diagnostics",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            if (rootBadge != null) {
+                                GlassPill(
+                                    accent = if (rootStatus?.state == RootProbeState.AVAILABLE) sem.success else sem.warning,
+                                ) {
+                                    Text(
+                                        text = rootBadge,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (rootStatus?.state == RootProbeState.AVAILABLE) sem.success else sem.warning,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = "Root su/SELinux health · /dev/bus/usb · NAND & Diag probes",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = "Open Expert Diagnostics",
+                    tint = sem.info,
+                    modifier = Modifier.size(22.dp),
+                )
             }
         }
 
@@ -399,7 +477,7 @@ fun AboutScreen(
                         }
                     }
                     Text(
-                        text = "Rootless Unisoc BROM backup & flashing over USB OTG",
+                        text = "Unified No-Root & Root Direct USB Unisoc BROM tool",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

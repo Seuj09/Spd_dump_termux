@@ -76,6 +76,19 @@ uint32_t spd_exec_chip_fdl1(const char *chip)
 	return 0;
 }
 
+static void fdl2_finish(struct spd *io)
+{
+	if (spd_exec(io, 15000, 1))
+		exit(1);
+	io->fdl_stage = 2;
+	fprintf(stderr, "FDL2 is running\n");
+	spd_flash_info(io);
+	if (io->storage == SPD_STORAGE_NAND)
+		fprintf(stderr, "Storage is nand\n");
+	else
+		spd_parts_ensure(io);
+}
+
 void spd_do_fdl(struct spd *io, int line, const char *path, uint32_t addr)
 {
 	if (io->fdl_stage == 0 && io->exec_addr) {
@@ -102,7 +115,14 @@ void spd_do_fdl(struct spd *io, int line, const char *path, uint32_t addr)
 				exit(1);
 			io->linked = 1;
 		}
-		if (io->exec_addr && io->exec_v2) {
+		if (io->sprd4) {
+			/* H1: SPRD4 one-loader device (spd_dump.c:451, 657-699):
+			 * BootROM carries FDL1 internally; skip uploading FDL1 bytes
+			 * and execute directly via BSL_CMD_EXEC_DATA. */
+			fprintf(stderr, "SPRD4: skipping FDL1 upload, executing built-in loader\n");
+			if (spd_exec(io, io->usb.timeout_ms > 3000 ? io->usb.timeout_ms : 3000, 0))
+				exit(1);
+		} else if (io->exec_addr && io->exec_v2) {
 			if (spd_send_loader_appended(io, path, addr, io->exec_file, io->exec_addr))
 				exit(1);
 		} else {
@@ -125,18 +145,22 @@ void spd_do_fdl(struct spd *io, int line, const char *path, uint32_t addr)
 		io->fdl_stage = 1;
 		io->linked = 1;
 		fprintf(stderr, "FDL1 is running\n");
+		if (io->sprd4) {
+			/* H1: SPRD4 carries FDL2 internally (spd_dump.c:451, 721, 782):
+			 * skip uploading FDL2 bytes and advance cleanly via BSL_CMD_EXEC_DATA. */
+			fprintf(stderr, "SPRD4: skipping FDL2 upload, executing built-in loader\n");
+			fdl2_finish(io);
+		}
 	} else if (io->fdl_stage == 1) {
-		if (spd_send_loader(io, path, addr))
+		if (io->sprd4) {
+			fprintf(stderr, "SPRD4: skipping FDL2 upload, executing built-in loader\n");
+		} else if (spd_send_loader(io, path, addr)) {
 			exit(1);
-		if (spd_exec(io, 15000, 1))
-			exit(1);
-		io->fdl_stage = 2;
-		fprintf(stderr, "FDL2 is running\n");
-		spd_flash_info(io);
-		if (io->storage == SPD_STORAGE_NAND)
-			fprintf(stderr, "Storage is nand\n");
-		else
-			spd_parts_ensure(io);
+		}
+		fdl2_finish(io);
+	} else if (io->sprd4) {
+		/* Already at FDL2 via SPRD4 one-loader; skip redundant fdl cleanly (spd_dump.c:643). */
+		fprintf(stderr, "FDL2 is already running (SPRD4); skipping extra fdl\n");
 	} else {
 		fprintf(stderr, "only two fdl stages are supported in one run\n");
 		exit(1);
@@ -176,10 +200,11 @@ void spd_do_ping(struct spd *io, int line, int fdl)
 int spd_erase_refused(const char *name)
 {
 	if (!strcmp(name, "persist") || !strcmp(name, "persist_a") || !strcmp(name, "persist_b") ||
+		!strcmp(name, "misc") || !strcmp(name, "misc_a") || !strcmp(name, "misc_b") ||
 		!strcmp(name, "all") || !strcmp(name, "erase_all") ||
 		!strcmp(name, "splloader") || !strcmp(name, "splloader_bak")) {
 		fprintf(stderr,
-			"erase-part: refusing '%s' (no persist erase, no erase-all, no splloader erase)\n",
+			"erase-part: refusing '%s' (no persist, misc, splloader, or erase-all)\n",
 			name);
 		return 1;
 	}

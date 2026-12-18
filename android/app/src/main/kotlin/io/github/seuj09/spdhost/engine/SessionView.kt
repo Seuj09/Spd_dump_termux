@@ -13,6 +13,24 @@ fun formatBytes(bytes: Long?): String {
     }
 }
 
+/** Human-readable ETA formatting (`18s`, `2m 15s`, `1h 05m`). */
+fun formatEta(sec: Long): String {
+    val s = sec.coerceAtLeast(1L)
+    return when {
+        s < 60L -> "${s}s"
+        s < 3600L -> {
+            val m = s / 60L
+            val r = s % 60L
+            if (r == 0L) "${m}m" else String.format(Locale.US, "%dm %02ds", m, r)
+        }
+        else -> {
+            val h = s / 3600L
+            val m = (s % 3600L) / 60L
+            String.format(Locale.US, "%dh %02dm", h, m)
+        }
+    }
+}
+
 /**
  * What the Dump screen shows, folded from `--events` (README "Event channel").
  * `op` events branch on the op field: `dump` carries files/failed/why, a misc
@@ -42,11 +60,13 @@ data class ProgressState(
     val speedMbps: Double?,
     val sampleTimeMs: Long,
     val sampleBytes: Long,
+    val etaSec: Long? = null,
 ) {
     fun summary(): String {
         val pct = fraction?.let { " ${(it * 100f).toInt()}%" } ?: ""
         val spd = speedMbps?.let { String.format(Locale.US, " · %.1f MB/s", it) } ?: ""
-        return "$op $name ${formatBytes(done)} / ${formatBytes(total)}$pct$spd"
+        val eta = etaSec?.let { " · ~${formatEta(it)}" } ?: ""
+        return "$op $name ${formatBytes(done)} / ${formatBytes(total)}$pct$spd$eta"
     }
 }
 
@@ -61,6 +81,9 @@ data class SessionView(
     val otherOp: String? = null,
     val rc: Int? = null,
 ) {
+    /** Detected active A/B slot (`"a"` or `"b"`) when preflight reports one. */
+    val activeSlot: String?
+        get() = preflight?.slot?.lowercase(Locale.US)?.takeIf { it == "a" || it == "b" }
     fun reduce(e: EngineEvent): SessionView = reduce(e, System.currentTimeMillis())
 
     fun reduce(e: EngineEvent, nowMs: Long): SessionView = when (e.ev) {
@@ -108,10 +131,19 @@ data class SessionView(
             if (dt >= 250L) {
                 val inst = (done - prev.sampleBytes).toDouble() / (dt.toDouble() * 1000.0)
                 val smooth = prev.speedMbps?.let { it * 0.6 + inst * 0.4 } ?: inst
-                return ProgressState(op, name, done, total, fraction, smooth, nowMs, done)
+                val eta = computeEtaSec(done, total, smooth)
+                return ProgressState(op, name, done, total, fraction, smooth, nowMs, done, eta)
             }
-            return ProgressState(op, name, done, total, fraction, prev.speedMbps, prev.sampleTimeMs, prev.sampleBytes)
+            val eta = computeEtaSec(done, total, prev.speedMbps)
+            return ProgressState(op, name, done, total, fraction, prev.speedMbps, prev.sampleTimeMs, prev.sampleBytes, eta)
         }
-        return ProgressState(op, name, done, total, fraction, null, nowMs, done)
+        return ProgressState(op, name, done, total, fraction, null, nowMs, done, null)
+    }
+
+    private fun computeEtaSec(done: Long, total: Long, speedMbps: Double?): Long? {
+        if (speedMbps == null || speedMbps <= 0.01 || total <= 0L || done >= total) return null
+        val remaining = (total - done).coerceAtLeast(0L)
+        val sec = kotlin.math.ceil(remaining.toDouble() / (speedMbps * 1_000_000.0)).toLong()
+        return sec.coerceIn(1L, 86_400L)
     }
 }

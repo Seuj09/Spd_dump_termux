@@ -43,6 +43,17 @@ interface EngineLauncher {
         frpPart: String? = null,
     ): EngineChild = create(ctx, usbFd, commands, onLog, onEvent, onExit)
 
+    /** Root Direct USB factory (`su -c` + `/dev/bus/usb` + `--wait <waitSec>`). */
+    fun createRootSession(
+        ctx: Context,
+        commands: List<String>,
+        waitSec: Int,
+        onLog: (String) -> Unit,
+        onEvent: (EngineEvent) -> Unit,
+        onExit: (Int?) -> Unit,
+        frpPart: String? = null,
+    ): EngineChild = create(ctx, -1, commands, onLog, onEvent, onExit)
+
     object Default : EngineLauncher {
         override fun gateRefusal(ctx: Context): String? =
             EngineGate.refusal(CoreRunner.probeCaps(ctx).caps, BuildConfig.GIT_SHA)
@@ -73,6 +84,27 @@ interface EngineLauncher {
             stateDir = PlanRunner.stateDir(ctx),
             frpPart = frpPart,
             onReacquire = onReacquire,
+        )
+
+        override fun createRootSession(
+            ctx: Context,
+            commands: List<String>,
+            waitSec: Int,
+            onLog: (String) -> Unit,
+            onEvent: (EngineEvent) -> Unit,
+            onExit: (Int?) -> Unit,
+            frpPart: String?,
+        ): EngineChild = RootEngineSession(
+            core = CoreRunner.corePath(ctx),
+            runDir = File(ctx.noBackupFilesDir, "run"),
+            myUid = AndroidProcess.myUid(),
+            commands = commands,
+            waitSec = waitSec,
+            onLog = onLog,
+            onEvent = onEvent,
+            onExit = onExit,
+            stateDir = PlanRunner.stateDir(ctx),
+            frpPart = frpPart,
         )
     }
 }

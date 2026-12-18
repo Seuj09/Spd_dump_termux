@@ -18,9 +18,15 @@ import java.io.File
 object SessionArgs {
     const val TIMEOUT_MS = "3000"
 
-    enum class Ending(val word: String, val label: String) {
-        RESET("reset", "Reset (reboot)"),
-        POWER_OFF("power-off", "Power off"),
+    enum class Ending(val word: String, val label: String, val writeOnly: Boolean = false) {
+        RESET("reset", "Reset (reboot)", false),
+        POWER_OFF("power-off", "Power off", false),
+        REBOOT_RECOVERY("reboot-recovery", "Reboot Recovery", true),
+        REBOOT_FASTBOOT("reboot-fastboot", "Reboot Fastboot", true);
+
+        companion object {
+            val READ_ONLY_ENDINGS: List<Ending> = listOf(RESET, POWER_OFF)
+        }
     }
 
     enum class Slot(val word: String, val label: String) {
@@ -118,6 +124,26 @@ object SessionArgs {
             add("--step")
             add(step.toString())
         }
+        when (options.kickMode) {
+            KickMode.OFF -> Unit
+            KickMode.DIAG_BROM -> add("--kick")
+            KickMode.BOOTMODE -> {
+                add("--kickto")
+                add(SessionOptions.clampKickToMode(options.kickToMode).toString())
+            }
+        }
+        when (options.reconnectStage) {
+            ReconnectStage.OFF -> Unit
+            ReconnectStage.AUTO -> add("--stage")
+            ReconnectStage.FDL1 -> {
+                add("--stage")
+                add("1")
+            }
+            ReconnectStage.FDL2 -> {
+                add("--stage")
+                add("2")
+            }
+        }
         if (keepGoing) add("--keep-going")
         if (partXmlDir != null) {
             add("--part-xml")
@@ -125,9 +151,52 @@ object SessionArgs {
         }
     }
 
+    private fun rawdataTokens(options: SessionOptions): List<String> {
+        val m = SessionOptions.clampRawdataMode(options.rawdataMode)
+        return if (m in 1..SessionOptions.MAX_RAWDATA_MODE) listOf("rawdata", m.toString()) else emptyList()
+    }
+
+    private fun requireReadOnlyEnding(ending: Ending) {
+        if (ending.writeOnly) {
+            throw EngineArgv.Refused("${ending.word} is only allowed on planned write sessions")
+        }
+    }
+
     /** BootROM hello: menu.sh `run_session ping` -> `--timeout 3000 ping` (E2 golden hello). */
     fun hello(options: SessionOptions = SessionOptions()): List<String> =
         (leadingOpts(options) + "ping").also(EngineArgv::validate)
+
+    /** Diag-mode kick probe: sends `--kick` (or `--kickto N` if BOOTMODE) + `ping`. */
+    fun diagKickPing(options: SessionOptions = SessionOptions()): List<String> {
+        val effective = if (options.kickMode == KickMode.OFF) {
+            options.copy(kickMode = KickMode.DIAG_BROM)
+        } else {
+            options
+        }
+        return (leadingOpts(effective) + "ping").also(EngineArgv::validate)
+    }
+
+    /** Reconnect stage probe: sends `--stage [1|2]` + `ping`. */
+    fun reconnectStagePing(options: SessionOptions = SessionOptions()): List<String> {
+        val effective = if (options.reconnectStage == ReconnectStage.OFF) {
+            options.copy(reconnectStage = ReconnectStage.AUTO)
+        } else {
+            options
+        }
+        return (leadingOpts(effective) + "ping").also(EngineArgv::validate)
+    }
+
+    /** Read-only NAND ID probe after loading both FDLs. */
+    fun nandIdProbe(
+        loaders: List<String>,
+        options: SessionOptions = SessionOptions(),
+        ending: Ending = Ending.RESET,
+        nandIdHex: String? = null,
+    ): List<String> {
+        requireReadOnlyEnding(ending)
+        val cmd = if (nandIdHex != null) listOf("nand_id", nandIdHex) else listOf("nand_id")
+        return (leadingOpts(options) + loaders + cmd + listOf(ending.word)).also(EngineArgv::validate)
+    }
 
     fun parts(
         loaders: List<String>,
@@ -254,15 +323,49 @@ object SessionArgs {
         table: PartsTable? = null,
         options: SessionOptions = SessionOptions(),
     ): List<String> {
+        if (!EngineArgv.writePartNameOk(partitionName)) {
+            throw EngineArgv.Refused("partition '$partitionName' is blocked from direct write-part")
+        }
         if (isUnsuffixedAbPair(partitionName, table)) {
             throw EngineArgv.Refused(
                 "'$partitionName' is an A/B pair (${partitionName}_a and ${partitionName}_b); pick an explicit slot",
             )
         }
         return (leadingOpts(options, partXmlDir = meta(dumpDir)) + loaders +
-            listOf("parts", partsFile(dumpDir), "write-part", partitionName, stagedImagePath, ending.word))
+            listOf("parts", partsFile(dumpDir)) + rawdataTokens(options) +
+            listOf("write-part", partitionName, stagedImagePath, ending.word))
             .also(EngineArgv::validateWriteTemplate)
     }
+
+    /**
+     * Guarded `--confirm-plan` template to restore a SHA-256 verified
+     * `meta/misc-before-*.img` backup back to `misc`. Arbitrary paths are refused.
+     */
+    fun restoreMiscBackup(
+        loaders: List<String>,
+        metaDir: String,
+        backupFile: String,
+        ending: Ending = Ending.RESET,
+        options: SessionOptions = SessionOptions(),
+    ): List<String> {
+        if (!EngineArgv.isGuardedMiscBackupPath(backupFile)) {
+            throw EngineArgv.Refused("misc restore only permits verified meta/misc-before-*.img backups")
+        }
+        val cleanMeta = metaDir.trimEnd('/').let { if (it.endsWith("/meta")) it else meta(it) }
+        val partsPath = "$cleanMeta/partition_list.txt"
+        return (leadingOpts(options, partXmlDir = cleanMeta) + loaders +
+            listOf("parts", partsPath) + rawdataTokens(options) +
+            listOf("write-part", "misc", backupFile, ending.word))
+            .also(EngineArgv::validateWriteTemplate)
+    }
+
+    fun restoreMiscBackup(
+        loaders: List<String>,
+        metaDir: String,
+        backupFile: File,
+        ending: Ending = Ending.RESET,
+        options: SessionOptions = SessionOptions(),
+    ): List<String> = restoreMiscBackup(loaders, metaDir, backupFile.absolutePath, ending, options)
 
     fun writeParts(
         loaders: List<String>,
@@ -273,7 +376,8 @@ object SessionArgs {
         options: SessionOptions = SessionOptions(),
     ): List<String> =
         (leadingOpts(options, partXmlDir = meta(partXmlDumpDir)) + loaders +
-            listOf("parts", partsFile(partXmlDumpDir), mode.cmd, sourceDumpDir, ending.word))
+            listOf("parts", partsFile(partXmlDumpDir)) + rawdataTokens(options) +
+            listOf(mode.cmd, sourceDumpDir, ending.word))
             .also(EngineArgv::validateWriteTemplate)
 
     fun writeFiles(
@@ -284,7 +388,8 @@ object SessionArgs {
         options: SessionOptions = SessionOptions(),
     ): List<String> =
         (leadingOpts(options, partXmlDir = meta(partXmlDumpDir)) + loaders +
-            listOf("parts", partsFile(partXmlDumpDir), "write-files", stagedBatchDir, ending.word))
+            listOf("parts", partsFile(partXmlDumpDir)) + rawdataTokens(options) +
+            listOf("write-files", stagedBatchDir, ending.word))
             .also(EngineArgv::validateWriteTemplate)
 
     fun eraseSafePart(

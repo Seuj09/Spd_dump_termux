@@ -179,4 +179,84 @@ class ExportJob<D>(
         }
         log("export done: ${done.size} verified, $bad failed or skipped; meta/SHA256SUMS lists only the verified files")
     }
+
+    /**
+     * Exports all regular flat files in [srcDir] (e.g. extracted `.pac` images)
+     * into a subfolder named [label] under `sink.root()`, verifying each file's
+     * SHA-256 as it is streamed over `"rwt"`. Returns `(exportedCount, failedCount)`.
+     */
+    fun runDirectory(
+        srcDir: File,
+        label: String,
+        onProgress: (ExportProgress) -> Unit = {},
+    ): Pair<Int, Int> {
+        if (!srcDir.isDirectory) {
+            log("source folder not found: ${srcDir.name}")
+            return 0 to 1
+        }
+        val baseCanon = runCatching { srcDir.canonicalPath + File.separator }.getOrNull() ?: return 0 to 1
+        val files = srcDir.listFiles()
+            ?.filter { f ->
+                f.isFile &&
+                    Exporter.flatNameOk(f.name) &&
+                    !f.name.endsWith(".partial") &&
+                    runCatching { f.canonicalPath.startsWith(baseCanon) }.getOrDefault(false)
+            }
+            ?.sortedBy { it.name }
+            .orEmpty()
+        if (files.isEmpty()) {
+            log("no files to export in ${srcDir.name}")
+            return 0 to 0
+        }
+        val folderName = label.trim().ifEmpty { srcDir.name }.replace('/', '_')
+        val out = sink.createDir(sink.root(), folderName)
+            ?: run { log("cannot create folder $folderName in the picked location"); return 0 to files.size }
+        val totalBytes = files.sumOf { it.length() }
+        var completedBytes = 0L
+        var okCount = 0
+        var badCount = 0
+        try {
+            files.forEachIndexed { idx, src ->
+                if (cancelled()) throw Abort("cancelled")
+                val fileSize = src.length()
+                if (Exporter.needsFat32Warning(fileSize)) {
+                    log("WARNING ${src.name}: ${formatBytes(fileSize)} is over the FAT32 4 GiB limit; a FAT32 target will fail")
+                }
+                val want = Exporter.sha256(src)
+                onProgress(ExportProgress(src.name, idx + 1, files.size, 0L, fileSize, completedBytes, totalBytes))
+                val ok = put(
+                    parent = out,
+                    name = src.name,
+                    mime = mimeForFile(src.name),
+                    size = fileSize,
+                    want = want,
+                    onBytesCopied = { copied ->
+                        onProgress(
+                            ExportProgress(
+                                currentFile = src.name,
+                                fileIndex = idx + 1,
+                                fileCount = files.size,
+                                fileDoneBytes = copied,
+                                fileTotalBytes = fileSize,
+                                totalDoneBytes = (completedBytes + copied).coerceAtMost(totalBytes),
+                                totalBytes = totalBytes,
+                            )
+                        )
+                    },
+                ) { src.inputStream() }
+                completedBytes += fileSize
+                if (ok) okCount++ else badCount++
+            }
+        } catch (_: Abort) {
+            log("export cancelled: remaining files skipped")
+        }
+        log("folder export done: $okCount exported, $badCount failed")
+        return okCount to badCount
+    }
+
+    private fun mimeForFile(name: String): String = when {
+        name.endsWith(".xml", ignoreCase = true) -> "application/xml"
+        name.endsWith(".txt", ignoreCase = true) -> "text/plain"
+        else -> "application/octet-stream"
+    }
 }

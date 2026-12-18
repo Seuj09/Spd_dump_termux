@@ -568,19 +568,37 @@ int spd_read_parts(struct spd *io, const char *xml_path, const char *dir, int co
 {
 	struct spd_xml_part *list = NULL;
 	char out[1200], resolved[40];
-	int n, i, nfail = 0;
+	const char *xml_base;
+	int n, i, nfail = 0, ubi;
 	int slot = io->nparts > 0 ? spd_active_slot(io) : 0;
+
+	xml_base = strrchr(xml_path, '/');
+	xml_base = xml_base ? xml_base + 1 : xml_path;
+	ubi = strncmp(xml_base, "ubi", 3) == 0;
 
 	n = spd_xml_partitions(xml_path, "read-parts", &list);
 	if (n < 0)
 		return -1;
 	for (i = 0; i < n; i++) {
 		uint64_t psz = 0, size;
+		int lk, probed_full = 0;
 		/* spd_dump: `if (!memcmp(name, "userdata", 8)) continue;` */
 		if (!strncmp(list[i].name, "userdata", 8))
 			continue;
-		if (spd_lookup_part(io, list[i].name, slot, resolved, sizeof(resolved), &psz) < 0 ||
-		    !psz) {
+		lk = spd_lookup_part(io, list[i].name, slot, resolved, sizeof(resolved), &psz);
+		if (lk == -2 && io->nparts <= 0) {
+			/* H2: NAND / no-table device: probe existence/size via device
+			 * instead of skipping every XML row (matching spd_dump/common.c). */
+			int need_sz = (list[i].size == 0xffffffffu) ? 1 : 0;
+			psz = spd_check_partition(io, list[i].name, need_sz, slot);
+			if (!psz) {
+				fprintf(stderr, "read-parts: %s is not on the device, skipped\n",
+					list[i].name);
+				continue;
+			}
+			snprintf(resolved, sizeof(resolved), "%s", list[i].name);
+			probed_full = need_sz;
+		} else if (lk < 0 || !psz) {
 			/* spd_dump: `get_partition_info(); if (!gPartInfo.size) continue;` */
 			fprintf(stderr, "read-parts: %s is not in the live table, skipped\n",
 				list[i].name);
@@ -594,12 +612,35 @@ int spd_read_parts(struct spd *io, const char *xml_path, const char *dir, int co
 			 * that is what "take the rest" means. A device that will not
 			 * answer falls back to the row's own size, which is what
 			 * spdhost did before the probe existed. */
-			uint64_t probed = spd_check_partition(io, resolved, 1, slot);
-			size = probed ? probed : psz;
-			if (!probed)
-				fprintf(stderr, "read-parts: %s: the device did not size it;"
-					" using the table's %llu bytes\n", resolved,
-					(unsigned long long)psz);
+			if (probed_full) {
+				size = psz;
+			} else {
+				uint64_t probed = spd_check_partition(io, resolved, 1, slot);
+				size = probed ? probed : psz;
+				if (!probed)
+					fprintf(stderr, "read-parts: %s: the device did not size it;"
+						" using the table's %llu bytes\n", resolved,
+						(unsigned long long)psz);
+			}
+		} else if (ubi) {
+			/* H2: ubi-prefixed XML filenames scale sizes via io->nand_info
+			 * (matching spd_dump/common.c dump_partitions). */
+			int p = io->nand_info[0];
+			int sp = io->nand_info[1];
+			int b = io->nand_info[2];
+			if (b <= 0 || sp <= 0 || b <= 2 * p || b > 1024 || sp > 512) {
+				fprintf(stderr, "read-parts: bad nand_info (%d/%d/%d) for ubi size\n",
+					p, sp, b);
+				free(list);
+				return -1;
+			}
+			{
+				uint64_t b_per_mb = 1024u / (uint64_t)b;
+				uint64_t spare_div = 512u / (uint64_t)sp;
+				uint64_t blocks = (uint64_t)list[i].size * b_per_mb +
+					(spare_div ? ((uint64_t)list[i].size * b_per_mb) / spare_div : 0) + 1;
+				size = 1024ull * (uint64_t)(b - 2 * p) * blocks;
+			}
 		} else
 			size = (uint64_t)list[i].size << 20;
 		snprintf(out, sizeof(out), "%s/%s.bin", dir, list[i].name);

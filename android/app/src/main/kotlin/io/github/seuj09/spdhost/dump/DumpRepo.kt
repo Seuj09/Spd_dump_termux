@@ -3,6 +3,7 @@ package io.github.seuj09.spdhost.dump
 import android.content.Context
 import io.github.seuj09.spdhost.engine.CoreEnv
 import io.github.seuj09.spdhost.engine.CoreRunner
+import io.github.seuj09.spdhost.engine.EngineArgv
 import io.github.seuj09.spdhost.engine.PlanRunner
 import io.github.seuj09.spdhost.engine.SessionArgs
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,6 +15,15 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+
+/** One guarded `meta/misc-before-*.img` backup inside a dump folder. */
+data class MiscBackup(
+    val file: File,
+    val name: String,
+    val bytes: Long,
+    val sha256: String,
+    val verified: Boolean,
+)
 
 /** Summary of one saved dump folder under `getExternalFilesDir(null)/dumps/`. */
 data class DumpFolderSummary(
@@ -42,6 +52,10 @@ data class DumpState(
     val partials: List<String> = emptyList(),
     /** All saved dump folders under `dumps/`, newest first. */
     val folders: List<DumpFolderSummary> = emptyList(),
+    /** Detected active A/B slot (`"a"` or `"b"`) from `meta/dump-manifest.txt`. */
+    val activeSlot: String? = null,
+    /** Verified/detected `meta/misc-before-*.img` backups in the active dump folder. */
+    val miscBackups: List<MiscBackup> = emptyList(),
 )
 
 /**
@@ -64,6 +78,8 @@ class DumpRepo(private val ctx: Context) {
             val cur = _state.value.dir?.takeIf { it.isDirectory }
             val pick = cur ?: list.firstOrNull()?.dir
             val (fallbackTable, src, hasState) = resolveTable(pick, list)
+            val slot = resolveActiveSlot(pick, list)
+            val miscs = scanMiscBackups(pick)
             _state.update {
                 it.copy(
                     dir = pick,
@@ -71,6 +87,8 @@ class DumpRepo(private val ctx: Context) {
                     table = fallbackTable,
                     tableSource = src,
                     hasStateTable = hasState,
+                    activeSlot = slot,
+                    miscBackups = miscs,
                 )
             }
             if (pick != null) refreshNow()
@@ -107,7 +125,17 @@ class DumpRepo(private val ctx: Context) {
         worker.execute {
             val list = scanFoldersNow()
             val (tbl, src, hasState) = resolveTable(d, list)
-            _state.update { it.copy(folders = list, table = tbl, tableSource = src, hasStateTable = hasState) }
+            val slot = resolveActiveSlot(d, list)
+            _state.update {
+                it.copy(
+                    folders = list,
+                    table = tbl,
+                    tableSource = src,
+                    hasStateTable = hasState,
+                    activeSlot = slot,
+                    miscBackups = emptyList(),
+                )
+            }
         }
         return d
     }
@@ -162,7 +190,17 @@ class DumpRepo(private val ctx: Context) {
             val d = _state.value.dir
             if (d == null) {
                 val (tbl, src, hasState) = resolveTable(null, list)
-                _state.update { it.copy(folders = list, table = tbl, tableSource = src, hasStateTable = hasState) }
+                val slot = resolveActiveSlot(null, list)
+                _state.update {
+                    it.copy(
+                        folders = list,
+                        table = tbl,
+                        tableSource = src,
+                        hasStateTable = hasState,
+                        activeSlot = slot,
+                        miscBackups = emptyList(),
+                    )
+                }
                 return@execute
             }
             _state.update { it.copy(folders = list) }
@@ -208,6 +246,8 @@ class DumpRepo(private val ctx: Context) {
         val (rc, out) = run(listOf(CoreRunner.corePath(ctx).path, "images", "list", d.absolutePath, "--json"))
         val imgs = if (rc == 0) runCatching { ImagesList.parse(out) }.getOrNull() else null
         val partials = leftovers(d)
+        val slot = resolveActiveSlot(d, folders)
+        val miscs = scanMiscBackups(d)
         _state.update { s ->
             if (s.dir != d) s.copy(folders = folders, hasStateTable = hasState)
             else s.copy(
@@ -217,6 +257,8 @@ class DumpRepo(private val ctx: Context) {
                 images = imgs,
                 partials = partials,
                 folders = folders,
+                activeSlot = slot,
+                miscBackups = miscs,
                 message = if (rc == 0 && imgs == null) "Couldn't read image list for this folder" else s.message,
             )
         }
@@ -310,6 +352,63 @@ class DumpRepo(private val ctx: Context) {
         fun leftovers(d: File): List<String> =
             d.listFiles()?.filter { it.isFile && (it.name.endsWith(".partial") || it.name.endsWith(".unverified")) }
                 ?.map { it.name }?.sorted().orEmpty()
+
+        private val SLOT_LINE = Regex("""^slot\s+([abAB])\s*$""")
+
+        /** Reads active A/B slot (`"a"` or `"b"`) from `meta/dump-manifest.txt` in [dir]. */
+        fun detectActiveSlot(dir: File?): String? {
+            if (dir == null || !dir.isDirectory) return null
+            val manifest = File(dir, "meta/dump-manifest.txt").takeIf { it.isFile }
+                ?: File(dir, "dump-manifest.txt").takeIf { it.isFile }
+                ?: return null
+            var found: String? = null
+            runCatching {
+                manifest.forEachLine { raw ->
+                    SLOT_LINE.matchEntire(raw.trim())?.let { m ->
+                        found = m.groupValues[1].lowercase(Locale.US)
+                    }
+                }
+            }
+            return found
+        }
+
+        private fun resolveActiveSlot(dir: File?, folders: List<DumpFolderSummary>): String? {
+            detectActiveSlot(dir)?.let { return it }
+            for (f in folders) {
+                detectActiveSlot(f.dir)?.let { return it }
+            }
+            return null
+        }
+
+        /**
+         * Scans `DIR/meta/misc-before-*.img` and verifies each backup's SHA-256
+         * against `DIR/meta/SHA256SUMS` (or `DIR/SHA256SUMS`).
+         */
+        fun scanMiscBackups(dir: File?): List<MiscBackup> {
+            if (dir == null || !dir.isDirectory) return emptyList()
+            val meta = File(dir, "meta")
+            if (!meta.isDirectory) return emptyList()
+            val sumsFile = File(meta, "SHA256SUMS").takeIf { it.isFile }
+                ?: File(dir, "SHA256SUMS").takeIf { it.isFile }
+            val sums = sumsFile?.let { f -> runCatching { Sums.parse(f.readText()) }.getOrDefault(emptyMap()) }
+                ?: emptyMap()
+            return meta.listFiles()
+                ?.filter { it.isFile && it.length() > 0L && EngineArgv.isGuardedMiscBackupPath(it.absolutePath) }
+                ?.sortedByDescending { it.name }
+                ?.map { f ->
+                    val sha = runCatching { Exporter.sha256(f) }.getOrDefault("")
+                    val expected = sums["meta/${f.name}"] ?: sums[f.name]
+                    val ok = expected != null && sha.isNotEmpty() && sha.equals(expected, ignoreCase = true)
+                    MiscBackup(
+                        file = f,
+                        name = f.name,
+                        bytes = f.length(),
+                        sha256 = sha,
+                        verified = ok,
+                    )
+                }
+                .orEmpty()
+        }
     }
 
     // Process.waitFor(timeout) is API 26; minSdk is 24, so wait on a thread.

@@ -1,92 +1,93 @@
-# Root method
+# Native Root CLI (`spdhost v2.2.0` — Zero Chroot)
 
-Use the `spd_dump` tool on a rooted device — **arm64 build for Termux**.
+Direct `/dev/bus/usb` Unisoc / Spreadtrum flashing and dumping on rooted Android phones — powered by the static `spdhost v2.2.0` binary over `su`.
 
-This is the chroot path. The no-root client is
-[spdhost](../no-root/README.md). The repo index is the
-[top README](../README.md).
+- **Zero Ubuntu chroot** — no Linux rootfs, no loop mounts, no `busybox`.
+- **Zero Termux:API** — no `termux-usb` permission popup on every plug-in; catches BootROM in `<50 ms` via `--wait`.
+- **Magisk, KernelSU & APatch ready** — works on Android 7–15 with automatic SELinux execution check, `umask 0022`, `SIGINT` forwarding (`Ctrl+C`), and post-exit `chown` back to your Termux UID so files under `/sdcard/spdhost/` remain accessible to normal apps.
 
-## ⚠️ Disclaimer
+> Prefer a graphical app? The unified **Android App (`v2.0.0`)** supports both **No-Root** and **Root Direct USB** in a single APK — see the [top README](../README.md).
+> Need the unrooted Termux CLI? See [no-root/README.md](../no-root/README.md).
 
-> I'm not responsible for bricked devices, dead SD cards, thermonuclear war,
-> or you getting fired because the alarm app failed (like it did for me...).
-> Please do some research if you have any concerns about the features included
-> in the products you find here before flashing them!
->
-> **YOU** are choosing to make these modifications, and if you point the
-> finger at me for messing up your device, I will laugh at you.
->
-> Your warranty will be void if you tamper with any part of your device/software.
+## Warning
+
+Flashing the wrong FDL loader or partition image can brick the target phone. Always dump first, verify `meta/SHA256SUMS`, and double-check the chip and model before confirming any write.
 
 ## Requirements
 
-- A rooted phone
-- Termux
-- Internet connection
+- Rooted Android host phone (**Magisk**, **KernelSU**, or **APatch**)
+- **Termux** (F-Droid build recommended)
+- USB OTG adapter/cable
 
-## Setup
+## Quick Install (Termux)
 
-### 1. Set up the chroot
+Auto-detects `arm64` / `arm32`, downloads the latest static `spdhost` release zip, verifies `SHA256SUMS`, and unpacks into `~/spdhost-root-<arch>`:
 
-Follow the [Chroot tutorial](Chroot_tutorial.md) first.
-
-### 2. Update packages and install build tools
-
-```bash
-apt update && apt upgrade -y
+```sh
+curl -fsSL https://raw.githubusercontent.com/Seuj09/Spd_dump_termux/main/root/install-root.sh | bash
 ```
 
-Wait until it finishes, then install the drivers:
+Optional installer flags:
 
-```bash
-sudo apt-get install build-essential libusb-1.0-0-dev git wget curl unzip zip
-```
-
-### 3. Download and extract the tools
-
-```bash
-curl -L -O https://github.com/Seuj09/Spd_dump_termux/releases/download/Release/spreadtrum_flash_termux_arm64.zip
-unzip spreadtrum_flash_termux_arm64.zip
-cd spreadtrum_flash_termux
-```
-
-> The host binaries and scripts already ship with the executable bit set inside
-> the zip. If you ever need to re-set it:
->
-> ```bash
-> chmod +x spd_dump chsize gen_fdl1-dl gen_spl-unlock gen_spl-unlock-legacy \
->          pacextractor unpac menu.sh extrac.sh misc-fastbootd.bin misc-wipe.bin
-> ```
+- `--arch arm64|arm32` — override `uname -m`
+- `--tag v2.2.0` — install a specific release tag
+- `--zip FILE --sha256 HEX` — offline install from a local zip
+- `--dry-run` — show resolved arch/paths without modifying disk
 
 ## Usage
 
-Run the menu, then choose your phone and chipset. A menu will appear — choose
-the option you want:
+### 1. Probe root & SELinux access
 
-```bash
-./menu.sh
+```sh
+cd ~/spdhost-root-arm64   # or ~/spdhost-root-arm32
+./root/spdhost-root --probe
 ```
 
-## Limitations
+Expected output confirms your `su` provider (`Magisk`, `KernelSU`, or `APatch`), `root_uid=0`, and `selinux_exec=ok`.
 
-- **`spdfl` is not included.** It is a closed-source x86-64 binary with no
-  public source, so it cannot run on arm64. Use `./menu.sh` instead — the menu
-  drives `spd_dump` directly.
-- **`pacextractor` and `unpac` are still x86-64.** They have no public source,
-  so they could not be rebuilt for arm64. They are only used by `extrac.sh` for
-  PAC-archive extraction; the main flash/unlock flow does not depend on them.
-- **V35 device folders are empty.** The new tool's per-device directories ship
-  without `fdl*.bin` firmware, so device coverage is unchanged from the original
-  tool. If your device isn't listed, you'll need to supply its `fdl` firmware
-  yourself.
+### 2. Launch the Interactive Root Menu
 
-## Credits
+```sh
+cd ~/spdhost-root-arm64
+bash root/menu-root.sh
+```
 
-- **[TomKing062](https://github.com/TomKing062/CVE-2022-38694_unlock_bootloader)** —
-  the open-source CVE-2022-38694 unlock-bootloader toolchain, source of the
-  arm64 `spd_dump`, `chsize`, `gen_fdl1-dl`, `gen_spl-unlock`, and
-  `gen_spl-unlock-legacy` binaries and the unlock method.
-- **[Massatriof16](https://github.com/Massatriof16/recovery-collections)** —
-  the Spreadtrum Flash V35 tool, which provided the tool layout used here.
-- The **Spreadtrum/Unisoc reverse-engineering community** for the underlying
-  flashing research and `fdl` firmware.
+`root/menu-root.sh` starts the shared `spdhost v2.2.0` menu in **`root direct USB`** mode (`SPDHOST_MENU_RUNNER=root/spdhost-root`):
+
+- **Backup & Inspect:** `[1]` Dump partitions (timestamped `/sdcard/spdhost/dumps/<YYYYMMDD-HHMMSS>/`), `[4]` List partitions, `[9]` Backup Manager (browse dumps, verify `SHA256SUMS`, stage/flash single image, delete old dumps).
+- **Flash & Restore:** `[6]` Flash images from `/sdcard/spdhost/flash/`, `[7]` Restore a backup folder (timestamped picker + optional `SHA256SUMS` check + strict slot validation), `[8]` Repartition from XML.
+- **Diagnostics & Session Options (`[11]` or `[10]`):** `USB Bus Scan` (`usb-scan`), `Probe NAND ID` (`nand_id`), `Diag Auto-Kick -> BROM` (`--kick`), `Reconnect Stage Probe` (`--stage`), and persistent `--kick`/`--stage`/`rawdata` settings.
+
+### 3. Direct CLI via `root/spdhost-root`
+
+Every USB session automatically passes `--wait "${SPDHOST_ROOT_WAIT:-60}"` so you can start the command first and plug the powered-off target phone in holding its BROM keys:
+
+```sh
+# Scan connected USB devices (highlights 1782:4d00 BROM and 1782:4d03 Diag)
+./root/spdhost-root usb-scan
+
+# Ping BootROM (waits up to 60s by default; override with SPDHOST_ROOT_WAIT=120)
+./root/spdhost-root ping
+
+# Diag auto-kick (1782:4d03 -> 1782:4d00)
+./root/spdhost-root --kick ping
+
+# Dump active-slot images cleanly with automatic chown back to your UID
+./root/spdhost-root fdl fdl1.bin 0x65000800 fdl fdl2.bin 0x9efffe00 \
+    ops dump /sdcard/spdhost/dumps/manual --preset all_lite reset
+```
+
+## Storage Layout (`/sdcard/spdhost/`)
+
+When Termux shared storage is available (`termux-setup-storage`), dumps and flash inputs are strictly separated so `/sdcard/Download` is never cluttered:
+
+```text
+/sdcard/spdhost/
+├── dumps/
+│   └── 20261218-093000/     # timestamped backup + meta/SHA256SUMS
+├── flash/                   # place *.img / *.bin files to flash here
+├── unpac/                   # extracted .pac firmware output
+└── unlock/                  # bootloader unlock staging/backups
+```
+
+`root/spdhost-root` runs every root session with `umask 0022` and `chown -R`s all session dump/meta paths back to the calling Termux UID/GID on exit (including after `Ctrl+C`).

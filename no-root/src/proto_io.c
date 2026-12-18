@@ -3,12 +3,154 @@
 
 #include "proto_priv.h"
 #include "events.h"
+#include "util.h"
 
 #include <errno.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+
+/* Live single-line TTY progress bar on stderr. Active ONLY when stderr is a
+ * TTY AND --events is inactive (spd_ev_fd < 0), so pipes, CI, tests, and the
+ * Android APK event stream are 100% untouched. Respects NO_COLOR. */
+struct tty_bar {
+	int active;
+	int no_color;
+	int shown;
+	long long start_ms;
+	long long last_ms;
+	uint64_t total;
+};
+
+static void tty_bar_init(struct tty_bar *b, uint64_t total, int quiet, int dry)
+{
+	const char *nc;
+
+	memset(b, 0, sizeof(*b));
+	if (quiet || dry || spd_ev_fd >= 0 || total < 65536 || !isatty(STDERR_FILENO))
+		return;
+	nc = getenv("NO_COLOR");
+	b->active = 1;
+	b->no_color = (nc && nc[0]) ? 1 : 0;
+	b->start_ms = spd_mono_ms();
+	b->total = total;
+}
+
+static void tty_bar_render(struct tty_bar *b, uint64_t done, long long now)
+{
+	char bar[16 * 3 + 1];
+	char eta_str[24];
+	double unit_div, done_u, tot_u, elapsed_s, mbps = 0.0;
+	const char *unit_name;
+	unsigned pct, filled, k;
+	size_t bo = 0;
+
+	if (done > b->total)
+		done = b->total;
+	pct = b->total ? (unsigned)((done * 100ull) / b->total) : 100u;
+	if (pct > 100u)
+		pct = 100u;
+	filled = (pct * 16u) / 100u;
+	if (filled > 16u)
+		filled = 16u;
+
+	if (b->no_color) {
+		for (k = 0; k < 16u; k++)
+			bar[bo++] = k < filled ? '#' : '.';
+	} else {
+		for (k = 0; k < 16u; k++) {
+			const char *g = k < filled ? "\xe2\x96\x88" : "\xe2\x96\x91";
+			bar[bo++] = g[0];
+			bar[bo++] = g[1];
+			bar[bo++] = g[2];
+		}
+	}
+	bar[bo] = 0;
+
+	if (b->total >= (1ull << 30)) {
+		unit_div = (double)(1ull << 30);
+		unit_name = "GiB";
+	} else if (b->total >= (1ull << 20)) {
+		unit_div = (double)(1ull << 20);
+		unit_name = "MiB";
+	} else {
+		unit_div = 1024.0;
+		unit_name = "KiB";
+	}
+	done_u = (double)done / unit_div;
+	tot_u = (double)b->total / unit_div;
+
+	elapsed_s = (double)(now - b->start_ms) / 1000.0;
+	if (elapsed_s >= 0.05 && done > 0)
+		mbps = ((double)done / (1024.0 * 1024.0)) / elapsed_s;
+
+	if (done >= b->total) {
+		snprintf(eta_str, sizeof(eta_str), "0s");
+	} else if (mbps > 0.001) {
+		double bps = (double)done / elapsed_s;
+		unsigned long long eta = (unsigned long long)(((double)(b->total - done) / bps) + 0.5);
+		if (eta < 60ull)
+			snprintf(eta_str, sizeof(eta_str), "%llus", eta);
+		else if (eta < 3600ull)
+			snprintf(eta_str, sizeof(eta_str), "%llum%02llus", eta / 60ull, eta % 60ull);
+		else
+			snprintf(eta_str, sizeof(eta_str), "%lluh%02llum", eta / 3600ull, (eta % 3600ull) / 60ull);
+	} else {
+		snprintf(eta_str, sizeof(eta_str), "--");
+	}
+
+	if (b->no_color) {
+		fprintf(stderr, "\r[%s] %3u%% | %.1f/%.1f %s | %.1f MB/s | ETA %s   ",
+			bar, pct, done_u, tot_u, unit_name, mbps, eta_str);
+	} else {
+		fprintf(stderr, "\r\033[36m[%s]\033[0m %3u%% \033[2m\xc2\xb7\033[0m %.1f/%.1f %s"
+			" \033[2m\xc2\xb7\033[0m %.1f MB/s \033[2m\xc2\xb7\033[0m ETA %s\033[K",
+			bar, pct, done_u, tot_u, unit_name, mbps, eta_str);
+	}
+	fflush(stderr);
+}
+
+static void tty_bar_update(struct tty_bar *b, uint64_t done)
+{
+	long long now;
+
+	if (!b->active)
+		return;
+	now = spd_mono_ms();
+	if (done < b->total && b->shown && (now - b->last_ms) < 100)
+		return;
+	b->last_ms = now;
+	b->shown = 1;
+	tty_bar_render(b, done, now);
+}
+
+static void tty_bar_clear(struct tty_bar *b)
+{
+	if (!b->active || !b->shown)
+		return;
+	if (b->no_color)
+		fprintf(stderr, "\r%78s\r", "");
+	else
+		fprintf(stderr, "\r\033[K");
+	fflush(stderr);
+	b->shown = 0;
+}
+
+static void tty_bar_finish(struct tty_bar *b, uint64_t done, int ok)
+{
+	if (!b->active || !b->shown)
+		return;
+	if (ok && done >= b->total) {
+		tty_bar_render(b, b->total, spd_mono_ms());
+		fputc('\n', stderr);
+		fflush(stderr);
+		b->shown = 0;
+	} else {
+		tty_bar_clear(b);
+	}
+}
 
 int spd_put_name(uint8_t *dst, size_t nchars, const char *name)
 {
@@ -53,6 +195,7 @@ int spd_read_part_q(struct spd *io, const char *name, uint64_t offset, uint64_t 
 	int mode64;
 	int step = io->step;
 	int bad = 0;
+	struct tty_bar bar;
 
 	if (offset > UINT64_MAX - size) {
 		fprintf(stderr, "read range wraps\n");
@@ -78,9 +221,11 @@ int spd_read_part_q(struct spd *io, const char *name, uint64_t offset, uint64_t 
 		return -1;
 	}
 
+	tty_bar_init(&bar, size, quiet, io->dry);
 	while (done < size) {
 		uint8_t req[12];
 		if (spd_interrupted) {
+			tty_bar_clear(&bar);
 			if (fo)
 				fclose(fo);
 			fprintf(stderr, "interrupted; stopped read at %llu of %llu bytes (%s left as-is)\n",
@@ -100,36 +245,50 @@ int spd_read_part_q(struct spd *io, const char *name, uint64_t offset, uint64_t 
 		wr32le(req + 4, (uint32_t)pos);
 		wr32le(req + 8, (uint32_t)(pos >> 32));
 		spd_encode(io, BSL_CMD_READ_MIDST, req, mode64 ? 12 : 8);
-		if (spd_send(io) < 0)
+		if (spd_send(io) < 0) {
+			tty_bar_clear(&bar);
 			spd_die("send failed during read");
+		}
 		{
 			int got = spd_recv(io, io->usb.timeout_ms);
-			if (got == 0)
+			if (got == 0) {
+				tty_bar_clear(&bar);
 				spd_die("timeout during read");
-			if (got < 0)
+			}
+			if (got < 0) {
+				tty_bar_clear(&bar);
 				spd_die("device reset during read; this read was not resumed");
+			}
 		}
 		t = spd_type(io);
 		if (t != BSL_REP_READ_FLASH) {
 			/* spd_dump: "unexpected response", break, then READ_END. */
+			tty_bar_clear(&bar);
 			fprintf(stderr, "read %s: response 0x%04x at offset %llu\n", name, t,
 				(unsigned long long)pos);
 			bad = 1;
 			break;
 		}
 		p = spd_payload(io, &plen);
-		if (plen > n)
+		if (plen > n) {
+			tty_bar_clear(&bar);
 			spd_die("device returned more than requested");
-		if (fo && fwrite(p, 1, plen, fo) != plen)
+		}
+		if (fo && fwrite(p, 1, plen, fo) != plen) {
+			tty_bar_clear(&bar);
 			spd_die("write failed");
+		}
 		if (mem)
 			memcpy(mem + done, p, plen);
 		done += plen;
-		if (!quiet)
+		if (!quiet) {
 			SPD_EV_PROGRESS("read", name, done, size, &ev_last);
+			tty_bar_update(&bar, done);
+		}
 		if (plen != n)
 			break;
 	}
+	tty_bar_finish(&bar, done, !bad && done == size);
 	if (fo && fclose(fo) != 0) {
 		fprintf(stderr, "close %s: %s\n", out_path, strerror(errno));
 		bad = 1;
@@ -416,12 +575,14 @@ static int raw_read_core(struct spd *io, uint32_t addr, uint32_t offset, uint64_
 	uint64_t done = 0;
 	int step = io->step;
 	int bad = 0;
+	struct tty_bar bar;
 
 	fo = fopen(out_path, "wb");
 	if (!fo) {
 		fprintf(stderr, "open %s: %s\n", out_path, strerror(errno));
 		return -1;
 	}
+	tty_bar_init(&bar, size, 0, io->dry);
 	while (done < size) {
 		uint8_t req[12];
 		uint64_t left = size - done;
@@ -431,6 +592,7 @@ static int raw_read_core(struct spd *io, uint32_t addr, uint32_t offset, uint64_
 		int got;
 
 		if (spd_interrupted) {
+			tty_bar_clear(&bar);
 			fclose(fo);
 			fprintf(stderr, "interrupted; stopped %s at %llu of %llu bytes (%s left as-is)\n",
 				what, (unsigned long long)done, (unsigned long long)size, out_path);
@@ -446,30 +608,43 @@ static int raw_read_core(struct spd *io, uint32_t addr, uint32_t offset, uint64_
 		wr32be(req + 4, n);
 		wr32be(req + 8, mem_mode ? 0 : offset + (uint32_t)done);
 		spd_encode(io, BSL_CMD_READ_FLASH, req, 12);
-		if (spd_send(io) < 0)
+		if (spd_send(io) < 0) {
+			tty_bar_clear(&bar);
 			spd_die("send failed during read");
+		}
 		got = spd_recv(io, io->usb.timeout_ms);
-		if (got == 0)
+		if (got == 0) {
+			tty_bar_clear(&bar);
 			spd_die("timeout during read");
-		if (got < 0)
+		}
+		if (got < 0) {
+			tty_bar_clear(&bar);
 			spd_die("device reset during read; this read was not resumed");
+		}
 		t = spd_type(io);
 		if (t != BSL_REP_READ_FLASH) {
 			/* spd_dump prints "unexpected response" and breaks. */
+			tty_bar_clear(&bar);
 			fprintf(stderr, "%s: response 0x%04x at 0x%08x+%llu\n", what, t, addr,
 				(unsigned long long)(offset + done));
 			bad = 1;
 			break;
 		}
 		p = spd_payload(io, &plen);
-		if (plen > n)
+		if (plen > n) {
+			tty_bar_clear(&bar);
 			spd_die("device returned more than requested");
-		if (fwrite(p, 1, plen, fo) != plen)
+		}
+		if (fwrite(p, 1, plen, fo) != plen) {
+			tty_bar_clear(&bar);
 			spd_die("write failed");
+		}
 		done += plen;
+		tty_bar_update(&bar, done);
 		if (plen != n)
 			break; /* short read: the device has no more to give here */
 	}
+	tty_bar_finish(&bar, done, !bad && done == size);
 	if (fclose(fo) != 0) {
 		fprintf(stderr, "close %s: %s\n", out_path, strerror(errno));
 		bad = 1;
@@ -541,10 +716,11 @@ const struct spd_src_hooks *spd_src_hooks;
 int spd_write_part(struct spd *io, const char *name, const char *path)
 {
 	FILE *fi;
-	uint64_t len, off, ev_last = 0;
+	uint64_t len, off = 0, ev_last = 0;
 	int step = io->step;
 	int chunk_ms = io->usb.timeout_ms > 15000 ? io->usb.timeout_ms : 15000;
 	int src = -1; /* P0-4: confirm-plan source handle */
+	struct tty_bar bar;
 
 	if (spd_src_hooks) {
 		fi = spd_src_hooks->open(path, &src);
@@ -598,6 +774,7 @@ int spd_write_part(struct spd *io, const char *name, const char *path)
 		fclose(fi);
 		return -1;
 	}
+	tty_bar_init(&bar, len, 0, io->dry);
 	if (io->rawdata_mode > 0 && io->da_rawdata > 0 && !io->sprd4) {
 		size_t raw_step = io->da_flush_size ? ((size_t)io->da_flush_size << 10) : (size_t)step;
 		uint8_t *rawbuf;
@@ -620,6 +797,7 @@ int spd_write_part(struct spd *io, const char *name, const char *path)
 				uint64_t left = len - off;
 				size_t n = left > (uint64_t)raw_step ? raw_step : (size_t)left;
 				if (spd_interrupted) {
+					tty_bar_clear(&bar);
 					free(rawbuf);
 					fclose(fi);
 					fprintf(stderr, "interrupted; stopped write at %llu of %llu bytes into '%s'"
@@ -641,14 +819,17 @@ int spd_write_part(struct spd *io, const char *name, const char *path)
 							io->rawdata_mode = 0;
 							goto fallback_write;
 						}
+						tty_bar_clear(&bar);
 						fclose(fi);
 						spd_encode(io, BSL_CMD_END_DATA, NULL, 0);
 						(void)spd_wait_ack_timeout(io, chunk_ms, 1);
 						return -1;
 					}
 				}
-				if (fread(rawbuf, 1, n, fi) != n)
+				if (fread(rawbuf, 1, n, fi) != n) {
+					tty_bar_clear(&bar);
 					spd_die("short read");
+				}
 				if (src >= 0)
 					spd_src_hooks->update(src, rawbuf, n);
 				io->enc_len = 0;
@@ -657,21 +838,25 @@ int spd_write_part(struct spd *io, const char *name, const char *path)
 					fflush(stdout);
 					io->last_type = BSL_CMD_MIDST_DATA;
 				} else if (spd_usb_bulk_send(&io->usb, rawbuf, (int)n) < 0) {
+					tty_bar_clear(&bar);
 					free(rawbuf);
 					spd_die("send failed during rawdata write");
 				}
 				{
 					int got = spd_recv_once(io, chunk_ms);
 					if (got == 0) {
+						tty_bar_clear(&bar);
 						free(rawbuf);
 						spd_die("timeout during write");
 					}
 					if (got < 0) {
+						tty_bar_clear(&bar);
 						free(rawbuf);
 						spd_die("device reset during write; this write was not resumed");
 					}
 				}
 				if (spd_type(io) != BSL_REP_ACK) {
+					tty_bar_clear(&bar);
 					fprintf(stderr, "write response 0x%04x at offset %llu\n",
 						spd_type(io), (unsigned long long)off);
 					free(rawbuf);
@@ -682,6 +867,7 @@ int spd_write_part(struct spd *io, const char *name, const char *path)
 				}
 				off += n;
 				SPD_EV_PROGRESS("write", name, off, len, &ev_last);
+				tty_bar_update(&bar, off);
 			}
 			free(rawbuf);
 			goto write_end_data;
@@ -692,6 +878,7 @@ fallback_write:
 		uint64_t left = len - off;
 		size_t n = left > (uint64_t)step ? (size_t)step : (size_t)left;
 		if (spd_interrupted) {
+			tty_bar_clear(&bar);
 			fclose(fi);
 			fprintf(stderr, "interrupted; stopped write at %llu of %llu bytes into '%s'"
 				" (partition is now incomplete)\n",
@@ -700,22 +887,31 @@ fallback_write:
 			(void)spd_wait_ack_timeout(io, chunk_ms, 1);
 			return -1;
 		}
-		if (fread(io->temp, 1, n, fi) != n)
+		if (fread(io->temp, 1, n, fi) != n) {
+			tty_bar_clear(&bar);
 			spd_die("short read");
+		}
 		if (src >= 0)
 			spd_src_hooks->update(src, io->temp, n);
 		spd_encode(io, BSL_CMD_MIDST_DATA, io->temp, n);
-		if (spd_send(io) < 0)
+		if (spd_send(io) < 0) {
+			tty_bar_clear(&bar);
 			spd_die("send failed during write");
+		}
 		{
 			int got = spd_recv(io, chunk_ms);
-			if (got == 0)
+			if (got == 0) {
+				tty_bar_clear(&bar);
 				spd_die("timeout during write");
-			if (got < 0)
+			}
+			if (got < 0) {
+				tty_bar_clear(&bar);
 				spd_die("device reset during write; this write was not resumed");
+			}
 		}
 		if (spd_type(io) != BSL_REP_ACK) {
 			/* Break like spd_dump's load_partition, still send END_DATA, then fail. */
+			tty_bar_clear(&bar);
 			fprintf(stderr, "write response 0x%04x at offset %llu\n",
 				spd_type(io), (unsigned long long)off);
 			fclose(fi);
@@ -725,8 +921,10 @@ fallback_write:
 		}
 		off += n;
 		SPD_EV_PROGRESS("write", name, off, len, &ev_last);
+		tty_bar_update(&bar, off);
 	}
 write_end_data:
+	tty_bar_finish(&bar, off, off == len);
 	fclose(fi);
 	spd_encode(io, BSL_CMD_END_DATA, NULL, 0);
 	/* END_DATA still goes out (the loader is not left mid-transfer),
@@ -743,9 +941,10 @@ write_end_data:
 
 int spd_write_part_buf(struct spd *io, const char *name, const uint8_t *buf, size_t len)
 {
-	uint64_t off, ev_last = 0;
+	uint64_t off = 0, ev_last = 0;
 	int step = io->step;
 	int chunk_ms = io->usb.timeout_ms > 15000 ? io->usb.timeout_ms : 15000;
+	struct tty_bar bar;
 
 	if (!buf) {
 		fprintf(stderr, "write-part-buf: null buffer\n");
@@ -765,10 +964,12 @@ int spd_write_part_buf(struct spd *io, const char *name, const uint8_t *buf, siz
 		 * when the loader refuses the START. */
 		return -1;
 	}
+	tty_bar_init(&bar, (uint64_t)len, 0, io->dry);
 	for (off = 0; off < (uint64_t)len; ) {
 		uint64_t left = (uint64_t)len - off;
 		size_t n = left > (uint64_t)step ? (size_t)step : (size_t)left;
 		if (spd_interrupted) {
+			tty_bar_clear(&bar);
 			fprintf(stderr, "interrupted; stopped write at %llu of %llu bytes into '%s'"
 				" (partition is now incomplete)\n",
 				(unsigned long long)off, (unsigned long long)len, name);
@@ -777,16 +978,23 @@ int spd_write_part_buf(struct spd *io, const char *name, const uint8_t *buf, siz
 			return -1;
 		}
 		spd_encode(io, BSL_CMD_MIDST_DATA, buf + off, n);
-		if (spd_send(io) < 0)
+		if (spd_send(io) < 0) {
+			tty_bar_clear(&bar);
 			spd_die("send failed during write");
+		}
 		{
 			int got = spd_recv(io, chunk_ms);
-			if (got == 0)
+			if (got == 0) {
+				tty_bar_clear(&bar);
 				spd_die("timeout during write");
-			if (got < 0)
+			}
+			if (got < 0) {
+				tty_bar_clear(&bar);
 				spd_die("device reset during write; this write was not resumed");
+			}
 		}
 		if (spd_type(io) != BSL_REP_ACK) {
+			tty_bar_clear(&bar);
 			fprintf(stderr, "write response 0x%04x at offset %llu\n",
 				spd_type(io), (unsigned long long)off);
 			spd_encode(io, BSL_CMD_END_DATA, NULL, 0);
@@ -795,7 +1003,9 @@ int spd_write_part_buf(struct spd *io, const char *name, const uint8_t *buf, siz
 		}
 		off += n;
 		SPD_EV_PROGRESS("write", name, off, (uint64_t)len, &ev_last);
+		tty_bar_update(&bar, off);
 	}
+	tty_bar_finish(&bar, off, off == (uint64_t)len);
 	spd_encode(io, BSL_CMD_END_DATA, NULL, 0);
 	if (spd_wait_ack_timeout(io, chunk_ms, 0)) {
 		return -1;

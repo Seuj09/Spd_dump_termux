@@ -44,13 +44,13 @@ class V12FeaturesTest {
         assertTrue(unplug.contains("disconnected", ignoreCase = true))
     }
 
-    @Test fun changelogHasLatest140AndHistory() {
+    @Test fun changelogHasLatest200AndHistory() {
         val latest = AppChangelog.latest()
-        assertEquals("1.4.0", latest.versionName)
-        assertEquals(10400, latest.versionCode)
+        assertEquals("2.0.0", latest.versionName)
+        assertEquals(20000, latest.versionCode)
         assertTrue(latest.entries.isNotEmpty())
         assertTrue(latest.items.isNotEmpty())
-        assertTrue(AppChangelog.releases.size >= 6)
+        assertTrue(AppChangelog.releases.size >= 7)
     }
 
     @Test fun unlockLockStatusDecodesLockedAndUnlockedBlobs() {

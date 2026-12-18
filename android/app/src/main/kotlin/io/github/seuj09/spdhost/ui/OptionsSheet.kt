@@ -33,8 +33,14 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import io.github.seuj09.spdhost.engine.HexMode
+import io.github.seuj09.spdhost.engine.KickMode
+import io.github.seuj09.spdhost.engine.ReconnectStage
 import io.github.seuj09.spdhost.engine.SessionArgs
 import io.github.seuj09.spdhost.engine.SessionOptions
+import io.github.seuj09.spdhost.engine.TransportMode
+
+private val ROOT_WAIT_PRESETS = listOf(15, 30, 60, 120)
+private val RAWDATA_PRESETS = listOf(0 to "Off", 1 to "Mode 1", 2 to "Mode 2")
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -43,7 +49,9 @@ fun OptionsSheet(
     onUpdate: ((SessionOptions) -> SessionOptions) -> Unit,
     onReset: () -> Unit,
     onDismiss: () -> Unit,
+    onRootSelected: () -> Unit = {},
 ) {
+    val sem = LocalSpdhostColors.current
     val shapes = LocalGlassShapes.current
     val focusManager = LocalFocusManager.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -51,6 +59,9 @@ fun OptionsSheet(
     val parsedTimeout = timeoutText.trim().toIntOrNull()
     val timeoutError = parsedTimeout == null ||
         parsedTimeout !in SessionOptions.MIN_TIMEOUT_MS..SessionOptions.MAX_TIMEOUT_MS
+    var kickToText by rememberSaveable { mutableStateOf(options.kickToMode.toString()) }
+    val parsedKickTo = kickToText.trim().toIntOrNull()
+    val kickToError = parsedKickTo == null || parsedKickTo !in 0..127
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -82,7 +93,125 @@ fun OptionsSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            // 1. Hex stub mode
+            // 1. USB Transport
+            GlassSectionLabel("USB Transport")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                TransportMode.entries.forEach { mode ->
+                    GlassChip(
+                        selected = options.transportMode == mode,
+                        onClick = {
+                            if (options.transportMode != mode) {
+                                onUpdate { it.copy(transportMode = mode) }
+                                if (mode == TransportMode.ROOT_DIRECT) onRootSelected()
+                            }
+                        },
+                        label = mode.label,
+                    )
+                }
+            }
+            Text(
+                options.transportMode.subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (options.transportMode == TransportMode.ROOT_DIRECT) {
+                Text("Root Wait Timeout (--wait)", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ROOT_WAIT_PRESETS.forEach { sec ->
+                        GlassChip(
+                            selected = options.rootWaitSec == sec,
+                            onClick = { onUpdate { it.copy(rootWaitSec = sec) } },
+                            label = "${sec}s",
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+
+            // 2. Connection Recovery
+            GlassSectionLabel("Connection Recovery")
+            Text("Diag Auto-Kick", style = MaterialTheme.typography.labelLarge)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                KickMode.entries.forEach { mode ->
+                    GlassChip(
+                        selected = options.kickMode == mode,
+                        onClick = { onUpdate { it.copy(kickMode = mode) } },
+                        label = mode.label,
+                    )
+                }
+            }
+            Text(
+                options.kickMode.subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (options.kickMode == KickMode.BOOTMODE) {
+                GlassTextField(
+                    value = kickToText,
+                    onValueChange = { raw ->
+                        kickToText = raw
+                        raw.trim().toIntOrNull()?.takeIf { it in 0..127 }?.let { valid ->
+                            onUpdate { it.copy(kickToMode = valid) }
+                        }
+                    },
+                    label = "Bootmode value (--kickto 0..127)",
+                    placeholder = "2",
+                    singleLine = true,
+                    isError = kickToError,
+                    supportingText = if (kickToError) "Enter an integer between 0 and 127" else null,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                )
+            }
+            if (options.kickMode != KickMode.OFF && options.transportMode == TransportMode.NO_ROOT) {
+                GlassBanner(accent = sem.info) {
+                    Text(
+                        "No-Root note: re-enumeration (4d03 -> 4d00) requires tapping Allow on the second Android USB prompt. Root USB switches without prompts.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+
+            Text("Reconnect Stage (--stage)", style = MaterialTheme.typography.labelLarge)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ReconnectStage.entries.forEach { st ->
+                    GlassChip(
+                        selected = options.reconnectStage == st,
+                        onClick = { onUpdate { it.copy(reconnectStage = st) } },
+                        label = st.label,
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+
+            // 3. Fast Flash (Opt-in)
+            GlassSectionLabel("Fast Flash (Opt-in)")
+            Text("Rawdata Write", style = MaterialTheme.typography.labelLarge)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                RAWDATA_PRESETS.forEach { (mode, label) ->
+                    GlassChip(
+                        selected = options.rawdataMode == mode,
+                        onClick = { onUpdate { it.copy(rawdataMode = mode) } },
+                        label = label,
+                    )
+                }
+            }
+            Text(
+                "Requires FDL2 rawdata support; turn off if writes stall.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+
+            // 4. Hex stub mode
             Text("No-Verify Stub (exec_addr)", style = MaterialTheme.typography.labelLarge)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 HexMode.entries.forEach { mode ->
@@ -180,10 +309,10 @@ fun OptionsSheet(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
 
-            // 5. Default ending
-            Text("Default Post-Session Ending", style = MaterialTheme.typography.labelLarge)
+            // 5. Default read-only ending (strictly Reset / Power Off)
+            Text("Default Post-Session Ending (Read-Only)", style = MaterialTheme.typography.labelLarge)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                SessionArgs.Ending.entries.forEach { en ->
+                SessionArgs.Ending.entries.filterNot { it.writeOnly }.forEach { en ->
                     GlassChip(
                         selected = options.ending == en,
                         onClick = { onUpdate { it.copy(ending = en) } },
@@ -197,6 +326,7 @@ fun OptionsSheet(
                 onClick = {
                     onReset()
                     timeoutText = SessionOptions.DEFAULT_TIMEOUT_MS.toString()
+                    kickToText = "2"
                 },
                 modifier = Modifier.fillMaxWidth(),
             ) {

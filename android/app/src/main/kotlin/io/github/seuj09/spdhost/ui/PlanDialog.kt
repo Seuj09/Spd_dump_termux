@@ -53,6 +53,7 @@ fun PlanDialog(
     pending: PendingPlan,
     usb: UsbState,
     engineRunning: Boolean,
+    isRootMode: Boolean = false,
     onApproveAndRun: (PendingPlan) -> Unit,
     onArmAndRun: (PendingPlan) -> Unit,
     onDismiss: () -> Unit,
@@ -77,7 +78,7 @@ fun PlanDialog(
     val gateTrim = typedGate.trim()
     val gateSatisfied = !plan.isDangerous || gateTrim.equals("dangerous", ignoreCase = true)
     val gateHasError = plan.isDangerous && gateTrim.isNotEmpty() && !gateSatisfied
-    val canApproveNow = !expired && gateSatisfied && !engineRunning && usb is UsbState.Opened
+    val canApproveNow = !expired && gateSatisfied && !engineRunning && (isRootMode || usb is UsbState.Opened)
     val canArm = !expired && gateSatisfied && !engineRunning
 
     val modalAccent = if (plan.isDangerous) sem.danger else MaterialTheme.colorScheme.primary
@@ -305,7 +306,17 @@ fun PlanDialog(
         ) {
             val primaryAccent = if (plan.isDangerous) sem.danger else MaterialTheme.colorScheme.primary
             val primaryFg = if (plan.isDangerous) sem.onDanger else MaterialTheme.colorScheme.onPrimary
-            if (usb is UsbState.Opened) {
+            if (isRootMode) {
+                GlassButton(
+                    onClick = { onApproveAndRun(pending) },
+                    enabled = canApproveNow,
+                    accent = primaryAccent,
+                    contentColor = primaryFg,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Wait & Run (Root)", fontWeight = FontWeight.Bold)
+                }
+            } else if (usb is UsbState.Opened) {
                 GlassButton(
                     onClick = { onApproveAndRun(pending) },
                     enabled = canApproveNow,
@@ -331,7 +342,7 @@ fun PlanDialog(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (usb is UsbState.Opened) {
+                if (!isRootMode && usb is UsbState.Opened) {
                     GlassOutlinedButton(
                         onClick = { onArmAndRun(pending) },
                         enabled = canArm,

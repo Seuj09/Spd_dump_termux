@@ -17,8 +17,29 @@ enum class HexMode(val label: String, val subtitle: String) {
     NONE("No stub", "Skip exec_addr (unlocked / signed FDLs)"),
 }
 
+/** USB transport backend: No-Root (default, zero unsolicited su popups) or opt-in Root Direct USB. */
+enum class TransportMode(val label: String, val subtitle: String) {
+    NO_ROOT("No-Root", "Android UsbManager FD"),
+    ROOT_DIRECT("Root USB", "Direct su + /dev/bus/usb"),
+}
+
+/** Optional Diag-mode (1782:4d03) kick before BROM handshake. */
+enum class KickMode(val label: String, val subtitle: String) {
+    OFF("Off", "Normal BROM plug-in"),
+    DIAG_BROM("Diag -> BROM", "Send --kick on 1782:4d03"),
+    BOOTMODE("Bootmode", "Send --kickto mode"),
+}
+
+/** Optional reconnect stage probe (--stage [1|2]) for an already-running BROM/FDL1/FDL2 phone. */
+enum class ReconnectStage(val label: String, val flagValue: String?) {
+    OFF("Off", null),
+    AUTO("Auto", ""),
+    FDL1("FDL1", "1"),
+    FDL2("FDL2", "2"),
+}
+
 /**
- * Persisted compatibility & session options (Android App v1.0.0).
+ * Persisted compatibility & session options (Android App v2.0.0).
  * All default values match E2 golden argv traces with zero extra flags.
  */
 data class SessionOptions(
@@ -31,6 +52,13 @@ data class SessionOptions(
     /** CLI default is keep_charge=1; only false emits explicit `keep_charge 0`. */
     val keepCharge: Boolean = true,
     val ending: SessionArgs.Ending = SessionArgs.Ending.RESET,
+    val transportMode: TransportMode = TransportMode.NO_ROOT,
+    val rootWaitSec: Int = DEFAULT_ROOT_WAIT_SEC,
+    val kickMode: KickMode = KickMode.OFF,
+    val kickToMode: Int = DEFAULT_KICK_TO_MODE,
+    val reconnectStage: ReconnectStage = ReconnectStage.OFF,
+    val rawdataMode: Int = 0,
+    val flashEnding: SessionArgs.Ending = SessionArgs.Ending.RESET,
 ) {
     val isDefaultTransport: Boolean
         get() = hexMode == HexMode.PRIMARY &&
@@ -38,16 +66,27 @@ data class SessionOptions(
             !noLineState &&
             timeoutMs == DEFAULT_TIMEOUT_MS &&
             stepBytes == 0 &&
-            keepCharge
+            keepCharge &&
+            transportMode == TransportMode.NO_ROOT &&
+            kickMode == KickMode.OFF &&
+            reconnectStage == ReconnectStage.OFF &&
+            rawdataMode == 0
 
     fun activeOverridesSummary(): String? {
         val parts = ArrayList<String>()
+        if (transportMode == TransportMode.ROOT_DIRECT) parts += "root-usb(${rootWaitSec}s)"
         if (hexMode != HexMode.PRIMARY) parts += "stub=${hexMode.name.lowercase(Locale.US)}"
         if (execAddr2 && hexMode != HexMode.NONE) parts += "exec_addr2"
         if (noLineState) parts += "no-line-state"
         if (timeoutMs != DEFAULT_TIMEOUT_MS) parts += "timeout=${timeoutMs}ms"
         if (stepBytes > 0) parts += "step=${stepBytes / 1024}K"
         if (!keepCharge) parts += "keep_charge=0"
+        if (kickMode == KickMode.DIAG_BROM) parts += "kick"
+        if (kickMode == KickMode.BOOTMODE) parts += "kickto=$kickToMode"
+        if (reconnectStage != ReconnectStage.OFF) {
+            parts += if (reconnectStage.flagValue.isNullOrEmpty()) "stage=auto" else "stage=${reconnectStage.flagValue}"
+        }
+        if (rawdataMode in 1..MAX_RAWDATA_MODE) parts += "rawdata=$rawdataMode"
         return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
     }
 
@@ -57,11 +96,26 @@ data class SessionOptions(
         const val MAX_TIMEOUT_MS = 600_000
         const val MIN_STEP_BYTES = 2048
         const val MAX_STEP_BYTES = 0xf800 // 63488, max multiple of 0x800 accepted by CLI
+        const val DEFAULT_ROOT_WAIT_SEC = 60
+        const val MIN_ROOT_WAIT_SEC = 5
+        const val MAX_ROOT_WAIT_SEC = 300
+        const val DEFAULT_KICK_TO_MODE = 2
+        const val MIN_KICK_TO_MODE = 0
+        const val MAX_KICK_TO_MODE = 127
+        const val MIN_RAWDATA_MODE = 0
+        const val MAX_RAWDATA_MODE = 2
 
         val TIMEOUT_PRESETS = listOf(1500, 3000, 5000, 10_000, 30_000)
         val STEP_PRESETS = listOf(0, 2048, 4096, 8192, 16384, 32768, 0xf800)
+        val ROOT_WAIT_PRESETS = listOf(15, 30, 60, 120)
 
         fun clampTimeout(ms: Int): Int = ms.coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
+
+        fun clampRootWait(sec: Int): Int = sec.coerceIn(MIN_ROOT_WAIT_SEC, MAX_ROOT_WAIT_SEC)
+
+        fun clampKickToMode(mode: Int): Int = mode.coerceIn(MIN_KICK_TO_MODE, MAX_KICK_TO_MODE)
+
+        fun clampRawdataMode(mode: Int): Int = mode.coerceIn(MIN_RAWDATA_MODE, MAX_RAWDATA_MODE)
 
         fun isValidStep(bytes: Int): Boolean =
             bytes == 0 || (bytes in MIN_STEP_BYTES..MAX_STEP_BYTES && bytes % MIN_STEP_BYTES == 0)
@@ -94,6 +148,10 @@ class SessionOptionsRepo(private val ctx: Context) {
     private fun normalize(o: SessionOptions): SessionOptions = o.copy(
         timeoutMs = SessionOptions.clampTimeout(o.timeoutMs),
         stepBytes = SessionOptions.sanitizeStep(o.stepBytes),
+        ending = if (o.ending.writeOnly) SessionArgs.Ending.RESET else o.ending,
+        rootWaitSec = SessionOptions.clampRootWait(o.rootWaitSec),
+        kickToMode = SessionOptions.clampKickToMode(o.kickToMode),
+        rawdataMode = SessionOptions.clampRawdataMode(o.rawdataMode),
     )
 
     private fun load(): SessionOptions {
@@ -101,6 +159,18 @@ class SessionOptionsRepo(private val ctx: Context) {
             .getOrDefault(HexMode.PRIMARY)
         val end = runCatching { SessionArgs.Ending.valueOf(prefs.getString(KEY_ENDING, SessionArgs.Ending.RESET.name)!!) }
             .getOrDefault(SessionArgs.Ending.RESET)
+        val transport = runCatching {
+            TransportMode.valueOf(prefs.getString(KEY_TRANSPORT_MODE, TransportMode.NO_ROOT.name)!!)
+        }.getOrDefault(TransportMode.NO_ROOT)
+        val kick = runCatching {
+            KickMode.valueOf(prefs.getString(KEY_KICK_MODE, KickMode.OFF.name)!!)
+        }.getOrDefault(KickMode.OFF)
+        val stage = runCatching {
+            ReconnectStage.valueOf(prefs.getString(KEY_RECONNECT_STAGE, ReconnectStage.OFF.name)!!)
+        }.getOrDefault(ReconnectStage.OFF)
+        val flashEnd = runCatching {
+            SessionArgs.Ending.valueOf(prefs.getString(KEY_FLASH_ENDING, SessionArgs.Ending.RESET.name)!!)
+        }.getOrDefault(SessionArgs.Ending.RESET)
         return normalize(
             SessionOptions(
                 hexMode = hex,
@@ -110,6 +180,13 @@ class SessionOptionsRepo(private val ctx: Context) {
                 stepBytes = prefs.getInt(KEY_STEP_BYTES, 0),
                 keepCharge = prefs.getBoolean(KEY_KEEP_CHARGE, true),
                 ending = end,
+                transportMode = transport,
+                rootWaitSec = prefs.getInt(KEY_ROOT_WAIT_SEC, SessionOptions.DEFAULT_ROOT_WAIT_SEC),
+                kickMode = kick,
+                kickToMode = prefs.getInt(KEY_KICK_TO_MODE, SessionOptions.DEFAULT_KICK_TO_MODE),
+                reconnectStage = stage,
+                rawdataMode = prefs.getInt(KEY_RAWDATA_MODE, 0),
+                flashEnding = flashEnd,
             )
         )
     }
@@ -123,6 +200,13 @@ class SessionOptionsRepo(private val ctx: Context) {
             .putInt(KEY_STEP_BYTES, o.stepBytes)
             .putBoolean(KEY_KEEP_CHARGE, o.keepCharge)
             .putString(KEY_ENDING, o.ending.name)
+            .putString(KEY_TRANSPORT_MODE, o.transportMode.name)
+            .putInt(KEY_ROOT_WAIT_SEC, o.rootWaitSec)
+            .putString(KEY_KICK_MODE, o.kickMode.name)
+            .putInt(KEY_KICK_TO_MODE, o.kickToMode)
+            .putString(KEY_RECONNECT_STAGE, o.reconnectStage.name)
+            .putInt(KEY_RAWDATA_MODE, o.rawdataMode)
+            .putString(KEY_FLASH_ENDING, o.flashEnding.name)
             .apply()
     }
 
@@ -135,5 +219,12 @@ class SessionOptionsRepo(private val ctx: Context) {
         private const val KEY_STEP_BYTES = "opt_step_bytes"
         private const val KEY_KEEP_CHARGE = "opt_keep_charge"
         private const val KEY_ENDING = "opt_ending"
+        private const val KEY_TRANSPORT_MODE = "opt_transport_mode"
+        private const val KEY_ROOT_WAIT_SEC = "opt_root_wait_sec"
+        private const val KEY_KICK_MODE = "opt_kick_mode"
+        private const val KEY_KICK_TO_MODE = "opt_kick_to_mode"
+        private const val KEY_RECONNECT_STAGE = "opt_reconnect_stage"
+        private const val KEY_RAWDATA_MODE = "opt_rawdata_mode"
+        private const val KEY_FLASH_ENDING = "opt_flash_ending"
     }
 }

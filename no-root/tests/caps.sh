@@ -24,7 +24,7 @@ make -C "$root" spdhost >"$tmp/make.log" 2>&1 || { tail -20 "$tmp/make.log"; ech
 bin=$root/spdhost
 
 # The cap list is pinned: adding or dropping one is a deliberate change here.
-want_caps='confirm-plan confirm-token dry-run events frp-part image-tools images-list loaders-check misc-bytes ops-dump ops-misc pack-slot parts-header status-file unpac usb-fd usb-fd-sock usb-fd-sock-reacq'
+want_caps='confirm-plan confirm-token dry-run events frp-part image-tools images-list loaders-check misc-bytes ops-dump ops-misc pack-slot parts-header status-file unpac usb-fd usb-fd-sock usb-fd-sock-reacq usb-scan'
 
 echo "== format =="
 "$bin" caps >"$tmp/caps.out" 2>"$tmp/caps.err"; rc=$?
@@ -34,7 +34,7 @@ check "line 1 is caps_format=1" test "$(sed -n 1p "$tmp/caps.out")" = caps_forma
 check "line 2 is build_sha=<40 hex|unknown>" grep -qxE 'build_sha=([0-9a-f]{40}|unknown)' <(sed -n 2p "$tmp/caps.out")
 check "line 3 is protocol=1" test "$(sed -n 3p "$tmp/caps.out")" = protocol=1
 check "line 4 is build_dirty=<0|1|unknown> (P0-3, additive)" grep -qxE 'build_dirty=(0|1|unknown)' <(sed -n 4p "$tmp/caps.out")
-check "line 5 is version=2.0.0" test "$(sed -n 5p "$tmp/caps.out")" = version=2.0.0
+check "line 5 is version=2.2.0" test "$(sed -n 5p "$tmp/caps.out")" = version=2.2.0
 check "line 6 is origin=<repo>" test "$(sed -n 6p "$tmp/caps.out")" = origin=https://github.com/Seuj09/Spd_dump_termux
 check "line 7 is license=GPL-3.0-or-later" test "$(sed -n 7p "$tmp/caps.out")" = license=GPL-3.0-or-later
 check "the last line is end" test "$(tail -n 1 "$tmp/caps.out")" = end
@@ -44,6 +44,7 @@ got=$(sed -n 's/^cap=//p' "$tmp/caps.out")
 check "cap names are sorted and unique" test "$got" = "$(printf '%s\n' "$got" | LC_ALL=C sort -u)"
 check "the cap list is exactly: $want_caps" test "$(echo $got)" = "$want_caps"
 check "caps advertises usb-fd-sock-reacq" grep -qx 'cap=usb-fd-sock-reacq' "$tmp/caps.out"
+check "caps advertises usb-scan" grep -qx 'cap=usb-scan' "$tmp/caps.out"
 check "every line is key=value except the final end" \
 	bash -c '[ -z "$(sed "\$d" "$1" | grep -vE "^[a-z_]+=[^[:space:]]+$")" ]' _ "$tmp/caps.out"
 if git -C "$root" rev-parse HEAD >/dev/null 2>&1; then
@@ -58,7 +59,7 @@ check "caps with an argument is refused (exit 2)" bash -c '[ "$1" = 2 ] && grep 
 check "options before caps change nothing (--dry-run, --verbose)" \
 	bash -c 'cmp -s <("$1" --dry-run --verbose caps) "$2"' _ "$bin" "$tmp/caps.out"
 check "--help lists caps" bash -c '"$1" --help 2>&1 | grep -q "^  caps "' _ "$bin"
-check "--version prints spdhost 2.0.0" test "$("$bin" --version)" = "spdhost 2.0.0"
+check "--version prints spdhost 2.2.0" test "$("$bin" --version)" = "spdhost 2.2.0"
 
 echo "== no device, no USB =="
 # The same sources linked with every libusb entry point trapped (exit 99).
@@ -81,7 +82,7 @@ if $cc -O1 -w -std=c11 -D_FILE_OFFSET_BITS=64 $(pkg-config --cflags libusb-1.0 2
 	"$tmp/trapped" --usb-fd 9 --vid 0x1782 --pid 0x4d00 caps >/dev/null 2>"$tmp/t3.err" 9</dev/null; rc=$?
 	check "caps with --usb-fd and --vid/--pid: no libusb call" bash -c '[ "$1" = 0 ] && ! grep -q TRAP "$2"' _ "$rc" "$tmp/t3.err"
 	"$tmp/trapped" --version >"$tmp/tv.out" 2>"$tmp/tv.err"; rc=$?
-	check "--version: exit 0, no libusb call" bash -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "spdhost 2.0.0" ] && ! grep -q TRAP "$3"' _ "$rc" "$tmp/tv.out" "$tmp/tv.err"
+	check "--version: exit 0, no libusb call" bash -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "spdhost 2.2.0" ] && ! grep -q TRAP "$3"' _ "$rc" "$tmp/tv.out" "$tmp/tv.err"
 else
 	cat "$tmp/trap.log"; bad "trapped build failed"
 fi
@@ -108,6 +109,8 @@ check "images-list: offline command (usage, exit 2)" bash -c '[ "$1" = 2 ] && gr
 "$bin" --dry-run ops dump >/dev/null 2>"$tmp/t.err"; rc=$?
 check "ops-dump: ops dump is parsed (missing DIR refused, exit 2)" bash -c '[ "$1" = 2 ] && grep -q "ops dump: missing DIR" "$2"' _ "$rc" "$tmp/t.err"
 check "parts-header: parts files start with the # spdhost-parts header" grep -q '# spdhost-parts shift %d verified %d' "$root/src/"proto*.c
+"$bin" usb-scan extra >/dev/null 2>"$tmp/t.err"; rc=$?
+check "usb-scan: extra argument refused (exit 2)" bash -c '[ "$1" = 2 ] && grep -q "usb-scan takes no arguments" "$2"' _ "$rc" "$tmp/t.err"
 
 echo "== build stamping =="
 check "Makefile passes -DSPDHOST_BUILD_SHA" grep -q -- "-DSPDHOST_BUILD_SHA=" "$root/Makefile"

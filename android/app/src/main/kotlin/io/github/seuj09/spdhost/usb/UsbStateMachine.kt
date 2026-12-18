@@ -29,7 +29,11 @@ val UsbState.device: DeviceInfo?
 
 sealed interface UsbEvent {
     /** A fresh look at UsbManager.deviceList; [permitted] = device names with hasPermission(). */
-    data class Scanned(val attached: List<DeviceInfo>, val permitted: Set<String>) : UsbEvent
+    data class Scanned(
+        val attached: List<DeviceInfo>,
+        val permitted: Set<String>,
+        val allowDiag: Boolean = false,
+    ) : UsbEvent
     data class PermissionResult(val deviceName: String, val granted: Boolean) : UsbEvent
     data class OpenSucceeded(val deviceName: String, val fd: Int, val device: DeviceInfo? = null) : UsbEvent
     data class OpenFailed(val deviceName: String, val reason: String) : UsbEvent
@@ -120,7 +124,7 @@ object UsbStateMachine {
 
     private fun scanned(state: UsbState, ev: UsbEvent.Scanned): Transition {
         val closeIfOpen = if (state is UsbState.Opened) listOf(UsbEffect.Close) else emptyList()
-        return when (val sel = DeviceFilter.select(ev.attached)) {
+        return when (val sel = DeviceFilter.select(ev.attached, ev.allowDiag)) {
             Selection.None -> {
                 val cur = state.device
                 when {

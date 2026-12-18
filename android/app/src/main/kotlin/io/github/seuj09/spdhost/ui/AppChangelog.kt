@@ -29,6 +29,18 @@ data class ChangelogRelease(
 object AppChangelog {
     val releases: List<ChangelogRelease> = listOf(
         ChangelogRelease(
+            versionName = "2.0.0",
+            versionCode = 20000,
+            title = "Unified Root + No-Root USB & Hardware Diagnostics",
+            entries = listOf(
+                ChangelogEntry(ChangelogTag.NEW, "Added opt-in Root Direct USB mode (Magisk, KernelSU, APatch) alongside default No-Root OTG with instant --wait BROM catch and zero USB permission popups."),
+                ChangelogEntry(ChangelogTag.NEW, "Added Expert Diagnostics sheet for su/SELinux health, live /dev/bus/usb inspection, NAND ID probe, Diag auto-kick, and reconnect stage checks."),
+                ChangelogEntry(ChangelogTag.TOOLS, "Added post-flash Recovery/Fastboot endings, opt-in rawdata fast flash, guarded SHA-256 verified misc backup restore, and live active A/B slot & ETA indicators."),
+                ChangelogEntry(ChangelogTag.FIX, "Added direct SAF export for extracted .pac folders, exported partition XMLs, and packed misc slot images on Android 11+."),
+                ChangelogEntry(ChangelogTag.FIX, "Fixed SPRD4 single-loader handshakes, NAND/UBI partition reads, and batched live progress updates to prevent UI stutter during fast transfers."),
+            ),
+        ),
+        ChangelogRelease(
             versionName = "1.4.0",
             versionCode = 10400,
             title = "Core Reliability Fixes & Appearance Studio",

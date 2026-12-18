@@ -106,11 +106,14 @@ import io.github.seuj09.spdhost.BuildConfig
 import io.github.seuj09.spdhost.SpdhostApp
 import io.github.seuj09.spdhost.dump.DumpState
 import io.github.seuj09.spdhost.engine.CoreProbe
+import io.github.seuj09.spdhost.engine.CoreRunner
 import io.github.seuj09.spdhost.engine.EngineArgv
 import io.github.seuj09.spdhost.engine.EngineGate
+import io.github.seuj09.spdhost.engine.EngineService
 import io.github.seuj09.spdhost.engine.EngineState
 import io.github.seuj09.spdhost.engine.SessionArgs
 import io.github.seuj09.spdhost.engine.SessionOptions
+import io.github.seuj09.spdhost.engine.TransportMode
 import io.github.seuj09.spdhost.engine.formatBytes
 import io.github.seuj09.spdhost.loader.LoaderPair
 import io.github.seuj09.spdhost.loader.LoaderPin
@@ -118,10 +121,13 @@ import io.github.seuj09.spdhost.loader.LoaderState
 import io.github.seuj09.spdhost.loader.PackSource
 import io.github.seuj09.spdhost.update.UpdateState
 import io.github.seuj09.spdhost.usb.DeviceInfo
+import io.github.seuj09.spdhost.usb.RootProbeState
+import io.github.seuj09.spdhost.usb.RootStatus
 import io.github.seuj09.spdhost.usb.UsbBroker
 import io.github.seuj09.spdhost.usb.UsbState
 import io.github.seuj09.spdhost.usb.device
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.Locale
 
 private enum class AppTab(val label: String, val icon: ImageVector) {
@@ -191,6 +197,7 @@ fun AppRoot(
     var tab by rememberSaveable { mutableStateOf(AppTab.DEVICE) }
     var showLogs by rememberSaveable { mutableStateOf(false) }
     var showOptions by rememberSaveable { mutableStateOf(false) }
+    var showDiagnostics by rememberSaveable { mutableStateOf(false) }
     var showAppearanceStudio by rememberSaveable { mutableStateOf(false) }
     var showCustomLoader by rememberSaveable { mutableStateOf(false) }
     var showPacSheet by rememberSaveable { mutableStateOf(false) }
@@ -200,6 +207,7 @@ fun AppRoot(
 
     val usb by app.broker.state.collectAsStateWithLifecycle()
     val usbLog by app.broker.log.collectAsStateWithLifecycle()
+    val root by app.root.status.collectAsStateWithLifecycle()
     val core by app.core.collectAsStateWithLifecycle()
     val engine by app.engine.state.collectAsStateWithLifecycle()
     val loaders by app.loaders.state.collectAsStateWithLifecycle()
@@ -210,6 +218,9 @@ fun AppRoot(
     val updates by app.updates.state.collectAsStateWithLifecycle()
     val unlock by app.unlock.state.collectAsStateWithLifecycle()
     val appearance by app.appearance.collectAsStateWithLifecycle()
+    val isRootMode = options.transportMode == TransportMode.ROOT_DIRECT
+
+    fun coreBinaryFile(): File = core?.takeIf { it.present }?.let { File(it.path) } ?: CoreRunner.corePath(ctx)
 
     // Track whether the most recent session was stopped by the user.
     var wasRunning by remember { mutableStateOf(engine.running) }
@@ -229,11 +240,49 @@ fun AppRoot(
             .onFailure { notify("Couldn't open browser link") }
     }
 
+    fun selectTransport(mode: TransportMode) {
+        if (options.transportMode == mode) return
+        app.options.update { it.copy(transportMode = mode) }
+        if (mode == TransportMode.ROOT_DIRECT) {
+            app.arm.cancel()
+            app.root.probe(coreBinaryFile())
+        }
+    }
+
     fun startSession(cmds: List<String>, frpPart: String?) {
         if ("danger-erase" in cmds && "splloader" in cmds) {
             app.unlock.markStep3Started()
         }
+        if (options.transportMode == TransportMode.ROOT_DIRECT) {
+            if (root.state != RootProbeState.AVAILABLE) {
+                app.root.probe(coreBinaryFile())
+                notify(
+                    if (root.state == RootProbeState.PROBING) "Probing root access…"
+                    else "Checking root access — tap again once Root USB is ready",
+                )
+                return
+            }
+            EngineService.start(
+                ctx = ctx,
+                commands = cmds,
+                frpPart = frpPart,
+                transport = TransportMode.ROOT_DIRECT,
+                rootWaitSec = options.rootWaitSec,
+            )
+            return
+        }
         onStart(cmds, frpPart)
+    }
+
+    fun runDirectCommand(label: String, cmds: List<String>) {
+        if (options.transportMode == TransportMode.ROOT_DIRECT) {
+            startSession(cmds, null)
+        } else if (usb is UsbState.Opened) {
+            startSession(cmds, null)
+        } else {
+            app.arm.arm(label, cmds)
+            notify("Armed: $label — hold boot key and plug OTG")
+        }
     }
 
     fun runOrArm(label: String, build: (List<String>, String) -> List<String>) {
@@ -246,8 +295,9 @@ fun AppRoot(
         }
         runCatching { build(loaderArgs, dir.absolutePath) }
             .onSuccess { cmds ->
-                if (usb is UsbState.Opened) startSession(cmds, null)
-                else {
+                if (options.transportMode == TransportMode.ROOT_DIRECT || usb is UsbState.Opened) {
+                    startSession(cmds, null)
+                } else {
                     app.arm.arm(label, cmds)
                     notify("Armed: $label — hold boot key and plug OTG")
                 }
@@ -313,12 +363,18 @@ fun AppRoot(
         if (!engine.running) app.dumps.refresh()
     }
 
+    // Re-evaluate attached 1782:4d03 Diag devices when Diag Auto-Kick changes in No-Root mode.
+    LaunchedEffect(options.kickMode) {
+        if (options.transportMode == TransportMode.NO_ROOT) app.broker.rescan()
+    }
+
     BackHandler(
-        enabled = showLogs || showOptions || showAppearanceStudio || showCustomLoader ||
+        enabled = showLogs || showOptions || showDiagnostics || showAppearanceStudio || showCustomLoader ||
             showPacSheet || showUnlockWizard || showFullTableSheet || showChangelogManual,
     ) {
         showLogs = false
         showOptions = false
+        showDiagnostics = false
         showAppearanceStudio = false
         showCustomLoader = false
         showPacSheet = false
@@ -328,7 +384,7 @@ fun AppRoot(
     }
 
     val anyModalOpen = showChangelogOnStart || showChangelogManual ||
-        showLogs || showOptions || showAppearanceStudio || showCustomLoader ||
+        showLogs || showOptions || showDiagnostics || showAppearanceStudio || showCustomLoader ||
         showPacSheet || showUnlockWizard || showFullTableSheet || planUi.activePlan != null
 
     if (showChangelogOnStart) {
@@ -347,6 +403,8 @@ fun AppRoot(
 
     if (showLogs) {
         val diag = buildString {
+            appendLine("Mode:    ${options.transportMode.label}")
+            if (isRootMode) appendLine("Root:    ${root.state.name} (${root.suProvider ?: "none"})")
             appendLine("Loader:  ${loaders.activeLabel ?: "none"}")
             appendLine("Online:  ${updates.isOnline}")
             appendLine("Table:   ${dumps.table?.rows?.size ?: 0} rows (state=${dumps.hasStateTable})")
@@ -374,6 +432,40 @@ fun AppRoot(
                 notify("Session options reset to defaults")
             },
             onDismiss = { showOptions = false },
+            onRootSelected = {
+                app.arm.cancel()
+                app.root.probe(coreBinaryFile())
+            },
+        )
+    }
+
+    if (showDiagnostics) {
+        ExpertDiagnosticsSheet(
+            root = root,
+            usb = usb,
+            options = options,
+            core = core,
+            loaders = loaders,
+            engineRunning = engine.running,
+            onProbeRoot = { app.root.probe(coreBinaryFile()) },
+            onScanRootUsb = { app.root.scanUsb(coreBinaryFile()) },
+            onRescanNoRootUsb = app.broker::userRescan,
+            onProbeNandId = {
+                runOrArm("Probe NAND ID") { l, _ ->
+                    SessionArgs.nandIdProbe(l, options)
+                }
+            },
+            onDiagKickPing = {
+                runCatching { SessionArgs.diagKickPing(options) }
+                    .onSuccess { runDirectCommand("Diag Kick -> BROM", it) }
+                    .onFailure { app.engine.refused(it.message ?: "Refused") }
+            },
+            onReconnectStagePing = {
+                runCatching { SessionArgs.reconnectStagePing(options) }
+                    .onSuccess { runDirectCommand("Reconnect Stage Probe", it) }
+                    .onFailure { app.engine.refused(it.message ?: "Refused") }
+            },
+            onDismiss = { showDiagnostics = false },
         )
     }
 
@@ -404,6 +496,7 @@ fun AppRoot(
     if (showPacSheet) {
         PacSheet(
             runner = app.pac,
+            exports = app.exports,
             onNotify = ::notify,
             onDismiss = { showPacSheet = false },
         )
@@ -419,13 +512,7 @@ fun AppRoot(
             options = options,
             planBusy = planUi.busy,
             onRunReadOnly = ::runOrArm,
-            onRunRawSingleFdl = { label, cmds ->
-                if (usb is UsbState.Opened) startSession(cmds, null)
-                else {
-                    app.arm.arm(label, cmds)
-                    notify("Armed: $label — hold boot key and plug OTG")
-                }
-            },
+            onRunRawSingleFdl = ::runDirectCommand,
             onRequestPlan = { title, build -> requestPlan(title, null, build) },
             onDismiss = { showUnlockWizard = false },
         )
@@ -440,7 +527,7 @@ fun AppRoot(
             tableSource = dumps.tableSource,
             selectedParts = selectedDumpParts,
             canRunSession = canRunDump,
-            armPrefix = if (usb is UsbState.Opened) "" else "Arm: ",
+            armPrefix = if (isRootMode || usb is UsbState.Opened) "" else "Arm: ",
             onToggleSelect = ::toggleDumpPart,
             onClearSelect = { selectedDumpParts = emptyList() },
             onDumpSelected = ::dumpSelectedParts,
@@ -458,6 +545,7 @@ fun AppRoot(
             pending = pending,
             usb = usb,
             engineRunning = engine.running,
+            isRootMode = isRootMode,
             onApproveAndRun = { p ->
                 app.plans.dismissPlan()
                 startSession(p.execCommands, p.frpPart)
@@ -500,7 +588,7 @@ fun AppRoot(
                                     maxLines = 1,
                                     softWrap = false,
                                 )
-                                UsbBadge(usb)
+                                UsbBadge(usb = usb, isRootMode = isRootMode, root = root)
                             }
                         },
                         actions = {
@@ -685,6 +773,7 @@ fun AppRoot(
                         AppTab.DEVICE -> DeviceDumpTab(
                             app = app,
                             usb = usb,
+                            root = root,
                             core = core,
                             engine = engine,
                             lastSessionStopped = lastSessionStopped,
@@ -698,7 +787,11 @@ fun AppRoot(
                             onDumpSelected = ::dumpSelectedParts,
                             onOpenFullTable = { showFullTableSheet = true },
                             onRunOrArm = ::runOrArm,
-                            onStart = ::startSession,
+                            onRunDirect = ::runDirectCommand,
+                            onSelectTransport = ::selectTransport,
+                            onProbeRoot = { app.root.probe(coreBinaryFile()) },
+                            onScanRootUsb = { app.root.scanUsb(coreBinaryFile()) },
+                            onOpenDiagnostics = { showDiagnostics = true },
                             onStop = {
                                 lastSessionStopped = true
                                 onStop()
@@ -743,8 +836,10 @@ fun AppRoot(
                             core = core,
                             updates = updates,
                             appearance = appearance,
+                            rootStatus = root,
                             showChangelogOnStartup = !changelogNeverShow,
                             onOpenAppearanceStudio = { showAppearanceStudio = true },
+                            onOpenDiagnostics = { showDiagnostics = true },
                             onShowChangelogOnStartupChange = { show -> app.setChangelogNeverShow(!show) },
                             onRetryCore = app::probeCore,
                             onCheckUpdates = app.updates::checkNow,
@@ -761,14 +856,27 @@ fun AppRoot(
 }
 
 @Composable
-private fun UsbBadge(usb: UsbState) {
+private fun UsbBadge(
+    usb: UsbState,
+    isRootMode: Boolean = false,
+    root: RootStatus = RootStatus(),
+) {
     val sem = LocalSpdhostColors.current
-    val (label, dot, pulsing) = when (usb) {
-        is UsbState.Opened -> Triple("USB OK", sem.success, true)
-        is UsbState.Multiple, is UsbState.Denied, is UsbState.OpenFailed -> Triple("USB ERR", sem.danger, false)
-        is UsbState.PermissionRequested, is UsbState.Granted, is UsbState.Found -> Triple("USB…", sem.info, true)
-        is UsbState.Unsupported, is UsbState.Detached -> Triple("USB !", sem.warning, false)
-        UsbState.NoDevice -> Triple<String, Color?, Boolean>("No USB", null, false)
+    val (label, dot, pulsing) = if (isRootMode) {
+        when (root.state) {
+            RootProbeState.AVAILABLE -> Triple("Root OK", sem.success, true)
+            RootProbeState.PROBING -> Triple("Root…", sem.info, true)
+            RootProbeState.UNAVAILABLE -> Triple("No Root", sem.warning, false)
+            RootProbeState.UNKNOWN -> Triple<String, Color?, Boolean>("Root", null, false)
+        }
+    } else {
+        when (usb) {
+            is UsbState.Opened -> Triple("USB OK", sem.success, true)
+            is UsbState.Multiple, is UsbState.Denied, is UsbState.OpenFailed -> Triple("USB ERR", sem.danger, false)
+            is UsbState.PermissionRequested, is UsbState.Granted, is UsbState.Found -> Triple("USB…", sem.info, true)
+            is UsbState.Unsupported, is UsbState.Detached -> Triple("USB !", sem.warning, false)
+            UsbState.NoDevice -> Triple<String, Color?, Boolean>("No USB", null, false)
+        }
     }
     GlassPill(accent = dot) {
         Row(
@@ -792,10 +900,17 @@ private fun UsbBadge(usb: UsbState) {
     }
 }
 
+private fun formatEta(sec: Long): String = when {
+    sec < 60L -> "~${sec}s"
+    sec < 3600L -> "~${sec / 60}m ${sec % 60}s"
+    else -> "~${sec / 3600}h ${(sec % 3600) / 60}m"
+}
+
 @Composable
 private fun DeviceDumpTab(
     app: SpdhostApp,
     usb: UsbState,
+    root: RootStatus,
     core: CoreProbe?,
     engine: EngineState,
     lastSessionStopped: Boolean,
@@ -809,7 +924,11 @@ private fun DeviceDumpTab(
     onDumpSelected: () -> Unit,
     onOpenFullTable: () -> Unit,
     onRunOrArm: (String, (List<String>, String) -> List<String>) -> Unit,
-    onStart: (List<String>, String?) -> Unit,
+    onRunDirect: (String, List<String>) -> Unit,
+    onSelectTransport: (TransportMode) -> Unit,
+    onProbeRoot: () -> Unit,
+    onScanRootUsb: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
     onStop: () -> Unit,
     onImport: () -> Unit,
     onOpenCustomLoader: () -> Unit,
@@ -828,12 +947,18 @@ private fun DeviceDumpTab(
     ) {
         HeroHardwareCard(
             usb = usb,
+            root = root,
             broker = app.broker,
             engine = engine,
+            dumps = dumps,
             lastSessionStopped = lastSessionStopped,
             core = core,
             loaders = loaders,
             options = options,
+            onSelectTransport = onSelectTransport,
+            onProbeRoot = onProbeRoot,
+            onScanRootUsb = onScanRootUsb,
+            onOpenDiagnostics = onOpenDiagnostics,
             onStop = onStop,
             onRetryCore = app::probeCore,
             onOpenOptions = onOpenOptions,
@@ -841,7 +966,6 @@ private fun DeviceDumpTab(
         )
 
         QuickActionsBentoGrid(
-            app = app,
             usb = usb,
             core = core,
             engine = engine,
@@ -849,8 +973,7 @@ private fun DeviceDumpTab(
             dumps = dumps,
             options = options,
             onRunOrArm = onRunOrArm,
-            onStart = onStart,
-            onNotify = onNotify,
+            onRunDirect = onRunDirect,
         )
 
         LoaderCard(
@@ -922,12 +1045,18 @@ private fun headline(s: UsbState): Pair<String, Color> {
 @Composable
 private fun HeroHardwareCard(
     usb: UsbState,
+    root: RootStatus,
     broker: UsbBroker,
     engine: EngineState,
+    dumps: DumpState,
     lastSessionStopped: Boolean,
     core: CoreProbe?,
     loaders: LoaderState,
     options: SessionOptions,
+    onSelectTransport: (TransportMode) -> Unit,
+    onProbeRoot: () -> Unit,
+    onScanRootUsb: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
     onStop: () -> Unit,
     onRetryCore: () -> Unit,
     onOpenOptions: () -> Unit,
@@ -940,22 +1069,62 @@ private fun HeroHardwareCard(
     var showDetails by rememberSaveable { mutableStateOf(false) }
     var showCoreDetails by rememberSaveable { mutableStateOf(false) }
 
+    val isRootMode = options.transportMode == TransportMode.ROOT_DIRECT
+    val activeSlot = engine.view.activeSlot ?: dumps.activeSlot
     val gate = EngineGate.refusal(core?.caps, BuildConfig.GIT_SHA)
-    val (usbText, usbColor) = headline(usb)
-    val (usbTag, usbAccent, usbPulsing) = when (usb) {
-        is UsbState.Opened -> Triple("BROM ONLINE", sem.success, true)
-        is UsbState.Multiple, is UsbState.Denied, is UsbState.OpenFailed -> Triple("USB ERROR", sem.danger, false)
-        is UsbState.Found, is UsbState.PermissionRequested, is UsbState.Granted -> Triple("USB HANDSHAKE", sem.info, true)
-        is UsbState.Unsupported, is UsbState.Detached -> Triple("USB WARNING", sem.warning, false)
-        UsbState.NoDevice -> Triple("STANDBY", MaterialTheme.colorScheme.primary, false)
+    val rootBromDev = root.devices.firstOrNull { it.isBrom }
+    val rootDiagDev = root.devices.firstOrNull { it.isDiag }
+    val rootHighlightDev = rootBromDev ?: rootDiagDev
+
+    val (usbText, usbColor) = if (isRootMode) {
+        when (root.state) {
+            RootProbeState.AVAILABLE -> {
+                val prov = root.suProvider ?: "su"
+                val devHint = when {
+                    rootBromDev != null -> "BROM ${rootBromDev.vidPid} ready"
+                    rootDiagDev != null -> "Diag ${rootDiagDev.vidPid} detected"
+                    root.lastScanMs > 0L -> "${root.devices.size} USB device(s) on bus"
+                    else -> "direct /dev/bus/usb (--wait ${options.rootWaitSec}s)"
+                }
+                "$prov ready · $devHint" to sem.success
+            }
+            RootProbeState.PROBING -> "Probing su & SELinux core execution…" to sem.info
+            RootProbeState.UNAVAILABLE -> (root.error ?: "Root access denied or su unavailable") to sem.warning
+            RootProbeState.UNKNOWN -> "Root Direct USB selected — tap Probe Root" to MaterialTheme.colorScheme.onSurfaceVariant
+        }
+    } else {
+        headline(usb)
+    }
+
+    val (usbTag, usbAccent, usbPulsing) = if (isRootMode) {
+        when (root.state) {
+            RootProbeState.AVAILABLE -> Triple("ROOT USB READY", sem.success, true)
+            RootProbeState.PROBING -> Triple("PROBING ROOT", sem.info, true)
+            RootProbeState.UNAVAILABLE -> Triple("ROOT UNAVAILABLE", sem.warning, false)
+            RootProbeState.UNKNOWN -> Triple("ROOT STANDBY", MaterialTheme.colorScheme.primary, false)
+        }
+    } else {
+        when (usb) {
+            is UsbState.Opened -> Triple("BROM ONLINE", sem.success, true)
+            is UsbState.Multiple, is UsbState.Denied, is UsbState.OpenFailed -> Triple("USB ERROR", sem.danger, false)
+            is UsbState.Found, is UsbState.PermissionRequested, is UsbState.Granted -> Triple("USB HANDSHAKE", sem.info, true)
+            is UsbState.Unsupported, is UsbState.Detached -> Triple("USB WARNING", sem.warning, false)
+            UsbState.NoDevice -> Triple("STANDBY", MaterialTheme.colorScheme.primary, false)
+        }
     }
     val statusAccent = if (engine.running) sem.info else usbAccent
 
     val heroAccent = when {
         engine.running -> sem.info
-        usb is UsbState.Multiple || usb is UsbState.Denied || usb is UsbState.OpenFailed -> sem.danger
         engine.refusal != null && engine.lastRc == null -> sem.danger
         engine.lastRc != null && engine.lastRc != 0 && !lastSessionStopped -> sem.danger
+        isRootMode -> when (root.state) {
+            RootProbeState.AVAILABLE -> sem.success
+            RootProbeState.PROBING -> sem.info
+            RootProbeState.UNAVAILABLE -> sem.warning
+            RootProbeState.UNKNOWN -> null
+        }
+        usb is UsbState.Multiple || usb is UsbState.Denied || usb is UsbState.OpenFailed -> sem.danger
         usb is UsbState.Opened -> sem.success
         usb is UsbState.Found || usb is UsbState.PermissionRequested || usb is UsbState.Granted -> sem.info
         usb is UsbState.Unsupported || usb is UsbState.Detached -> sem.warning
@@ -963,6 +1132,15 @@ private fun HeroHardwareCard(
     }
 
     GlassCard(accent = heroAccent) {
+        // Unified No-Root / Root USB transport toggle
+        GlassSegmentedControl(
+            items = listOf("No-Root", "Root USB"),
+            selectedIndex = if (isRootMode) 1 else 0,
+            onSelect = { idx ->
+                onSelectTransport(if (idx == 1) TransportMode.ROOT_DIRECT else TransportMode.NO_ROOT)
+            },
+        )
+
         // Top hardware status row
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -979,35 +1157,67 @@ private fun HeroHardwareCard(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    PulsingStatusDot(
-                        color = statusAccent,
-                        pulsing = engine.running || usbPulsing,
-                        size = 7.dp,
-                    )
-                    Text(
-                        text = when {
-                            engine.stopping -> "STOPPING"
-                            engine.running -> "SESSION ACTIVE"
-                            else -> usbTag
-                        },
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.7.sp,
-                        color = statusAccent,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                    usb.device?.let { dev ->
-                        GlassPill(accent = usbAccent) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        PulsingStatusDot(
+                            color = statusAccent,
+                            pulsing = engine.running || usbPulsing,
+                            size = 7.dp,
+                        )
+                        Text(
+                            text = when {
+                                engine.stopping -> "STOPPING"
+                                engine.running -> "SESSION ACTIVE"
+                                else -> usbTag
+                            },
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.7.sp,
+                            color = statusAccent,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    if (!isRootMode) {
+                        usb.device?.let { dev ->
+                            GlassPill(accent = usbAccent) {
+                                Text(
+                                    text = dev.vidPid,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    } else {
+                        rootHighlightDev?.let { dev ->
+                            GlassPill(accent = if (dev.isBrom) sem.success else sem.warning) {
+                                Text(
+                                    text = dev.vidPid,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                    if (activeSlot != null) {
+                        GlassPill(accent = sem.success) {
                             Text(
-                                text = dev.vidPid,
+                                text = "Slot ${activeSlot.uppercase(Locale.US)}",
                                 fontSize = 10.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.Bold,
+                                color = sem.success,
                                 maxLines = 1,
                                 softWrap = false,
                             )
@@ -1023,49 +1233,116 @@ private fun HeroHardwareCard(
             }
         }
 
-        // Compact USB action strip
+        // Inline amber banner when Root USB is unavailable/denied (never silently reverts!)
+        if (isRootMode && root.state == RootProbeState.UNAVAILABLE) {
+            GlassBanner(accent = sem.warning) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = root.error ?: "Root access was denied or su could not run libspdhost.so.",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val compactBanner = PaddingValues(horizontal = 12.dp, vertical = 7.dp)
+                        GlassButton(
+                            onClick = onProbeRoot,
+                            enabled = !engine.running,
+                            accent = sem.warning,
+                            contentPadding = compactBanner,
+                        ) {
+                            Text("Retry", fontWeight = FontWeight.SemiBold)
+                        }
+                        GlassOutlinedButton(
+                            onClick = { onSelectTransport(TransportMode.NO_ROOT) },
+                            enabled = !engine.running,
+                            contentPadding = compactBanner,
+                        ) {
+                            Text("Switch to No-Root")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Compact USB / Root action strip
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             val compact = PaddingValues(horizontal = 12.dp, vertical = 7.dp)
-            when (usb) {
-                is UsbState.Found, is UsbState.Denied, is UsbState.PermissionRequested ->
-                    GlassButton(onClick = broker::requestPermission, contentPadding = compact) {
+            if (isRootMode) {
+                if (root.state == RootProbeState.AVAILABLE) {
+                    GlassOutlinedButton(
+                        onClick = onScanRootUsb,
+                        enabled = !root.scanningUsb && !engine.running,
+                        contentPadding = compact,
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.size(4.dp))
+                        Text(if (root.scanningUsb) "Scanning…" else "Scan USB")
+                    }
+                } else if (root.state != RootProbeState.UNAVAILABLE) {
+                    GlassButton(
+                        onClick = onProbeRoot,
+                        enabled = root.state != RootProbeState.PROBING && !engine.running,
+                        contentPadding = compact,
+                    ) {
                         Text(
-                            if (usb is UsbState.PermissionRequested) "Retry Grant USB" else "Grant USB",
+                            if (root.state == RootProbeState.PROBING) "Probing…" else "Probe Root",
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
-                is UsbState.Granted, is UsbState.OpenFailed ->
-                    GlassButton(onClick = broker::open, contentPadding = compact) {
-                        Text("Open", fontWeight = FontWeight.SemiBold)
-                    }
-                is UsbState.Opened ->
-                    GlassOutlinedButton(onClick = broker::close, enabled = !engine.running, contentPadding = compact) {
-                        Text("Close")
-                    }
-                else -> Unit
-            }
-            GlassOutlinedButton(onClick = broker::userRescan, enabled = !engine.running, contentPadding = compact) {
-                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
-                Spacer(Modifier.size(4.dp))
-                Text("Rescan")
-            }
-            if (usb.device != null && usb !is UsbState.Multiple) {
-                GlassOutlinedButton(onClick = { showDetails = !showDetails }, contentPadding = compact) {
-                    Icon(Icons.Rounded.Info, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.size(4.dp))
-                    Text(if (showDetails) "Hide info" else "Info")
                 }
+            } else {
+                when (usb) {
+                    is UsbState.Found, is UsbState.Denied, is UsbState.PermissionRequested ->
+                        GlassButton(onClick = broker::requestPermission, contentPadding = compact) {
+                            Text(
+                                if (usb is UsbState.PermissionRequested) "Retry Grant USB" else "Grant USB",
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    is UsbState.Granted, is UsbState.OpenFailed ->
+                        GlassButton(onClick = broker::open, contentPadding = compact) {
+                            Text("Open", fontWeight = FontWeight.SemiBold)
+                        }
+                    is UsbState.Opened ->
+                        GlassOutlinedButton(onClick = broker::close, enabled = !engine.running, contentPadding = compact) {
+                            Text("Close")
+                        }
+                    else -> Unit
+                }
+                GlassOutlinedButton(onClick = broker::userRescan, enabled = !engine.running, contentPadding = compact) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.size(4.dp))
+                    Text("Rescan")
+                }
+                if (usb.device != null && usb !is UsbState.Multiple) {
+                    GlassOutlinedButton(onClick = { showDetails = !showDetails }, contentPadding = compact) {
+                        Icon(Icons.Rounded.Info, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.size(4.dp))
+                        Text(if (showDetails) "Hide info" else "Info")
+                    }
+                }
+            }
+            GlassOutlinedButton(onClick = onOpenDiagnostics, contentPadding = compact) {
+                Icon(Icons.Rounded.Build, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.size(4.dp))
+                Text("Diagnostics")
             }
         }
 
-        if (usb is UsbState.Multiple) {
-            usb.devices.forEach { DeviceDetails(it) }
-        } else {
-            GlassReveal(visible = showDetails) {
-                usb.device?.let { DeviceDetails(it) }
+        if (!isRootMode) {
+            if (usb is UsbState.Multiple) {
+                usb.devices.forEach { DeviceDetails(it) }
+            } else {
+                GlassReveal(visible = showDetails) {
+                    usb.device?.let { DeviceDetails(it) }
+                }
             }
         }
 
@@ -1200,6 +1477,12 @@ private fun HeroHardwareCard(
                 else -> sem.danger
             }
             gate != null -> "Core check failed: $gate" to sem.danger
+            isRootMode && root.state == RootProbeState.AVAILABLE ->
+                "Root USB ready — tap any action to wait ${options.rootWaitSec}s for BROM" to sem.success
+            isRootMode && root.state == RootProbeState.PROBING ->
+                "Probing root access…" to sem.info
+            isRootMode ->
+                "Probe Root above to run actions directly over /dev/bus/usb" to sem.warning
             usb !is UsbState.Opened -> "Unplugged — tap any action below to Arm & Wait" to MaterialTheme.colorScheme.onSurfaceVariant
             else -> "Connected & ready" to sem.success
         }
@@ -1256,7 +1539,8 @@ private fun HeroHardwareCard(
         }
 
         if (engine.running) {
-            val frac = v.progressState?.fraction
+            val ps = v.progressState
+            val frac = ps?.fraction
             val barMod = Modifier
                 .fillMaxWidth()
                 .height(6.dp)
@@ -1265,6 +1549,37 @@ private fun HeroHardwareCard(
                 LinearProgressIndicator(progress = { frac }, modifier = barMod)
             } else {
                 LinearProgressIndicator(modifier = barMod)
+            }
+            if (ps != null && (ps.speedMbps != null || ps.etaSec != null)) {
+                val metrics = buildList {
+                    ps.speedMbps?.let { add(String.format(Locale.US, "%.1f MB/s", it)) }
+                    ps.etaSec?.let { add("ETA ${formatEta(it)}") }
+                }.joinToString(" · ")
+                if (metrics.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${ps.op} ${ps.name}".trim(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.size(8.dp))
+                        Text(
+                            text = metrics,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = sem.info,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
             }
         }
 
@@ -1281,10 +1596,9 @@ private fun HeroHardwareCard(
     }
 }
 
-/** 2x2 Bento Quick-Action Grid; each tile Arm-and-Waits when unplugged. */
+/** 2x2 Bento Quick-Action Grid; launches directly in Root mode or Arm-and-Waits when unplugged in No-Root. */
 @Composable
 private fun QuickActionsBentoGrid(
-    app: SpdhostApp,
     usb: UsbState,
     core: CoreProbe?,
     engine: EngineState,
@@ -1292,8 +1606,7 @@ private fun QuickActionsBentoGrid(
     dumps: DumpState,
     options: SessionOptions,
     onRunOrArm: (String, (List<String>, String) -> List<String>) -> Unit,
-    onStart: (List<String>, String?) -> Unit,
-    onNotify: (String) -> Unit,
+    onRunDirect: (String, List<String>) -> Unit,
 ) {
     val sem = LocalSpdhostColors.current
     val gate = EngineGate.refusal(core?.caps, BuildConfig.GIT_SHA)
@@ -1301,8 +1614,9 @@ private fun QuickActionsBentoGrid(
     val canTrigger = !engine.running && gate == null
     val canWithLoader = canTrigger && loaders.hasActiveLoader
     val canReadTable = canWithLoader && "ops-dump" in caps
-    val isOpen = usb is UsbState.Opened
-    val armBadge = if (isOpen) null else "Arm"
+    val isRootMode = options.transportMode == TransportMode.ROOT_DIRECT
+    val isDirect = isRootMode || usb is UsbState.Opened
+    val armBadge = if (isDirect) null else "Arm"
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         GlassSectionLabel("Quick actions", modifier = Modifier.padding(start = 4.dp))
@@ -1314,7 +1628,7 @@ private fun QuickActionsBentoGrid(
         ) {
             BentoActionTile(
                 title = "Read Table",
-                subtitle = if (isOpen) "Scan partition table" else "Arm: partition table",
+                subtitle = if (isDirect) "Scan partition table" else "Arm: partition table",
                 icon = Icons.Rounded.TableRows,
                 accent = sem.success,
                 enabled = canReadTable,
@@ -1330,18 +1644,14 @@ private fun QuickActionsBentoGrid(
             )
             BentoActionTile(
                 title = "BootROM Ping",
-                subtitle = if (isOpen) "Send BROM hello" else "Arm: BROM hello",
+                subtitle = if (isDirect) "Send BROM hello" else "Arm: BROM hello",
                 icon = Icons.Rounded.PlayArrow,
                 accent = sem.info,
                 enabled = canTrigger,
                 badge = armBadge,
                 onClick = {
                     val cmds = SessionArgs.hello(options)
-                    if (usb is UsbState.Opened) onStart(cmds, null)
-                    else {
-                        app.arm.arm("BootROM Hello (ping)", cmds)
-                        onNotify("Armed BootROM Hello — plug phone now")
-                    }
+                    onRunDirect("BootROM Hello (ping)", cmds)
                 },
                 modifier = Modifier
                     .weight(1f)
@@ -1356,7 +1666,7 @@ private fun QuickActionsBentoGrid(
         ) {
             BentoActionTile(
                 title = "Smoke Test",
-                subtitle = if (isOpen) "Parts + chip UID" else "Arm: parts + chip UID",
+                subtitle = if (isDirect) "Parts + chip UID" else "Arm: parts + chip UID",
                 icon = Icons.Rounded.HealthAndSafety,
                 accent = MaterialTheme.colorScheme.primary,
                 enabled = canWithLoader,
@@ -1372,7 +1682,7 @@ private fun QuickActionsBentoGrid(
             )
             BentoActionTile(
                 title = "Chip UID",
-                subtitle = if (isOpen) "Read silicon ID" else "Arm: read chip UID",
+                subtitle = if (isDirect) "Read silicon ID" else "Arm: read chip UID",
                 icon = Icons.Rounded.Fingerprint,
                 accent = sem.warning,
                 enabled = canWithLoader,
@@ -1751,7 +2061,8 @@ private fun DumpCard(
     val motion = LocalMotionConfig.current
     val focusManager = LocalFocusManager.current
     val ending = options.ending
-    val isOpen = usb is UsbState.Opened
+    val isRootMode = options.transportMode == TransportMode.ROOT_DIRECT
+    val isOpen = isRootMode || usb is UsbState.Opened
     val prefix = if (isOpen) "" else "Arm: "
 
     var hubTab by rememberSaveable { mutableIntStateOf(0) }
@@ -1825,7 +2136,7 @@ private fun DumpCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        SessionArgs.Ending.entries.forEach { en ->
+                        SessionArgs.Ending.entries.filterNot { it.writeOnly }.forEach { en ->
                             GlassChip(
                                 selected = en == ending,
                                 onClick = { app.options.update { it.copy(ending = en) } },

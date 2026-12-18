@@ -51,14 +51,14 @@ run_mock() {
 	MOCK_LOG="$log" "$sh_bin" --usb-fd 7 "$@" 7</dev/null </dev/null
 }
 
-echo "== 1. v2.0.0 identity =="
+echo "== 1. v2.2.0 identity =="
 ver=$("$sh_bin" --version 2>&1); rc=$?
-check "--version prints 'spdhost 2.0.0' (rc $rc)" bash -c '[ "$1" = 0 ] && [ "$2" = "spdhost 2.0.0" ]' _ "$rc" "$ver"
+check "--version prints 'spdhost 2.2.0' (rc $rc)" bash -c '[ "$1" = 0 ] && [ "$2" = "spdhost 2.2.0" ]' _ "$rc" "$ver"
 caps=$("$sh_bin" caps 2>&1); rc=$?
-check "caps emits version=2.0.0 (rc $rc)" bash -c '[ "$1" = 0 ] && grep -qx "version=2.0.0" <<<"$2"' _ "$rc" "$caps"
+check "caps emits version=2.2.0 (rc $rc)" bash -c '[ "$1" = 0 ] && grep -qx "version=2.2.0" <<<"$2"' _ "$rc" "$caps"
 "$sh_bin" --dry-run --events "$tmp/ev.jsonl" ping >/dev/null 2>&1; rc=$?
-check "--events start event emits version=2.0.0 (rc $rc)" \
-	bash -c '[ "$1" = 0 ] && head -n 1 "$2" | grep -q "\"version\":\"2.0.0\""' _ "$rc" "$tmp/ev.jsonl"
+check "--events start event emits version=2.2.0 (rc $rc)" \
+	bash -c '[ "$1" = 0 ] && head -n 1 "$2" | grep -q "\"version\":\"2.2.0\""' _ "$rc" "$tmp/ev.jsonl"
 
 echo "== 2. Bug #1: read-parts applies nv1 -> nv2+512 adjustment =="
 printf '%s\n' 'misc 1024' 'l_fixnv1 1024' 'l_fixnv2 1024' 'boot_a 2048' > "$tmp/pt_nv"
@@ -575,6 +575,200 @@ if [[ -f $root/fdl/ums9230/universal/fdl1-dl.bin ]]; then
 		bash -c '[ "$1" != 0 ] && grep -q "no model-specific fdl2-cboot.bin" <<<"$2" && ! grep -q "REACHED_CONFIRM" <<<"$2"' \
 		_ "$rc" "$out"
 fi
+
+echo "== 19. v2.2.0 regressions (H1 SPRD4, H2 NAND/UBI read-parts, erase-part guard, usb-scan) =="
+
+# 19a. usb-scan: empty, sysfs prioritization, direct /dev/bus/usb descriptor fallback, arg validation
+mkdir -p "$tmp/uscan_empty_sys" "$tmp/uscan_empty_dev"
+out=$(SPDHOST_USB_SCAN_NO_LIBUSB=1 USB_SYSFS_ROOT="$tmp/uscan_empty_sys" \
+	SPDHOST_USBFS_ROOT="$tmp/uscan_empty_dev" "$sh_bin" usb-scan 2>&1); rc=$?
+check "usb-scan exits 0 with empty output when 0 devices found (rc $rc)" \
+	bash -c '[ "$1" = 0 ] && [ -z "$2" ]' _ "$rc" "$out"
+
+mkdir -p "$tmp/uscan_sys/1-1" "$tmp/uscan_sys/1-2" "$tmp/uscan_sys/1-3"
+printf '1\n' >"$tmp/uscan_sys/1-1/busnum"; printf '2\n' >"$tmp/uscan_sys/1-1/devnum"
+printf '046d\n' >"$tmp/uscan_sys/1-1/idVendor"; printf 'c52b\n' >"$tmp/uscan_sys/1-1/idProduct"
+printf '12\n' >"$tmp/uscan_sys/1-1/speed"; printf 'Logitech\n' >"$tmp/uscan_sys/1-1/manufacturer"
+printf 'USB Receiver\n' >"$tmp/uscan_sys/1-1/product"
+printf '1\n' >"$tmp/uscan_sys/1-2/busnum"; printf '4\n' >"$tmp/uscan_sys/1-2/devnum"
+printf '1782\n' >"$tmp/uscan_sys/1-2/idVendor"; printf '4d03\n' >"$tmp/uscan_sys/1-2/idProduct"
+printf '480\n' >"$tmp/uscan_sys/1-2/speed"; printf 'Spreadtrum\n' >"$tmp/uscan_sys/1-2/manufacturer"
+printf 'SPRD U2S Diag\n' >"$tmp/uscan_sys/1-2/product"
+printf '1\n' >"$tmp/uscan_sys/1-3/busnum"; printf '5\n' >"$tmp/uscan_sys/1-3/devnum"
+printf '1782\n' >"$tmp/uscan_sys/1-3/idVendor"; printf '4d00\n' >"$tmp/uscan_sys/1-3/idProduct"
+printf '480\n' >"$tmp/uscan_sys/1-3/speed"; printf 'Unisoc\n' >"$tmp/uscan_sys/1-3/manufacturer"
+printf 'SPRD BROM\n' >"$tmp/uscan_sys/1-3/product"
+out=$(SPDHOST_USB_SCAN_NO_LIBUSB=1 USB_SYSFS_ROOT="$tmp/uscan_sys" \
+	SPDHOST_USBFS_ROOT="$tmp/uscan_empty_dev" "$sh_bin" usb-scan 2>&1); rc=$?
+line1=$(printf '%s\n' "$out" | sed -n 1p)
+line2=$(printf '%s\n' "$out" | sed -n 2p)
+line3=$(printf '%s\n' "$out" | sed -n 3p)
+check "usb-scan formats structured lines and prioritizes 1782:4d00 > 1782:4d03 > other (rc $rc)" \
+	bash -c '[ "$1" = 0 ] && [ "$2" = "bus=1 dev=5 vid=1782 pid=4d00 speed=high mfg=Unisoc prod=SPRD BROM" ] && [ "$3" = "bus=1 dev=4 vid=1782 pid=4d03 speed=high mfg=Spreadtrum prod=SPRD U2S Diag" ] && [ "$4" = "bus=1 dev=2 vid=046d pid=c52b speed=full mfg=Logitech prod=USB Receiver" ]' \
+	_ "$rc" "$line1" "$line2" "$line3"
+
+# Direct /dev/bus/usb/*/* 18-byte USB Device Descriptor fallback when sysfs is unavailable
+mkdir -p "$tmp/uscan_dev/002"
+python3 - "$tmp/uscan_dev/002/007" <<'PY'
+import struct, sys
+# USB_DT_DEVICE (18 bytes): bLength=18, bDescriptorType=1, bcdUSB=0x0200,
+# class/sub/proto/mps0=0, idVendor=0x1782, idProduct=0x4d00, bcdDevice=0x0100, strings=0, cfg=1
+desc = struct.pack('<BBHBBBBHHHBBBB', 18, 1, 0x0200, 0, 0, 0, 64, 0x1782, 0x4d00, 0x0100, 0, 0, 0, 1)
+open(sys.argv[1], 'wb').write(desc)
+PY
+out=$(SPDHOST_USB_SCAN_NO_LIBUSB=1 USB_SYSFS_ROOT="$tmp/uscan_empty_sys" \
+	SPDHOST_USBFS_ROOT="$tmp/uscan_dev" "$sh_bin" usb-scan 2>&1); rc=$?
+check "usb-scan parses /dev/bus/usb/*/* 18-byte descriptor directly without sysfs (rc $rc)" \
+	bash -c '[ "$1" = 0 ] && [ "$2" = "bus=2 dev=7 vid=1782 pid=4d00 speed=high mfg=- prod=-" ]' _ "$rc" "$out"
+
+# 19b. Resolved erase-part guard (misc, misc_a, misc_b, numeric 0 -> splloader, numeric 1 -> misc)
+printf '%s\n' 'misc 1024' 'misc_a 1024' 'misc_b 1024' 'boot_a 4096' >"$tmp/pt_erase_guard"
+for target in misc misc_a misc_b 0 1; do
+	MOCK_PTABLE="$tmp/pt_erase_guard" run_mock "$tmp/eg_${target}.seq" --yes --dangerous \
+		"${LOAD[@]}" parts "$tmp/eg_${target}.pt" erase-part "$target" >"$tmp/eg_${target}.log" 2>&1; rc=$?
+	check "erase-part $target refused on resolved name with zero ERASE frames (rc $rc)" \
+		bash -c '[ "$1" != 0 ] && grep -q "erase-part: refusing" "$2" && ! grep -q "^SEQ 0a " "$3"' \
+		_ "$rc" "$tmp/eg_${target}.log" "$tmp/eg_${target}.seq"
+done
+
+# 19c. H2: spd_read_parts UBI filename scaling & NAND no-table probing
+printf '%s\n' 'boot_a 2048' 'system 2048' >"$tmp/pt_h2"
+cat >"$tmp/ubi_nand.xml" <<'EOF'
+<Partitions>
+	<Partition id="boot_a" size="1"/>
+	<Partition id="system" size="0xffffffff"/>
+</Partitions>
+EOF
+mkdir -p "$tmp/h2_out"
+MOCK_PTABLE="$tmp/pt_h2" MOCK_NO_PTABLE=1 run_mock "$tmp/h2.seq" "${LOAD[@]}" \
+	nand_id 0x15 read-parts "$tmp/ubi_nand.xml" "$tmp/h2_out" >"$tmp/h2.log" 2>&1; rc=$?
+h2_boot=$(stat -c%s "$tmp/h2_out/boot_a.bin" 2>/dev/null || echo 0)
+h2_sys=$(stat -c%s "$tmp/h2_out/system.bin" 2>/dev/null || echo 0)
+check "H2: read-parts ubi_nand.xml on no-table NAND scales UBI (1142784) & probes 0xffffffff (2097152) (rc $rc, boot=$h2_boot sys=$h2_sys)" \
+	bash -c '[ "$1" = 0 ] && [ "$2" = 1142784 ] && [ "$3" = 2097152 ]' _ "$rc" "$h2_boot" "$h2_sys"
+
+# 19d. H1: spd_do_fdl handles io->sprd4 one-loader devices cleanly (BootROM & FDL1 SPRD4)
+cat >"$tmp/sprd4_unit.c" <<'EOF'
+#define _POSIX_C_SOURCE 200809L
+#define _FILE_OFFSET_BITS 64
+#include "cli_priv.h"
+#include "writecmd.h"
+#include "plan.h"
+#include "util.h"
+#include <stdio.h>
+#include <string.h>
+
+static int mode_sprd4_at = 0; /* 1 = BootROM VER, 2 = FDL1 VER */
+static int n_send_loader = 0, n_exec = 0, n_flash_info = 0, n_parts_ensure = 0;
+
+int spd_usb_line_state(struct spd_usb *u) { (void)u; return 0; }
+void spd_brom_after_line_state(struct spd *io) { (void)io; }
+int spd_check_baud(struct spd *io, int nb, int tries) {
+	(void)nb; (void)tries;
+	if (mode_sprd4_at == 1) io->sprd4 = 1;
+	return 0;
+}
+int spd_check_baud_loader(struct spd *io) {
+	if (mode_sprd4_at == 2) io->sprd4 = 1;
+	return 0;
+}
+int spd_connect(struct spd *io) { (void)io; return 0; }
+int spd_keep_charge(struct spd *io) { (void)io; return 0; }
+int spd_send_loader(struct spd *io, const char *p, uint32_t a) {
+	(void)io; (void)p; (void)a; n_send_loader++; return 0;
+}
+int spd_send_loader_appended(struct spd *io, const char *p, uint32_t a, const char *s, uint32_t sa) {
+	(void)io; (void)p; (void)a; (void)s; (void)sa; n_send_loader++; return 0;
+}
+int spd_send_exec_file(struct spd *io, const char *p, uint32_t a) {
+	(void)io; (void)p; (void)a; return 0;
+}
+int spd_exec(struct spd *io, int ms, int allow) {
+	(void)io; (void)ms; (void)allow; n_exec++; return 0;
+}
+int spd_flash_info(struct spd *io) { (void)io; n_flash_info++; return 0; }
+int spd_parts_ensure(struct spd *io) { (void)io; n_parts_ensure++; return 0; }
+int spd_active_slot(struct spd *io) { (void)io; return 0; }
+int spd_lookup_part(struct spd *io, const char *n, int s, char *o, size_t c, uint64_t *sz) {
+	(void)io; (void)n; (void)s; (void)o; (void)c; (void)sz; return -1;
+}
+int spd_write_misc_image(struct spd *io, int y, const char *p, int m) {
+	(void)io; (void)y; (void)p; (void)m; return 0;
+}
+void spd_authorize_write(int y, const char *w, const char *n, const uint8_t *h, size_t d) {
+	(void)y; (void)w; (void)n; (void)h; (void)d;
+}
+int spd_write_named(struct spd *io, const char *n, const char *p, int s) {
+	(void)io; (void)n; (void)p; (void)s; return 0;
+}
+int spd_plan_readback(struct spd *io, const char *n, int s, const char *p) {
+	(void)io; (void)n; (void)s; (void)p; return 0;
+}
+int spd_file_len(const char *p, uint64_t *o) { (void)p; (void)o; return -1; }
+int spd_ptab_sizes_verified(const struct spd *io) { (void)io; return 1; }
+uint64_t spd_check_partition_ex(struct spd *io, const char *n, int ns, int ab, int *ex) {
+	(void)io; (void)n; (void)ns; (void)ab; (void)ex; return 0;
+}
+int spd_read_part(struct spd *io, const char *n, uint64_t off, uint64_t sz, const char *o) {
+	(void)io; (void)n; (void)off; (void)sz; (void)o; return 0;
+}
+int spd_erase_part(struct spd *io, const char *n) { (void)io; (void)n; return 0; }
+int spd_find_part(const struct spd *io, const char *n) { (void)io; (void)n; return -1; }
+void spd_confirm(int y, const char *a, const char *b) { (void)y; (void)a; (void)b; }
+struct spd_op *spd_plan_writes(struct spd *io, const char *d, int f, int fl, int *n) {
+	(void)io; (void)d; (void)f; (void)fl; if (n) *n = 0; return NULL;
+}
+int spd_set_active_slot(struct spd *io, int y, char w, int f, int b) {
+	(void)io; (void)y; (void)w; (void)f; (void)b; return 0;
+}
+
+int main(void) {
+	struct spd io;
+
+	/* Case 1: BootROM returns SPRD4 -> skips FDL1 & FDL2 uploads, advances to stage 2, 2nd fdl skipped */
+	memset(&io, 0, sizeof(io));
+	mode_sprd4_at = 1; n_send_loader = n_exec = n_flash_info = n_parts_ensure = 0;
+	spd_do_fdl(&io, 1, "fdl1.bin", 0x5500);
+	if (io.fdl_stage != 2 || n_send_loader != 0 || n_exec != 2 || n_flash_info != 1 || n_parts_ensure != 1) {
+		fprintf(stderr, "case1 failed: stage=%d send=%d exec=%d fi=%d pe=%d\n",
+			io.fdl_stage, n_send_loader, n_exec, n_flash_info, n_parts_ensure);
+		return 1;
+	}
+	spd_do_fdl(&io, 0, "fdl2.bin", 0x9efffe00);
+	if (io.fdl_stage != 2 || n_send_loader != 0 || n_exec != 2) {
+		fprintf(stderr, "case1 2nd fdl failed: stage=%d send=%d exec=%d\n",
+			io.fdl_stage, n_send_loader, n_exec);
+		return 2;
+	}
+
+	/* Case 2: FDL1 returns SPRD4 -> uploads FDL1 once, skips FDL2 upload, advances to stage 2 */
+	memset(&io, 0, sizeof(io));
+	mode_sprd4_at = 2; n_send_loader = n_exec = n_flash_info = n_parts_ensure = 0;
+	spd_do_fdl(&io, 1, "fdl1.bin", 0x5500);
+	if (io.fdl_stage != 2 || n_send_loader != 1 || n_exec != 2 || n_flash_info != 1 || n_parts_ensure != 1) {
+		fprintf(stderr, "case2 failed: stage=%d send=%d exec=%d fi=%d pe=%d\n",
+			io.fdl_stage, n_send_loader, n_exec, n_flash_info, n_parts_ensure);
+		return 3;
+	}
+	spd_do_fdl(&io, 0, "fdl2.bin", 0x9efffe00);
+	if (io.fdl_stage != 2 || n_send_loader != 1 || n_exec != 2)
+		return 4;
+
+	/* Case 3: Reconnected at stage 1 with sprd4=1 -> skips FDL2 upload, executes FDL2 */
+	memset(&io, 0, sizeof(io));
+	io.fdl_stage = 1; io.sprd4 = 1;
+	n_send_loader = n_exec = n_flash_info = n_parts_ensure = 0;
+	spd_do_fdl(&io, 0, "fdl2.bin", 0x9efffe00);
+	if (io.fdl_stage != 2 || n_send_loader != 0 || n_exec != 1 || n_flash_info != 1 || n_parts_ensure != 1)
+		return 5;
+
+	return 0;
+}
+EOF
+"${CC:-cc}" "${san_flags[@]}" -std=c11 -D_FILE_OFFSET_BITS=64 -I"$root/src" \
+	-o "$tmp/sprd4_unit" "$tmp/sprd4_unit.c" "$root/src/part_ops.c" 2>"$tmp/sprd4_unit.err"
+check "H1: spd_do_fdl SPRD4 unit skips FDL1/FDL2 uploads and advances via EXEC_DATA" \
+	bash -c '[ -x "$1" ] && "$1"' _ "$tmp/sprd4_unit"
 
 echo
 echo "v2-core-regressions: $pass passed, $fail failed"

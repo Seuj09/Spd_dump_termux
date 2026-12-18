@@ -231,6 +231,14 @@ mkdir -p "$pkg/backup"
 cp "$root/backup/"*.txt "$pkg/backup/" 2>/dev/null || true
 cp "$root/docs/"*.md "$pkg/docs/"
 cp "$root/README.md" "$root/LICENSE" "$root/FAQ.md" "$pkg/"
+# Bundle the separate Native Root CLI wrappers (root/spdhost-root, root/menu-root.sh)
+# alongside scripts/ so rooted Termux users get zero-chroot direct /dev/bus/usb support.
+if [[ -f "$root/../root/spdhost-root" && -f "$root/../root/menu-root.sh" ]]; then
+	mkdir -p "$pkg/root"
+	cp "$root/../root/spdhost-root" "$root/../root/menu-root.sh" "$pkg/root/"
+	cp "$root/../root/README.md" "$pkg/root/" 2>/dev/null || true
+	chmod +x "$pkg/root/spdhost-root" "$pkg/root/menu-root.sh"
+fi
 chmod +x "$pkg/spdhost" "$pkg/spd_dump/spd_dump" \
 	"$pkg/scripts/menu.sh" "$pkg/scripts/spdhost-usb" "$pkg/scripts/install-termux.sh" \
 	"$pkg/spd_dump/scripts/spd_dump-usb"

@@ -12,7 +12,9 @@ import io.github.seuj09.spdhost.engine.CoreRunner
 import io.github.seuj09.spdhost.engine.EngineController
 import io.github.seuj09.spdhost.engine.PacRunner
 import io.github.seuj09.spdhost.engine.PlanRunner
+import io.github.seuj09.spdhost.engine.SessionOptions
 import io.github.seuj09.spdhost.engine.SessionOptionsRepo
+import io.github.seuj09.spdhost.engine.TransportMode
 import io.github.seuj09.spdhost.engine.UnlockRepo
 import io.github.seuj09.spdhost.loader.LoaderRepo
 import io.github.seuj09.spdhost.ui.GlassIntensity
@@ -20,18 +22,27 @@ import io.github.seuj09.spdhost.ui.ThemeCanvas
 import io.github.seuj09.spdhost.ui.ThemeMode
 import io.github.seuj09.spdhost.ui.UiAppearance
 import io.github.seuj09.spdhost.update.UpdateRepo
+import io.github.seuj09.spdhost.usb.RootController
 import io.github.seuj09.spdhost.usb.UsbBroker
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /** Pending session start awaiting the Android 13+ notification permission dialog (survives rotation). */
-data class PendingEngineStart(val commands: List<String>, val frpPart: String?)
+data class PendingEngineStart(
+    val commands: List<String>,
+    val frpPart: String?,
+    val transport: TransportMode = TransportMode.NO_ROOT,
+    val rootWaitSec: Int = SessionOptions.DEFAULT_ROOT_WAIT_SEC,
+)
 
 /** Process-wide holders: USB broker, core probe, loaders, dumps, exports, options, pac, updates, theme, armed action, and plans survive Activity recreation. */
 open class SpdhostApp : Application() {
     lateinit var broker: UsbBroker
         private set
+
+    /** Opt-in Root Direct USB probe & `/dev/bus/usb` scanner (never auto-probed on startup). */
+    val root by lazy { RootController(this) }
 
     /** Engine session state (P1-3); the session itself runs in EngineService. */
     val engine = EngineController()

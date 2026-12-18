@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Straighten
@@ -63,6 +64,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -74,6 +76,7 @@ import io.github.seuj09.spdhost.engine.EngineState
 import io.github.seuj09.spdhost.engine.PlanUiState
 import io.github.seuj09.spdhost.engine.SessionArgs
 import io.github.seuj09.spdhost.engine.SessionOptions
+import io.github.seuj09.spdhost.engine.TransportMode
 import io.github.seuj09.spdhost.engine.UnlockState
 import io.github.seuj09.spdhost.engine.formatBytes
 import io.github.seuj09.spdhost.loader.LoaderState
@@ -122,9 +125,12 @@ fun FlashTab(
 
     val caps = core?.caps?.caps.orEmpty()
     val table = dumps.table
-    val ending = options.ending
+    val readEnding = options.ending
+    val flashEnding = options.flashEnding
+    val isRootMode = options.transportMode == TransportMode.ROOT_DIRECT
     val isLiveUsb = usb is UsbState.Opened
-    val armPrefix = if (isLiveUsb) "" else "Arm: "
+    val armPrefix = if (isRootMode || isLiveUsb) "" else "Arm: "
+    val detectedSlot = engine.view.activeSlot ?: dumps.activeSlot
 
     var panelIdx by rememberSaveable { mutableIntStateOf(0) }
 
@@ -147,6 +153,64 @@ fun FlashTab(
 
     // C1: Staged misc.img path for offline pack-slot (falls back to current dump's misc.img).
     var pickedMiscPath by rememberSaveable { mutableStateOf<String?>(null) }
+
+    // Single-file SAF export state for packed misc-slot[ab].img and exported partition XMLs.
+    var metaRefreshTick by remember { mutableIntStateOf(0) }
+    var pendingExportFile by remember { mutableStateOf<File?>(null) }
+    var exportingSingle by remember { mutableStateOf(false) }
+
+    val saveImgDoc = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val src = pendingExportFile
+        pendingExportFile = null
+        if (uri != null && src != null) {
+            exportingSingle = true
+            app.exports.exportSingleFile(uri, src) { _, msg ->
+                scope.launch {
+                    exportingSingle = false
+                    onNotify(msg)
+                }
+            }
+        }
+    }
+    val saveXmlDoc = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/xml")) { uri ->
+        val src = pendingExportFile
+        pendingExportFile = null
+        if (uri != null && src != null) {
+            exportingSingle = true
+            app.exports.exportSingleFile(uri, src) { _, msg ->
+                scope.launch {
+                    exportingSingle = false
+                    onNotify(msg)
+                }
+            }
+        }
+    }
+
+    var packedMiscFiles by remember { mutableStateOf<List<File>>(emptyList()) }
+    var exportedXmlFiles by remember { mutableStateOf<List<File>>(emptyList()) }
+    LaunchedEffect(dumps.dir?.absolutePath, dumps.images, engine.running, metaRefreshTick) {
+        val d = dumps.dir
+        if (d == null) {
+            packedMiscFiles = emptyList()
+            exportedXmlFiles = emptyList()
+        } else {
+            val (packed, xmls) = withContext(Dispatchers.IO) {
+                val metaDir = File(SessionArgs.meta(d.absolutePath))
+                val files = metaDir.listFiles()?.filter { it.isFile && it.length() > 0L }.orEmpty()
+                val miscs = files.filter {
+                    it.name == "misc-slota.img" || it.name == "misc-slotb.img" ||
+                        (it.name.startsWith("misc-slot") && it.name.endsWith(".img"))
+                }.sortedByDescending { it.lastModified() }
+                val xmlList = files.filter {
+                    it.name.endsWith(".xml", ignoreCase = true) &&
+                        (it.name.startsWith("partition_") || it.name.startsWith("partitions-"))
+                }.sortedByDescending { it.lastModified() }
+                miscs to xmlList
+            }
+            packedMiscFiles = packed
+            exportedXmlFiles = xmls
+        }
+    }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { app.plans.stageImage(it) }
@@ -341,7 +405,7 @@ fun FlashTab(
                             GlassButton(
                                 onClick = {
                                     onRunReadOnly("Read partition table") { l, dir ->
-                                        SessionArgs.parts(l, dir, ending, options)
+                                        SessionArgs.parts(l, dir, readEnding, options)
                                     }
                                 },
                                 enabled = !busy,
@@ -374,14 +438,14 @@ fun FlashTab(
                 0 -> {
                     // ==================== PANEL 0: FLASH ====================
                     Column(verticalArrangement = Arrangement.spacedBy(density.sectionGap)) {
-                        // Ending selector strip
+                        // Post-Flash Ending selector strip
                         GlassCard {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                GlassSectionLabel("After Write")
+                                GlassSectionLabel("Post-Flash Ending")
                                 if (table != null) {
                                     GlassPill(accent = sem.success) {
                                         Text(
@@ -398,8 +462,8 @@ fun FlashTab(
                             ) {
                                 SessionArgs.Ending.entries.forEach { en ->
                                     GlassChip(
-                                        selected = ending == en,
-                                        onClick = { app.options.update { it.copy(ending = en) } },
+                                        selected = flashEnding == en,
+                                        onClick = { app.options.update { it.copy(flashEnding = en) } },
                                         label = en.label,
                                     )
                                 }
@@ -540,7 +604,7 @@ fun FlashTab(
                                 onClick = {
                                     val img = planUi.stagedImage ?: return@GlassButton
                                     onRequestPlan("write-part $cleanTarget", null) { l, dir ->
-                                        SessionArgs.writePart(l, dir, cleanTarget, img.file.absolutePath, ending, table, options)
+                                        SessionArgs.writePart(l, dir, cleanTarget, img.file.absolutePath, flashEnding, table, options)
                                     }
                                 },
                                 enabled = !busy && cleanTarget.isNotEmpty() && targetError == null && planUi.stagedImage != null,
@@ -592,7 +656,7 @@ fun FlashTab(
                                 onClick = {
                                     val batch = planUi.stagedBatch ?: return@GlassButton
                                     onRequestPlan("write-files (${UserMessages.plural(batch.files.size, "file")})", null) { l, dir ->
-                                        SessionArgs.writeFiles(l, dir, batch.dir.absolutePath, ending, options)
+                                        SessionArgs.writeFiles(l, dir, batch.dir.absolutePath, flashEnding, options)
                                     }
                                 },
                                 enabled = !busy && planUi.stagedBatch != null,
@@ -652,7 +716,7 @@ fun FlashTab(
                                 onClick = {
                                     val srcDir = restoreFolderPath ?: return@GlassButton
                                     onRequestPlan("${writeSlotMode.cmd} (${srcDir.substringAfterLast('/')})", null) { l, dir ->
-                                        SessionArgs.writeParts(l, dir, srcDir, writeSlotMode, ending, options)
+                                        SessionArgs.writeParts(l, dir, srcDir, writeSlotMode, flashEnding, options)
                                     }
                                 },
                                 enabled = !busy && restoreFolderPath != null,
@@ -677,11 +741,15 @@ fun FlashTab(
                         ) {
                             BentoActionTile(
                                 title = "Reboot System",
-                                subtitle = if (isLiveUsb) "Boot into Android" else "Arm: reboot Android",
+                                subtitle = if (isRootMode || isLiveUsb) "Boot into Android" else "Arm: reboot Android",
                                 icon = Icons.Rounded.RestartAlt,
                                 accent = sem.success,
                                 enabled = !busy && loaders.hasActiveLoader,
-                                badge = if (isLiveUsb) "Live" else "Arm",
+                                badge = when {
+                                    isRootMode -> "Root"
+                                    isLiveUsb -> "Live"
+                                    else -> "Arm"
+                                },
                                 onClick = {
                                     onRunReadOnly("Reboot to system") { l, _ ->
                                         SessionArgs.powerControl(l, SessionArgs.Ending.RESET, options)
@@ -693,11 +761,15 @@ fun FlashTab(
                             )
                             BentoActionTile(
                                 title = "Power Off",
-                                subtitle = if (isLiveUsb) "Shut down device" else "Arm: power off",
+                                subtitle = if (isRootMode || isLiveUsb) "Shut down device" else "Arm: power off",
                                 icon = Icons.Rounded.PowerSettingsNew,
                                 accent = sem.info,
                                 enabled = !busy && loaders.hasActiveLoader,
-                                badge = if (isLiveUsb) "Live" else "Arm",
+                                badge = when {
+                                    isRootMode -> "Root"
+                                    isLiveUsb -> "Live"
+                                    else -> "Arm"
+                                },
                                 onClick = {
                                     onRunReadOnly("Power off") { l, _ ->
                                         SessionArgs.powerControl(l, SessionArgs.Ending.POWER_OFF, options)
@@ -716,9 +788,29 @@ fun FlashTab(
                                 subtitle = "ops set-active A/B · BCB reboot",
                                 icon = Icons.Rounded.SwapHoriz,
                                 accent = MaterialTheme.colorScheme.primary,
-                                badge = if ("ops-misc" in caps) "ops-misc" else null,
+                                badge = detectedSlot?.let { "Slot ${it.uppercase(Locale.US)}" }
+                                    ?: if ("ops-misc" in caps) "ops-misc" else null,
+                                badgeAccent = if (detectedSlot != null) sem.success else null,
                             )
-                            GlassSectionLabel("Set Active Slot (A/B)")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                GlassSectionLabel("Set Active Slot (A/B)")
+                                if (detectedSlot != null) {
+                                    GlassPill(accent = sem.success) {
+                                        Text(
+                                            text = "Active: Slot ${detectedSlot.uppercase(Locale.US)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = sem.success,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 SessionArgs.Slot.entries.forEach { s ->
                                     GlassChip(
@@ -740,7 +832,7 @@ fun FlashTab(
                                 GlassChip(
                                     selected = activeBcb == null,
                                     onClick = { activeBcb = null },
-                                    label = "None (${ending.word})",
+                                    label = "None (${readEnding.word})",
                                 )
                                 SessionArgs.RebootTarget.entries.forEach { t ->
                                     GlassChip(
@@ -753,7 +845,7 @@ fun FlashTab(
                             GlassButton(
                                 onClick = {
                                     onRequestPlan("set-active ${activeSlot.word}", null) { l, dir ->
-                                        SessionArgs.setActive(l, dir, activeSlot, ending, activeBcb, options)
+                                        SessionArgs.setActive(l, dir, activeSlot, readEnding, activeBcb, options)
                                     }
                                 },
                                 enabled = !busy && "ops-misc" in caps,
@@ -783,6 +875,113 @@ fun FlashTab(
                                         enabled = !busy && "ops-misc" in caps,
                                     ) {
                                         Text("Reboot ${target.label}")
+                                    }
+                                }
+                            }
+                        }
+
+                        // Guarded misc Backup Restore card
+                        GlassCard {
+                            FlashCardHeader(
+                                title = "Guarded misc Backup Restore",
+                                subtitle = "SHA-256 verified meta/misc-before-*.img backups only · via PlanDialog",
+                                icon = Icons.Rounded.Restore,
+                                accent = sem.info,
+                                badge = if (dumps.miscBackups.isNotEmpty()) "${dumps.miscBackups.size}" else null,
+                                badgeAccent = sem.info,
+                            )
+                            if (dumps.miscBackups.isEmpty()) {
+                                Text(
+                                    "No misc backups found in this dump folder (meta/misc-before-*.img). Backups are recorded automatically before slot switches or BCB writes.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    dumps.miscBackups.forEach { backup ->
+                                        val badgeColor = if (backup.verified) sem.success else sem.warning
+                                        Surface(
+                                            color = sem.monoSurface.copy(alpha = 0.78f),
+                                            shape = shapes.inner,
+                                            border = glassSpecularBorder(accent = badgeColor),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Text(
+                                                        text = backup.name,
+                                                        fontFamily = FontFamily.Monospace,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                    Spacer(Modifier.size(6.dp))
+                                                    GlassPill(accent = badgeColor) {
+                                                        Text(
+                                                            text = if (backup.verified) "SHA-256 OK" else "Unverified",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = badgeColor,
+                                                            maxLines = 1,
+                                                            softWrap = false,
+                                                        )
+                                                    }
+                                                }
+                                                Text(
+                                                    text = "${formatBytes(backup.bytes)} · sha256 ${backup.sha256.take(16)}…",
+                                                    fontFamily = FontFamily.Monospace,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                                FlowRow(
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    GlassButton(
+                                                        onClick = {
+                                                            onRequestPlan("Restore misc (${backup.name})", null) { l, dir ->
+                                                                SessionArgs.restoreMiscBackup(
+                                                                    l,
+                                                                    SessionArgs.meta(dir),
+                                                                    backup.file.absolutePath,
+                                                                    flashEnding,
+                                                                    options,
+                                                                )
+                                                            }
+                                                        },
+                                                        enabled = backup.verified && !busy && loaders.hasActiveLoader && hasStateTable,
+                                                    ) {
+                                                        Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                        Spacer(Modifier.size(6.dp))
+                                                        Text(
+                                                            if (backup.verified) "Review Plan: Restore misc" else "Unverified — Blocked",
+                                                            fontWeight = FontWeight.SemiBold,
+                                                        )
+                                                    }
+                                                    GlassOutlinedButton(
+                                                        onClick = {
+                                                            pendingExportFile = backup.file
+                                                            saveImgDoc.launch(backup.name)
+                                                        },
+                                                        enabled = !exportingSingle,
+                                                    ) {
+                                                        Icon(Icons.Rounded.SaveAlt, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                        Spacer(Modifier.size(4.dp))
+                                                        Text("Save")
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -855,7 +1054,7 @@ fun FlashTab(
                             GlassOutlinedButton(
                                 onClick = {
                                     onRequestPlan("erase-part $cleanErase", null) { l, dir ->
-                                        SessionArgs.erasePart(l, dir, cleanErase, ending, table, options)
+                                        SessionArgs.erasePart(l, dir, cleanErase, flashEnding, table, options)
                                     }
                                 },
                                 enabled = !busy && cleanErase.isNotEmpty() && eraseErr == null,
@@ -897,7 +1096,7 @@ fun FlashTab(
                                 GlassOutlinedButton(
                                     onClick = {
                                         onRunReadOnly("part-size $q") { l, dir ->
-                                            SessionArgs.partSize(l, dir, q, ending, options)
+                                            SessionArgs.partSize(l, dir, q, readEnding, options)
                                         }
                                     },
                                     enabled = !busy && loaders.hasActiveLoader && q.isNotEmpty() && EngineArgv.partNameOk(q),
@@ -955,7 +1154,10 @@ fun FlashTab(
                                             val out = File(SessionArgs.meta(dir.absolutePath), "misc-slot${slot.word}.img")
                                             app.plans.runPackSlot(slot, inFile, out) { ok, msg ->
                                                 scope.launch {
-                                                    if (ok) app.dumps.refresh()
+                                                    if (ok) {
+                                                        app.dumps.refresh()
+                                                        metaRefreshTick++
+                                                    }
                                                     onNotify(msg)
                                                 }
                                             }
@@ -963,6 +1165,37 @@ fun FlashTab(
                                         enabled = !planUi.busy && activeMiscInput != null,
                                     ) {
                                         Text("Pack Slot ${slot.word.uppercase(Locale.US)}")
+                                    }
+                                }
+                            }
+                            if (packedMiscFiles.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    packedMiscFiles.forEach { f ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = "${f.name} (${formatBytes(f.length())})",
+                                                fontFamily = FontFamily.Monospace,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Spacer(Modifier.size(8.dp))
+                                            GlassOutlinedButton(
+                                                onClick = {
+                                                    pendingExportFile = f
+                                                    saveImgDoc.launch(f.name)
+                                                },
+                                                enabled = !exportingSingle,
+                                            ) {
+                                                Icon(Icons.Rounded.SaveAlt, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                Spacer(Modifier.size(4.dp))
+                                                Text("Save to Downloads")
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1028,7 +1261,7 @@ fun FlashTab(
                                                 dir,
                                                 SessionArgs.meta(dir),
                                                 enable = false,
-                                                ending = ending,
+                                                ending = flashEnding,
                                                 options = options,
                                             )
                                         }
@@ -1046,7 +1279,7 @@ fun FlashTab(
                                                 dir,
                                                 SessionArgs.meta(dir),
                                                 enable = true,
-                                                ending = ending,
+                                                ending = flashEnding,
                                                 options = options,
                                             )
                                         }
@@ -1105,7 +1338,7 @@ fun FlashTab(
                                             l,
                                             dir,
                                             "${SessionArgs.meta(dir)}/${target}-before-$ts.img",
-                                            ending,
+                                            flashEnding,
                                             options,
                                         )
                                     }
@@ -1145,7 +1378,7 @@ fun FlashTab(
                                                 l,
                                                 dir,
                                                 "${SessionArgs.meta(dir)}/partitions-$ts.xml",
-                                                ending,
+                                                readEnding,
                                                 options,
                                             )
                                         }
@@ -1167,6 +1400,37 @@ fun FlashTab(
                                 if (planUi.stagedXml != null) {
                                     TextButton(onClick = app.plans::clearStagedXml, enabled = !planUi.busy) {
                                         Text("Clear XML")
+                                    }
+                                }
+                            }
+                            if (exportedXmlFiles.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    exportedXmlFiles.take(4).forEach { xmlFile ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = "${xmlFile.name} (${formatBytes(xmlFile.length())})",
+                                                fontFamily = FontFamily.Monospace,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Spacer(Modifier.size(8.dp))
+                                            GlassOutlinedButton(
+                                                onClick = {
+                                                    pendingExportFile = xmlFile
+                                                    saveXmlDoc.launch(xmlFile.name)
+                                                },
+                                                enabled = !exportingSingle,
+                                            ) {
+                                                Icon(Icons.Rounded.SaveAlt, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                Spacer(Modifier.size(4.dp))
+                                                Text("Save to Downloads")
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1197,7 +1461,7 @@ fun FlashTab(
                                 onClick = {
                                     val xml = planUi.stagedXml ?: return@GlassButton
                                     onRequestPlan("repartition (${xml.displayName})", null) { l, dir ->
-                                        SessionArgs.repartition(l, dir, xml.file.absolutePath, ending, options)
+                                        SessionArgs.repartition(l, dir, xml.file.absolutePath, flashEnding, options)
                                     }
                                 },
                                 enabled = !busy && xmlValid,

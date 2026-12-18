@@ -38,10 +38,10 @@ class EngineLaunchPolicyTest {
     @Test fun startForegroundIsGuarded() {
         val src = File("src/main/kotlin/io/github/seuj09/spdhost/engine/EngineService.kt").readText()
         assertTrue(src.contains("catch (e: SecurityException)"))
-        // goForeground() is called only from the START branch, after startRefusal.
-        val calls = Regex("""goForeground\(\)""").findAll(src).count()
+        // goForeground(...) is called only from the START branch, after startRefusal.
+        val calls = Regex("""goForeground\(""").findAll(src).count()
         assertEquals(2, calls) // definition + one call
-        assertTrue(src.indexOf("startRefusal(") < src.indexOf("goForeground()"))
+        assertTrue(src.indexOf("startRefusal(") < src.indexOf("goForeground("))
         assertFalse(src.contains("setAction(ACTION_STOP)"))
     }
 

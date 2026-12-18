@@ -2,10 +2,11 @@ package io.github.seuj09.spdhost.usb
 
 import java.util.Locale
 
-/** Spreadtrum/Unisoc BROM download mode. Mirrors res/xml/device_filter.xml. */
+/** Spreadtrum/Unisoc BROM & Diag USB IDs. Mirrors res/xml/device_filter.xml. */
 object UsbIds {
     const val VENDOR_SPRD = 0x1782 // 6018
     const val PRODUCT_BROM = 0x4d00 // 19712
+    const val PRODUCT_DIAG = 0x4d03 // 19715
 }
 
 /** One endpoint of a USB interface, as UsbEndpoint reports it. */
@@ -51,6 +52,7 @@ data class DeviceInfo(
     val vidPid: String get() = "%04x:%04x".format(Locale.US, vendorId, productId)
     val isSprd: Boolean get() = vendorId == UsbIds.VENDOR_SPRD
     val isBrom: Boolean get() = isSprd && productId == UsbIds.PRODUCT_BROM
+    val isDiag: Boolean get() = isSprd && productId == UsbIds.PRODUCT_DIAG
 }
 
 /** Result of looking at everything attached. */
@@ -69,20 +71,22 @@ sealed interface Selection {
 }
 
 object DeviceFilter {
-    fun matches(vendorId: Int, productId: Int): Boolean =
-        vendorId == UsbIds.VENDOR_SPRD && productId == UsbIds.PRODUCT_BROM
+    fun matches(vendorId: Int, productId: Int, allowDiag: Boolean = false): Boolean =
+        vendorId == UsbIds.VENDOR_SPRD &&
+            (productId == UsbIds.PRODUCT_BROM || (allowDiag && productId == UsbIds.PRODUCT_DIAG))
 
     /**
      * Plan P1-2: refuse more than one 1782 device (whatever their PIDs), so the
      * app can never pick the wrong phone. Non-1782 devices (hubs, keyboards)
-     * are ignored.
+     * are ignored. When [allowDiag] is true (Diag Kick enabled), 1782:4d03 is
+     * accepted alongside 1782:4d00.
      */
-    fun select(attached: Collection<DeviceInfo>): Selection {
+    fun select(attached: Collection<DeviceInfo>, allowDiag: Boolean = false): Selection {
         val sprd = attached.filter { it.isSprd }.sortedBy { it.name }
         return when {
             sprd.isEmpty() -> Selection.None
             sprd.size > 1 -> Selection.Multiple(sprd)
-            sprd[0].isBrom -> Selection.One(sprd[0])
+            sprd[0].isBrom || (allowDiag && sprd[0].isDiag) -> Selection.One(sprd[0])
             else -> Selection.Unsupported(sprd[0])
         }
     }

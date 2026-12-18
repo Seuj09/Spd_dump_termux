@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import io.github.seuj09.spdhost.engine.EngineService
+import io.github.seuj09.spdhost.engine.formatBytes
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -60,6 +61,109 @@ class ExportRepo(private val ctx: Context) {
             } finally {
                 EngineService.stopExportForeground(ctx)
                 _state.update { it.copy(running = false, cancelling = false, progress = null) }
+            }
+        }
+    }
+
+    /**
+     * Copies a single app-private file (e.g. exported `partition_*.xml`,
+     * `misc-slot[ab].img`, or `misc-before-*.img`) to a SAF document [targetUri]
+     * opened strictly with `"rwt"` and verified via SHA-256.
+     */
+    fun exportSingleFile(
+        targetUri: Uri,
+        srcFile: File,
+        onResult: (ok: Boolean, message: String) -> Unit = { _, _ -> },
+    ) {
+        worker.execute {
+            if (!srcFile.isFile || !srcFile.canRead()) {
+                onResult(false, "Source file not found: ${srcFile.name}")
+                return@execute
+            }
+            val result = try {
+                val wantSize = srcFile.length()
+                val wantSha = Exporter.sha256(srcFile)
+                val os = ctx.contentResolver.openOutputStream(targetUri, "rwt")
+                if (os == null) {
+                    runCatching { DocumentsContract.deleteDocument(ctx.contentResolver, targetUri) }
+                    false to "Couldn't open destination file for writing"
+                } else {
+                    val copyRes = os.use { dst ->
+                        srcFile.inputStream().use { src ->
+                            Exporter.copyVerified(srcFile.name, src, dst, wantSha, wantSize)
+                        }
+                    }
+                    when (copyRes) {
+                        is Exporter.Result.Ok -> true to "Saved ${srcFile.name} (${formatBytes(copyRes.bytes)})"
+                        else -> {
+                            runCatching { DocumentsContract.deleteDocument(ctx.contentResolver, targetUri) }
+                            false to "Verification failed saving ${srcFile.name}: $copyRes"
+                        }
+                    }
+                }
+            } catch (e: SecurityException) {
+                runCatching { DocumentsContract.deleteDocument(ctx.contentResolver, targetUri) }
+                false to "Access to destination was denied: ${e.message ?: "security error"}"
+            } catch (t: Throwable) {
+                runCatching { DocumentsContract.deleteDocument(ctx.contentResolver, targetUri) }
+                false to "Couldn't save ${srcFile.name}: ${t.message ?: t.javaClass.simpleName}"
+            }
+            log(if (result.first) "ok   ${result.second}" else "FAIL ${result.second}")
+            onResult(result.first, result.second)
+        }
+    }
+
+    /**
+     * Exports all files in [srcDir] (e.g. extracted `.pac` images) into a subfolder
+     * named [label] under a SAF [treeUri], with live progress and FGS protection.
+     */
+    fun exportDirectory(
+        treeUri: Uri,
+        srcDir: File,
+        label: String,
+        onResult: (ok: Boolean, message: String) -> Unit = { _, _ -> },
+    ) {
+        if (_state.value.running) {
+            onResult(false, "Another export is already running")
+            return
+        }
+        if (!srcDir.isDirectory) {
+            onResult(false, "Folder not found: ${srcDir.name}")
+            return
+        }
+        cancel.set(false)
+        _state.value = ExportState(running = true)
+        val cleanLabel = label.trim().ifEmpty { srcDir.name }
+        EngineService.startExportForeground(ctx, "Exporting $cleanLabel…")
+        worker.execute {
+            var lastNotifMs = 0L
+            var outcome: Pair<Boolean, String> = false to "Export failed"
+            try {
+                val (okCount, badCount) = ExportJob(SafSink(ctx.contentResolver, treeUri), ::log) { cancel.get() }
+                    .runDirectory(srcDir, cleanLabel) { p ->
+                        _state.update { it.copy(progress = p) }
+                        val now = System.currentTimeMillis()
+                        if (now - lastNotifMs >= 500L) {
+                            lastNotifMs = now
+                            EngineService.updateExportNotification(ctx, p.summary(), p.fraction)
+                        }
+                    }
+                outcome = when {
+                    cancel.get() -> false to "Export cancelled ($okCount saved)"
+                    okCount == 0 && badCount == 0 -> false to "No files to export in $cleanLabel"
+                    badCount == 0 -> true to "Exported $okCount file(s) to $cleanLabel"
+                    else -> false to "Exported $okCount file(s), $badCount failed"
+                }
+            } catch (e: SecurityException) {
+                log(LOST_GRANT + " (${e.message})")
+                outcome = false to LOST_GRANT
+            } catch (t: Throwable) {
+                log("export failed: ${t.message}")
+                outcome = false to "Export failed: ${t.message ?: t.javaClass.simpleName}"
+            } finally {
+                EngineService.stopExportForeground(ctx)
+                _state.update { it.copy(running = false, cancelling = false, progress = null) }
+                onResult(outcome.first, outcome.second)
             }
         }
     }

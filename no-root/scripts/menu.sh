@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (c) 2026 Seuj09 — https://github.com/Seuj09/Spd_dump_termux
 # shellcheck disable=SC2034
-# Interactive no-root Unisoc/Spreadtrum flash menu over spdhost.
+# Interactive Unisoc/Spreadtrum flash menu over spdhost (no-root or root direct USB).
 set -u
 
 CONFIG="${SPDHOST_MENU_CONFIG:-$HOME/.spdhost-menu.conf}"
@@ -18,8 +18,14 @@ case $STORAGE_MODE in
 		;;
 esac
 STORAGE_MODE_FROM_ENV=${SPDHOST_STORAGE:-}
-SPDHOST_SHARED_NAME=Download
+SPDHOST_SHARED_NAME=spdhost
+SPDHOST_CLI_MODE=${SPDHOST_CLI_MODE:-no-root}
 STORAGE_USED=""
+DUMP_ROOT=""
+UNPAC_DIR=""
+UNLOCK_DIR=""
+FRESH_DUMP_DIR=""
+PREV_DUMP_DIR=""
 INPUT_DIR_PKG=""
 DUMP_DIR_PKG=""
 FDL1_ADDR_DEFAULT=0x65000800
@@ -30,6 +36,9 @@ EXEC_ADDR=""
 EXEC_STUB=""
 INPUT_DIR=""
 BOOT_AFTER=reset
+KICK_MODE=off
+RECONNECT_STAGE=off
+RAWDATA_MODE=0
 
 # Stable directory of scripts/menu.sh even when sourced by tests.
 MENU_SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -103,35 +112,49 @@ setup_wizard
 apply_storage_mode
 mkdir -p "$INPUT_DIR" || echo "Could not create $INPUT_DIR" >&2
 mkdir -p "$DUMP_DIR" || echo "Could not create $DUMP_DIR" >&2
+load_parts_state >/dev/null 2>&1 || true
 
 while true; do
 	cls
 	_ea=$(exec_addr_value || true)
-	echo "=========================================="
-	echo "  spdhost v2.0.0 — Unisoc Flash Tool (no-root)"
-	echo "=========================================="
-	echo "Chip         : ${SOC:-unset}"
-	echo "Model        : ${DEVICE:-unset} (${FDL1:+loaders set}${FDL1:-no loaders})"
+	_sopts=$(session_opts_summary || true)
+	echo "${C_CYAN}================================================${C_RESET}"
+	echo "${C_BOLD}${C_CYAN}  spdhost v2.2.0 — Unisoc Flash Tool (${SPDHOST_CLI_MODE})${C_RESET}"
+	echo "${C_CYAN}================================================${C_RESET}"
+	echo "Chip         : ${C_BOLD}${SOC:-unset}${C_RESET}"
+	echo "Model        : ${DEVICE:-unset} (${FDL1:+${C_GREEN}loaders set${C_RESET}}${FDL1:-${C_YELLOW}no loaders${C_RESET}})"
+	if [[ -n ${ACTIVE_SLOT:-} ]]; then
+		echo "Active slot  : ${C_GREEN}slot ${ACTIVE_SLOT^^}${C_RESET}"
+	fi
 	echo "Hex mode     : ${_ea:-disabled}${EXEC_STUB:+ (custom: $(basename "$EXEC_STUB"))}"
 	echo "After action : $BOOT_AFTER"
+	if [[ -n $_sopts ]]; then
+		echo "Session opts : ${C_YELLOW}${_sopts}${C_RESET}"
+	fi
 	if [[ $INPUT_DIR == "$DUMP_DIR" ]]; then
 		echo "Folders      : $(storage_describe) (dump + flash: $INPUT_DIR)"
 	else
 		echo "Folders      : $(storage_describe) (dump: $DUMP_DIR | flash: $INPUT_DIR)"
 	fi
-	echo "=========================================="
-	echo "[1] Dump partitions (name(s), all, all_lite, imei, preset_*)"
-	echo "[2] Reboot into a mode"
-	echo "[3] Change loader files (shipped models or custom paths)"
-	echo "[4] List partitions only"
-	echo "[5] Smoke test (safe checks, no writes)"
-	echo "[6] Flash images from $INPUT_DIR"
-	echo "[7] Restore a backup folder"
-	echo "[8] Repartition from XML"
-	echo "[9] Copy dumped images into flash folder ($INPUT_DIR)"
-	echo "[10] Extra (slot, hex mode, DANGEROUS unlock / verity / FRP)"
-	echo "[0] Quit"
-	echo "=========================================="
+	echo "${C_CYAN}------------------------------------------------${C_RESET}"
+	echo "${C_BOLD}${C_GREEN}Backup & Inspect${C_RESET}"
+	echo "  [1]  Dump partitions (name(s), all, all_lite, imei, preset_*)"
+	echo "  [4]  List partitions only"
+	echo "  [9]  Backup manager (browse dumps, verify SHA256, stage/flash, delete)"
+	echo "${C_BOLD}${C_CYAN}Flash & Restore${C_RESET}"
+	echo "  [6]  Flash images from $INPUT_DIR"
+	echo "  [7]  Restore a backup folder"
+	echo "  [8]  Repartition from XML"
+	echo "${C_BOLD}${C_MAGENTA}System & Power${C_RESET}"
+	echo "  [2]  Reboot into a mode"
+	echo "${C_BOLD}${C_RED}Unlock & Danger${C_RESET}"
+	echo "  [10] Extra (slot, hex mode, DANGEROUS unlock / verity / FRP / erase)"
+	echo "${C_BOLD}${C_YELLOW}Diagnostics & Settings${C_RESET}"
+	echo "  [3]  Change loader files (shipped models or custom paths)"
+	echo "  [5]  Smoke test (safe checks, no writes)"
+	echo "  [11] Diagnostics & Session options (usb-scan, nand_id, kick, stage, rawdata)"
+	echo "  [0]  Quit"
+	echo "${C_CYAN}================================================${C_RESET}"
 	if ! read -r -p "Choice: " choice; then
 		echo
 		echo "Input closed. Bye."
@@ -139,7 +162,11 @@ while true; do
 	fi
 	choice=$(trim_ws "$choice")
 	case ${choice:-} in
-		1) dump_partition ;;
+		1)
+			storage_prepare_dump_dir
+			dump_partition
+			storage_finish_dump_dir
+			;;
 		2) reboot_mode ;;
 		3) configure_loaders; pause ;;
 		4) list_partitions_menu ;;
@@ -147,8 +174,9 @@ while true; do
 		6) flash_input_menu; pause ;;
 		7) restore_backup_menu; pause ;;
 		8) repartition_menu; pause ;;
-		9) promote_dump_action; pause ;;
+		9) backup_manager_menu; pause ;;
 		10) extra_menu; pause ;;
+		11) diagnostics_menu; pause ;;
 		0) exit 0 ;;
 		*) echo "Not a choice."; pause ;;
 	esac

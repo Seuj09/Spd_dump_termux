@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Warning
@@ -43,6 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -53,19 +55,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.seuj09.spdhost.dump.ExportRepo
 import io.github.seuj09.spdhost.engine.PacRunner
 import io.github.seuj09.spdhost.engine.formatBytes
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PacSheet(
     runner: PacRunner,
+    exports: ExportRepo? = null,
     onNotify: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
     val sem = LocalSpdhostColors.current
     val shapes = LocalGlassShapes.current
     val ui by runner.state.collectAsStateWithLifecycle()
@@ -73,9 +79,27 @@ fun PacSheet(
 
     var query by rememberSaveable { mutableStateOf("") }
     var selectedNames by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    var exportingDir by remember { mutableStateOf(false) }
+    var exportFeedback by rememberSaveable { mutableStateOf<String?>(null) }
+    var exportFeedbackOk by rememberSaveable { mutableStateOf(true) }
 
     val pickPac = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { runner.importPac(it) }
+    }
+    val pickExportTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val dir = ui.extractedDir
+        if (uri != null && dir != null && exports != null) {
+            exportingDir = true
+            exportFeedback = null
+            exports.exportDirectory(uri, dir, dir.name) { ok, msg ->
+                scope.launch {
+                    exportingDir = false
+                    exportFeedbackOk = ok
+                    exportFeedback = msg
+                    onNotify(msg)
+                }
+            }
+        }
     }
 
     val extractable = remember(ui.info) {
@@ -84,6 +108,10 @@ fun PacSheet(
     LaunchedEffect(ui.stagedFile?.absolutePath) {
         selectedNames = emptyList()
         query = ""
+        exportFeedback = null
+    }
+    LaunchedEffect(ui.extractedDir?.absolutePath) {
+        exportFeedback = null
     }
 
     ModalBottomSheet(
@@ -244,20 +272,54 @@ fun PacSheet(
 
                 ui.extractedDir?.let { dir ->
                     GlassBanner(accent = sem.success) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
                                 "Extracted ${UserMessages.plural(ui.extractedFiles.size, "file")}",
                                 fontWeight = FontWeight.SemiBold,
                                 color = sem.success,
                             )
                             Mono(dir.absolutePath)
-                            GlassOutlinedButton(onClick = {
-                                copyToClipboard(ctx, "Extracted PAC folder", dir.absolutePath)
-                                onNotify("Extracted folder path copied")
-                            }) {
-                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.size(6.dp))
-                                Text("Copy output path")
+                            if (exportingDir) {
+                                Text(
+                                    "Exporting extracted files to folder…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                LinearProgressIndicator(Modifier.fillMaxWidth())
+                            }
+                            exportFeedback?.let { fb ->
+                                Text(
+                                    text = fb,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (exportFeedbackOk) sem.success else sem.danger,
+                                )
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (exports != null) {
+                                    GlassButton(
+                                        onClick = { pickExportTree.launch(null) },
+                                        enabled = !ui.busy && !exportingDir,
+                                    ) {
+                                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.size(6.dp))
+                                        Text("Export Extracted to Folder (SAF)", fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                                GlassOutlinedButton(
+                                    onClick = {
+                                        copyToClipboard(ctx, "Extracted PAC folder", dir.absolutePath)
+                                        onNotify("Extracted folder path copied")
+                                    },
+                                    enabled = !exportingDir,
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.size(6.dp))
+                                    Text("Copy output path")
+                                }
                             }
                         }
                     }

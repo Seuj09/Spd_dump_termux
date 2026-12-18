@@ -103,6 +103,7 @@ jobs:
             no-root/scripts/cross-arm32.sh no-root/scripts/cross-arm64.sh no-root/scripts/cross-both.sh \
             no-root/scripts/fdl-pack.sh no-root/scripts/gen-fdl-index.sh \
             no-root/spd_dump/scripts/spd_dump-usb \
+            root/install-root.sh root/menu-root.sh root/spdhost-root \
             .github/scripts/*.sh
 
       - name: Telegram & release-notes helper self-tests (no network, no secrets)

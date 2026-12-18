@@ -280,6 +280,7 @@ static void usage(void)
 		"                          target, saved table) ending plan-sha256=SHA\n"
 		"  caps                    offline: build sha, protocol version and\n"
 		"                          capability flags, key=value lines (README)\n"
+		"  usb-scan                read-only: list USB devices (prioritizing vid=1782)\n"
 		"  loaders check [--soc S|none] [--exec ADDR|0] [--stub F] FDL1 A1 FDL2 A2\n"
 		"                          offline: chip/pair/stub check of a loader set\n"
 		"                          against fdl/index (also: loaders list|verify)\n"
@@ -297,7 +298,7 @@ static void usage(void)
 		"  erase_flash ADDR SIZE   raw erase by address (spd_dump erase_flash).\n"
 		"                          --yes confirms it; it never names a partition,\n"
 		"                          so erase-part's blacklist has nothing to match.\n"
-		"  erase-part NAME         not persist, not splloader, not all. NAME is\n"
+		"  erase-part NAME         not persist, not misc, not splloader, not all. NAME is\n"
 		"                          resolved first, as spd_dump does: boot -> boot_a\n"
 		"                          on slot a, 0 -> splloader; the refusals apply to\n"
 		"                          the resolved name. erase-part userdata is\n"
@@ -616,6 +617,7 @@ static const char *const spd_caps[] = {
 	"usb-fd",        /* --usb-fd N / TERMUX_USB_FD: wrap an open usbfs fd */
 	"usb-fd-sock",   /* --usb-fd-sock PATH: fd via SCM_RIGHTS (README) */
 	"usb-fd-sock-reacq", /* --usb-fd-sock REACQ yes-path: adopt new fd from app */
+	"usb-scan",      /* usb-scan: read-only USB bus scan */
 };
 
 static int is_sha1_hex(const char *s)
@@ -1064,6 +1066,15 @@ static int spdhost_main(int argc, char **argv)
 			return 2;
 		}
 		return print_caps();
+	}
+	/* Read-only USB bus scan: opens no interface, exits 0 even with 0 devices. */
+	if (optind < argc && (strcmp(argv[optind], "usb-scan") == 0 ||
+		strcmp(argv[optind], "usb_scan") == 0)) {
+		if (optind + 1 < argc) {
+			fprintf(stderr, "usb-scan takes no arguments\n");
+			return 2;
+		}
+		return spd_usb_scan_print();
 	}
 	/* Offline like caps -- reads loader files and fdl/index only. */
 	if (optind < argc && strcmp(argv[optind], "loaders") == 0)

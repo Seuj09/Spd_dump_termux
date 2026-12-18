@@ -49,6 +49,7 @@ class EngineService : Service() {
     private var activeSeq = 0L
     private var starting = false
     private var pendingStop = false
+    private var activeTransport: TransportMode = TransportMode.NO_ROOT
     private var exportActive = false
     @Volatile private var lastExportText = "Exporting dump…"
 
@@ -68,18 +69,23 @@ class EngineService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
         if (EngineLaunchPolicy.goesForeground(action)) {
+            val transport = parseTransport(intent)
+            val rootWaitSec = SessionOptions.clampRootWait(
+                intent?.getIntExtra(EXTRA_ROOT_WAIT_SEC, SessionOptions.DEFAULT_ROOT_WAIT_SEC)
+                    ?: SessionOptions.DEFAULT_ROOT_WAIT_SEC,
+            )
             // D1: never startForeground(connectedDevice) without an open
             // device (34+ throws SecurityException without USB permission).
-            val why = EngineLaunchPolicy.startRefusal(app.broker.state.value)
+            val why = EngineLaunchPolicy.startRefusal(app.broker.state.value, transport)
             if (why != null) { app.engine.refused(why); refuseForeground(); return START_NOT_STICKY }
             try {
-                goForeground()
+                goForeground(transport)
             } catch (e: SecurityException) {
                 app.engine.refused("foreground service refused: ${e.message}")
                 refuseForeground(); return START_NOT_STICKY
             }
             val frpPart = intent!!.getStringExtra(EXTRA_FRP_PART)
-            startSession(intent.getStringArrayListExtra(EXTRA_COMMANDS).orEmpty(), frpPart)
+            startSession(intent.getStringArrayListExtra(EXTRA_COMMANDS).orEmpty(), frpPart, transport, rootWaitSec)
             return START_NOT_STICKY
         }
         // STOP / null / unknown: no connectedDevice startForeground.
@@ -116,7 +122,12 @@ class EngineService : Service() {
         }
     }
 
-    private fun startSession(commands: List<String>, frpPart: String?) {
+    private fun startSession(
+        commands: List<String>,
+        frpPart: String?,
+        transport: TransportMode,
+        rootWaitSec: Int,
+    ) {
         val ctl = app.engine
         val seq = synchronized(sessionLock) {
             if (starting || ctl.session != null) {
@@ -125,6 +136,7 @@ class EngineService : Service() {
             }
             starting = true
             pendingStop = false
+            activeTransport = transport
             ++activeSeq
         }
         Thread {
@@ -157,12 +169,19 @@ class EngineService : Service() {
                 return@Thread
             }
             // C5: prune orphaned run files synchronously before binding FdSocketServer / creating eventsFile.
-            runCatching { EngineSession.pruneOrphanedRunFiles(File(noBackupFilesDir, "run")) }
-            val fd = app.broker.holdForEngine()
-            if (fd == null) {
-                ctl.refused("the USB device is not open")
-                clearStartingAndFinish(seq)
-                return@Thread
+            val runDir = File(noBackupFilesDir, "run")
+            runCatching { EngineSession.pruneOrphanedRunFiles(runDir) }
+            runCatching { RootEngineSession.pruneOrphanedPidFiles(runDir) }
+
+            val isRoot = transport == TransportMode.ROOT_DIRECT
+            val fd = if (isRoot) {
+                -1
+            } else {
+                app.broker.holdForEngine() ?: run {
+                    ctl.refused("the USB device is not open")
+                    clearStartingAndFinish(seq)
+                    return@Thread
+                }
             }
             acquireWake()
             ctl.started(commands)
@@ -170,44 +189,58 @@ class EngineService : Service() {
                 runCatching { app.unlock.markStep3Started() }
             }
             lastNotifUpdateMs = 0L
+            val onEventCb: (EngineEvent) -> Unit = { ev ->
+                ctl.event(ev)
+                maybeUpdateProgressNotification(ev, ctl.state.value.view)
+            }
+            val onExitCb: (Int?) -> Unit = { rc ->
+                // Release first, each guarded, so a throw in UI callbacks never skips them.
+                try {
+                    if (!isRoot) runCatching { app.broker.releaseFromEngine() }
+                    runCatching { releaseWake() }
+                    runCatching { NotificationManagerCompat.from(this).cancel(REACQ_NOTIFICATION_ID) }
+                    runCatching { app.plans.onSessionFinished(commands, rc) }
+                    runCatching { app.unlock.onSessionCompleted(commands, rc, ctl.state.value.view) }
+                    runCatching { app.dumps.refresh() }
+                } finally {
+                    synchronized(sessionLock) {
+                        ctl.session = null
+                        starting = false
+                        pendingStop = false
+                    }
+                    ctl.exited(rc)
+                    finish(seq)
+                }
+            }
             val s = try {
-                launcher.createSession(
-                    ctx = this,
-                    usbFd = fd,
-                    commands = commands,
-                    onLog = ctl::log,
-                    onEvent = { ev ->
-                        ctl.event(ev)
-                        maybeUpdateProgressNotification(ev, ctl.state.value.view)
-                    },
-                    onExit = { rc ->
-                        // Release first, each guarded, so a throw in UI callbacks never skips them.
-                        try {
-                            runCatching { app.broker.releaseFromEngine() }
-                            runCatching { releaseWake() }
-                            runCatching { NotificationManagerCompat.from(this).cancel(REACQ_NOTIFICATION_ID) }
-                            runCatching { app.plans.onSessionFinished(commands, rc) }
-                            runCatching { app.unlock.onSessionCompleted(commands, rc, ctl.state.value.view) }
-                            runCatching { app.dumps.refresh() }
-                        } finally {
-                            synchronized(sessionLock) {
-                                ctl.session = null
-                                starting = false
-                                pendingStop = false
+                if (isRoot) {
+                    launcher.createRootSession(
+                        ctx = this,
+                        commands = commands,
+                        waitSec = rootWaitSec,
+                        onLog = ctl::log,
+                        onEvent = onEventCb,
+                        onExit = onExitCb,
+                        frpPart = frpPart,
+                    )
+                } else {
+                    launcher.createSession(
+                        ctx = this,
+                        usbFd = fd,
+                        commands = commands,
+                        onLog = ctl::log,
+                        onEvent = onEventCb,
+                        onExit = onExitCb,
+                        onReacquire = { vid ->
+                            app.broker.reacquireForEngine(vid, UsbBroker.REACQ_DEFAULT_TIMEOUT_MS) {
+                                postUsbPermissionPrompt()
                             }
-                            ctl.exited(rc)
-                            finish(seq)
-                        }
-                    },
-                    onReacquire = { vid ->
-                        app.broker.reacquireForEngine(vid, UsbBroker.REACQ_DEFAULT_TIMEOUT_MS) {
-                            postUsbPermissionPrompt()
-                        }
-                    },
-                    frpPart = frpPart,
-                )
+                        },
+                        frpPart = frpPart,
+                    )
+                }
             } catch (e: Exception) {
-                app.broker.releaseFromEngine()
+                if (!isRoot) app.broker.releaseFromEngine()
                 releaseWake()
                 ctl.refused("${e.javaClass.simpleName}: ${e.message}")
                 clearStartingAndFinish(seq)
@@ -225,7 +258,7 @@ class EngineService : Service() {
                 }
             }
             if (cancelledBeforeStart) {
-                runCatching { app.broker.releaseFromEngine() }
+                if (!isRoot) runCatching { app.broker.releaseFromEngine() }
                 runCatching { releaseWake() }
                 ctl.exited(null)
                 finish(seq)
@@ -239,7 +272,7 @@ class EngineService : Service() {
                     starting = false
                     pendingStop = false
                 }
-                app.broker.releaseFromEngine()
+                if (!isRoot) app.broker.releaseFromEngine()
                 releaseWake()
                 ctl.refused("${e.javaClass.simpleName}: ${e.message}")
                 finish(seq)
@@ -255,10 +288,15 @@ class EngineService : Service() {
         finish(seq)
     }
 
-    private fun goForeground() {
+    private fun goForeground(transport: TransportMode = TransportMode.NO_ROOT) {
         if (ApiGates.needsChannel(Build.VERSION.SDK_INT)) createChannel()
-        val n = buildSessionNotification("Talking to the phone over USB", null)
-        val type = if (ApiGates.typeHonoured(Build.VERSION.SDK_INT)) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
+        val label = if (transport == TransportMode.ROOT_DIRECT) {
+            "Waiting for phone over Root USB…"
+        } else {
+            "Talking to the phone over USB"
+        }
+        val n = buildSessionNotification(label, null)
+        val type = EngineLaunchPolicy.sessionForegroundType(Build.VERSION.SDK_INT, transport)
         ServiceCompat.startForeground(this, NOTIFICATION_ID, n, type)
     }
 
@@ -356,8 +394,13 @@ class EngineService : Service() {
         finishExportFgs()
     }
 
-    /** Android 15+ (API 35) dataSync FGS timeout callback: cleanly end export FGS without calling API 35 super. */
+    /** Android 15+ (API 35) dataSync FGS timeout callback: cleanly end Root session or export FGS without calling API 35 super. */
     override fun onTimeout(startId: Int, fgsType: Int) {
+        if (fgsType == ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC &&
+            synchronized(sessionLock) { activeTransport == TransportMode.ROOT_DIRECT && (starting || app.engine.session != null) }
+        ) {
+            requestStop()
+        }
         finishExportFgs()
     }
 
@@ -503,6 +546,8 @@ class EngineService : Service() {
         const val ACTION_EXPORT_DONE = "io.github.seuj09.spdhost.engine.EXPORT_DONE"
         const val EXTRA_COMMANDS = "commands"
         const val EXTRA_FRP_PART = "frp_part"
+        const val EXTRA_TRANSPORT = "transport"
+        const val EXTRA_ROOT_WAIT_SEC = "root_wait_sec"
         const val EXTRA_EXPORT_TEXT = "export_text"
         private const val CHANNEL = "engine"
         private const val CHANNEL_ALERT = "usb_alert"
@@ -521,11 +566,32 @@ class EngineService : Service() {
         @androidx.annotation.VisibleForTesting
         @Volatile var launcher: EngineLauncher = EngineLauncher.Default
 
-        fun start(ctx: Context, commands: List<String>, frpPart: String? = null) {
-            val i = Intent(ctx, EngineService::class.java).setAction(ACTION_START)
-                .putStringArrayListExtra(EXTRA_COMMANDS, ArrayList(commands))
-            if (frpPart != null) i.putExtra(EXTRA_FRP_PART, frpPart)
-            launch(ctx, i)
+        fun parseTransport(intent: Intent?): TransportMode =
+            intent?.getStringExtra(EXTRA_TRANSPORT)?.let { raw ->
+                runCatching { TransportMode.valueOf(raw) }.getOrNull()
+            } ?: TransportMode.NO_ROOT
+
+        fun startIntent(
+            ctx: Context,
+            commands: List<String>,
+            frpPart: String? = null,
+            transport: TransportMode = TransportMode.NO_ROOT,
+            rootWaitSec: Int = SessionOptions.DEFAULT_ROOT_WAIT_SEC,
+        ): Intent = Intent(ctx, EngineService::class.java)
+            .setAction(ACTION_START)
+            .putStringArrayListExtra(EXTRA_COMMANDS, ArrayList(commands))
+            .putExtra(EXTRA_TRANSPORT, transport.name)
+            .putExtra(EXTRA_ROOT_WAIT_SEC, SessionOptions.clampRootWait(rootWaitSec))
+            .apply { if (frpPart != null) putExtra(EXTRA_FRP_PART, frpPart) }
+
+        fun start(
+            ctx: Context,
+            commands: List<String>,
+            frpPart: String? = null,
+            transport: TransportMode = TransportMode.NO_ROOT,
+            rootWaitSec: Int = SessionOptions.DEFAULT_ROOT_WAIT_SEC,
+        ) {
+            launch(ctx, startIntent(ctx, commands, frpPart, transport, rootWaitSec))
         }
 
         /**

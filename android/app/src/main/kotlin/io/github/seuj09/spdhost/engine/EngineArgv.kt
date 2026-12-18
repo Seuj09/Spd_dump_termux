@@ -18,7 +18,7 @@ object EngineArgv {
     val READ_ONLY_COMMANDS: Set<String> = setOf(
         "ping", "keep_charge", "exec_addr", "exec_addr2", "fdl", "parts",
         "partition-list", "part-size", "chip-uid", "read-part", "dump",
-        "ops dump", "reset", "power-off",
+        "ops dump", "nand_id", "rawdata", "reset", "power-off",
     )
 
     /** Standalone `--preset` words for `ops dump` (userdata is never offered). */
@@ -46,8 +46,11 @@ object EngineArgv {
 
     private val PART_NAME = Regex("[A-Za-z0-9_]{1,36}")
     private val HEX = Regex("0x[0-9a-fA-F]{1,16}")
+    private val NAND_ID_HEX = Regex("0x[0-9a-fA-F]{1,2}")
     private val SHA64 = Regex("[0-9a-f]{64}")
     private val SENTINEL_SHA = "0".repeat(64)
+    private val STAGE_ARGS: Set<String> = setOf("0", "1", "2", "brom", "fdl1", "fdl2")
+    private val MISC_BACKUP_NAME = Regex("""^misc-before-[A-Za-z0-9_-]+\.img$""")
 
     class Refused(msg: String) : IllegalArgumentException(msg)
 
@@ -56,6 +59,35 @@ object EngineArgv {
         require(eventsPath.startsWith("/")) { "events path must be absolute" }
         validate(commands)
         return listOf(core, "--usb-fd-sock", sockPath, "--events", eventsPath) + commands
+    }
+
+    /**
+     * Builds validated Root Direct USB argv (`libspdhost.so --events FILE [--wait N] <commands>`).
+     * Never passes an fd socket flag or blanket authorization flags.
+     */
+    fun rootSession(
+        core: String,
+        eventsPath: String,
+        commands: List<String>,
+        waitSec: Int? = null,
+    ): List<String> {
+        require(isCleanAbsPath(core)) { "core path must be a clean absolute path" }
+        require(isCleanAbsPath(eventsPath)) { "events path must be a clean absolute path" }
+        if (waitSec != null && waitSec !in 0..300) {
+            throw Refused("bad --wait (need 0..300)")
+        }
+        validate(commands)
+        val (opts, _) = splitLeadingOptions(commands)
+        val prefix = buildList {
+            add(core)
+            add("--events")
+            add(eventsPath)
+            if (waitSec != null && "--wait" !in opts) {
+                add("--wait")
+                add(waitSec.toString())
+            }
+        }
+        return prefix + commands
     }
 
     /** Builds offline `libspdhost.so [opts] plan <bodyCommands>` argv from an unconfirmed write template. */
@@ -86,8 +118,9 @@ object EngineArgv {
         var i = 0
         while (i < c.size && c[i].startsWith("--")) {
             i += when (c[i]) {
-                "--timeout", "--step", "--part-xml", "--confirm-plan" -> 2
-                "--keep-going", "--no-line-state" -> 1
+                "--timeout", "--step", "--part-xml", "--confirm-plan", "--wait", "--kickto" -> 2
+                "--keep-going", "--no-line-state", "--kick" -> 1
+                "--stage" -> if (c.getOrNull(i + 1) in STAGE_ARGS) 2 else 1
                 else -> throw Refused("option '${c[i]}' is not allowed in this build")
             }
         }
@@ -110,6 +143,7 @@ object EngineArgv {
         }
 
         var confirmPlan: String? = null
+        var sawKick = false
         while (i < c.size && c[i].startsWith("--")) {
             when (c[i]) {
                 "--timeout" -> {
@@ -122,6 +156,28 @@ object EngineArgv {
                         throw Refused("bad --step (must be a multiple of 2048 in 2048..63488)")
                     }
                     i += 2
+                }
+                "--wait" -> {
+                    if (at(i + 1, "SEC").toIntOrNull()?.takeIf { it in 0..300 } == null) {
+                        throw Refused("bad --wait (need 0..300)")
+                    }
+                    i += 2
+                }
+                "--kick" -> {
+                    if (sawKick) throw Refused("duplicate or conflicting --kick / --kickto")
+                    sawKick = true
+                    i++
+                }
+                "--kickto" -> {
+                    if (sawKick) throw Refused("duplicate or conflicting --kick / --kickto")
+                    if (at(i + 1, "MODE").toIntOrNull()?.takeIf { it in 0..127 } == null) {
+                        throw Refused("bad --kickto (need 0..127)")
+                    }
+                    sawKick = true
+                    i += 2
+                }
+                "--stage" -> {
+                    i += if (c.getOrNull(i + 1) in STAGE_ARGS) 2 else 1
                 }
                 "--no-line-state" -> i++
                 "--keep-going" -> i++
@@ -157,6 +213,8 @@ object EngineArgv {
         var keepCharge = false
         var ended = false
         var haveParts = false
+        var haveRawdata = false
+        var haveNandId = false
         var work = false
         var unlockBackupSpl = false
         while (i < c.size) {
@@ -204,6 +262,23 @@ object EngineArgv {
                     if (fdl != 2 || work) throw Refused("chip-uid needs both fdl, once")
                     work = true
                     i++
+                }
+                "nand_id" -> {
+                    if (fdl != 2 || haveNandId) throw Refused("nand_id needs both fdl, once")
+                    haveNandId = true
+                    val next = c.getOrNull(i + 1)
+                    i += when {
+                        next != null && NAND_ID_HEX.matches(next) -> 2
+                        next == null || next in setOf("reset", "power-off", "parts", "partition-list", "chip-uid", "ops", "rawdata") -> 1
+                        else -> throw Refused("bad nand_id value '$next' (need 0x00..0xff)")
+                    }
+                }
+                "rawdata" -> {
+                    if (fdl != 2 || haveRawdata) throw Refused("rawdata needs both fdl, once")
+                    val v = at(i + 1, "0|1|2")
+                    if (v != "0" && v != "1" && v != "2") throw Refused("rawdata wants 0, 1, or 2")
+                    haveRawdata = true
+                    i += 2
                 }
                 "part-size" -> {
                     if (fdl != 2 || work) throw Refused("part-size needs both fdl, once")
@@ -278,6 +353,7 @@ object EngineArgv {
         var stub = false
         var keepCharge = false
         var haveParts = false
+        var haveRawdata = false
         var haveWrite = false
         var ended = false
         while (i < c.size) {
@@ -310,6 +386,13 @@ object EngineArgv {
                     haveParts = true
                     i += 2
                 }
+                "rawdata" -> {
+                    if (fdl != 2 || haveRawdata || haveWrite) throw Refused("rawdata must come once after both fdl and before write")
+                    val v = at(i + 1, "0|1|2")
+                    if (v != "0" && v != "1" && v != "2") throw Refused("rawdata wants 0, 1, or 2")
+                    haveRawdata = true
+                    i += 2
+                }
                 "write-part" -> {
                     if (!haveParts || haveWrite) throw Refused("write-part must come once after parts")
                     val part = at(i + 1, "PARTITION")
@@ -326,6 +409,14 @@ object EngineArgv {
                         abs(i + 5, "UBOOT_IMAGE")
                         haveWrite = true
                         i += 6
+                    } else if (part == "misc") {
+                        // Guarded misc backup restore ONLY: verified .../meta/misc-before-*.img inside --confirm-plan.
+                        val backupPath = abs(i + 2, "MISC_BACKUP")
+                        if (!isGuardedMiscBackupPath(backupPath)) {
+                            throw Refused("partition 'misc' is blocked from direct write-part (only meta/misc-before-*.img backups are allowed)")
+                        }
+                        haveWrite = true
+                        i += 3
                     } else {
                         if (!writePartNameOk(part)) throw Refused("partition '$part' is blocked from direct write-part")
                         abs(i + 2, "IMAGE")
@@ -463,7 +554,7 @@ object EngineArgv {
                     haveWrite = true
                     i += 2
                 }
-                "reset", "power-off" -> {
+                "reset", "power-off", "reboot-recovery", "reboot-fastboot" -> {
                     if (!haveWrite) throw Refused("$w must come after the write command")
                     ended = true
                     i++
@@ -490,6 +581,13 @@ object EngineArgv {
     /** Absolute, and no "." or ".." segment anywhere. */
     fun isCleanAbsPath(p: String): Boolean =
         p.startsWith("/") && p.split('/').none { it == "." || it == ".." }
+
+    /** Guarded path rule for `--confirm-plan` `misc` backup restore: `.../meta/misc-before-*.img`. */
+    fun isGuardedMiscBackupPath(p: String): Boolean {
+        if (!isCleanAbsPath(p)) return false
+        val f = File(p)
+        return f.parentFile?.name == "meta" && MISC_BACKUP_NAME.matches(f.name)
+    }
 
     /** The app's partition-name rule (stricter than core name_ok; fails closed). */
     fun partNameOk(name: String): Boolean =

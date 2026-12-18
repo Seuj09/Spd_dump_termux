@@ -1,0 +1,394 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 Seuj09 — https://github.com/Seuj09/Spd_dump_termux
+#
+# Native zero-chroot Root Direct USB runner for spdhost.
+# Runs static spdhost directly over /dev/bus/usb via su (Magisk / KernelSU / APatch)
+# with zero Termux:API, zero chroot, and zero busybox required.
+#
+# Usage:
+#   spdhost-root [spdhost options and commands ...]
+#   spdhost-root --probe
+#
+# Environment:
+#   SPDHOST_ROOT_WAIT=N        seconds to pass to --wait on USB sessions (default: 60)
+#   SPDHOST_BIN=/path/spdhost  explicit spdhost binary override
+#   SPDHOST_SU_BIN=/path/su    explicit su binary override
+#   SPDHOST_ROOT_CHOWN_DIRS    optional colon-separated extra paths to chown back
+set -euo pipefail
+
+_here=$(cd "$(dirname "$0")" && pwd)
+
+die() {
+	echo "spdhost-root: $*" >&2
+	exit 1
+}
+
+# Strict POSIX single-quote escaping: wraps in '...' and escapes ' as '\''.
+posix_quote() {
+	local s=$1
+	printf "'%s'" "${s//\'/\'\\\'\'}"
+}
+
+find_spdhost_bin() {
+	local cand
+	if [[ -n ${SPDHOST_BIN:-} ]]; then
+		[[ -f $SPDHOST_BIN && -x $SPDHOST_BIN ]] || die "SPDHOST_BIN is not an executable file: $SPDHOST_BIN"
+		(cd "$(dirname "$SPDHOST_BIN")" && printf '%s/%s\n' "$(pwd)" "$(basename "$SPDHOST_BIN")")
+		return 0
+	fi
+	for cand in \
+		"$_here/../spdhost" \
+		"$_here/../no-root/spdhost" \
+		"$_here/spdhost" \
+		"$PWD/spdhost" \
+		"$(type -P spdhost 2>/dev/null || true)"
+	do
+		[[ -n $cand && -f $cand && -x $cand ]] || continue
+		(cd "$(dirname "$cand")" && printf '%s/%s\n' "$(pwd)" "$(basename "$cand")")
+		return 0
+	done
+	die "spdhost binary not found next to root/ or on PATH (run make -C no-root or use root/install-root.sh)"
+}
+
+find_su_bin() {
+	local cand
+	if [[ -n ${SPDHOST_SU_BIN:-} ]]; then
+		[[ -x $SPDHOST_SU_BIN ]] || die "SPDHOST_SU_BIN is not executable: $SPDHOST_SU_BIN"
+		printf '%s\n' "$SPDHOST_SU_BIN"
+		return 0
+	fi
+	if cand=$(type -P su 2>/dev/null) && [[ -n $cand ]]; then
+		printf '%s\n' "$cand"
+		return 0
+	fi
+	for cand in \
+		/sbin/su \
+		/system/bin/su \
+		/system/xbin/su \
+		/debug_ramdisk/su \
+		/data/adb/ksu/bin/su \
+		/data/adb/ap/bin/su
+	do
+		[[ -x $cand ]] && { printf '%s\n' "$cand"; return 0; }
+	done
+	return 1
+}
+
+detect_su_provider() {
+	local su_bin=$1 ver=""
+	ver=$("$su_bin" -v 2>/dev/null || "$su_bin" -V 2>/dev/null || true)
+	ver=${ver%%$'\n'*}
+	case ${ver,,} in
+		*magisk*) printf 'Magisk (%s)\n' "$ver" ;;
+		*kernelsu*|*ksu*) printf 'KernelSU (%s)\n' "$ver" ;;
+		*apatch*) printf 'APatch (%s)\n' "$ver" ;;
+		'') printf 'su (%s)\n' "$su_bin" ;;
+		*) printf '%s\n' "$ver" ;;
+	esac
+}
+
+verify_root_exec() {
+	local su_bin=$1 bin=$2 ruid caps_out
+	ruid=$("$su_bin" -c 'id -u' 2>/dev/null | tr -d '[:space:]' || true)
+	if [[ $ruid != "0" ]]; then
+		die "root check failed ($su_bin -c 'id -u' returned '${ruid:-empty}'). Grant root permission to Termux in Magisk/KernelSU/APatch."
+	fi
+	caps_out=$("$su_bin" -c "$(posix_quote "$bin") --dry-run caps" 2>&1 || true)
+	if [[ $caps_out != *"caps_format=1"* ]]; then
+		die "SELinux/root execution of $bin failed: ${caps_out%%$'\n'*} (ensure spdhost lives under Termux \$HOME, not /sdcard)"
+	fi
+}
+
+probe_mode() {
+	local bin su_bin="" provider="direct root" my_uid
+	bin=$(find_spdhost_bin)
+	my_uid=$(id -u)
+	if (( my_uid == 0 )); then
+		if "$bin" --dry-run caps 2>/dev/null | grep -q '^caps_format=1$'; then
+			echo "root_mode=direct"
+			echo "root_uid=0"
+			echo "su_provider=$provider"
+			echo "spdhost_bin=$bin"
+			echo "selinux_exec=ok"
+			return 0
+		fi
+		die "spdhost caps probe failed as uid 0: $bin"
+	fi
+	su_bin=$(find_su_bin) || die "su binary not found (Magisk / KernelSU / APatch required)"
+	provider=$(detect_su_provider "$su_bin")
+	verify_root_exec "$su_bin" "$bin"
+	echo "root_mode=su"
+	echo "su_bin=$su_bin"
+	echo "su_provider=$provider"
+	echo "root_uid=0"
+	echo "spdhost_bin=$bin"
+	echo "selinux_exec=ok"
+	return 0
+}
+
+# Inspect arguments to decide whether this is offline, usb-scan, or a live USB session.
+classify_invocation() {
+	local i=0 n=$# arg first_cmd=""
+	local -a argv=("$@")
+	HAS_WAIT=0
+	HAS_FD=0
+	IS_OFFLINE=0
+	IS_USB_SCAN=0
+
+	while (( i < n )); do
+		arg=${argv[i]}
+		case $arg in
+			--help|-h|--version|-V|--self-test|--dry-run)
+				IS_OFFLINE=1
+				return 0
+				;;
+			--wait)
+				HAS_WAIT=1
+				i=$((i + 2))
+				continue
+				;;
+			--wait=*)
+				HAS_WAIT=1
+				i=$((i + 1))
+				continue
+				;;
+			--usb-fd|--usb-fd-sock)
+				HAS_FD=1
+				i=$((i + 2))
+				continue
+				;;
+			--usb-fd=*|--usb-fd-sock=*)
+				HAS_FD=1
+				i=$((i + 1))
+				continue
+				;;
+			--timeout|--step|--events|--part-xml|--kickto|--confirm-token)
+				i=$((i + 2))
+				continue
+				;;
+			--stage)
+				if (( i + 1 < n )) && [[ ${argv[i + 1]} =~ ^(0|1|2|brom|fdl1|fdl2)$ ]]; then
+					i=$((i + 2))
+				else
+					i=$((i + 1))
+				fi
+				continue
+				;;
+			--*)
+				i=$((i + 1))
+				continue
+				;;
+			*)
+				first_cmd=$arg
+				break
+				;;
+		esac
+	done
+
+	case $first_cmd in
+		''|caps|images|unpac|pack-slot|gen-spl-unlock|gen-spl-unlock-legacy|gen-fdl1-dl|chsize|loaders)
+			IS_OFFLINE=1
+			;;
+		usb-scan)
+			IS_USB_SCAN=1
+			;;
+	esac
+}
+
+add_chown_path() {
+	local p=$1 existing
+	[[ -n $p && $p != "/" ]] || return 0
+	for existing in "${CHOWN_PATHS[@]+"${CHOWN_PATHS[@]}"}"; do
+		[[ $existing == "$p" ]] && return 0
+	done
+	CHOWN_PATHS+=("$p")
+}
+
+collect_chown_paths() {
+	local i=0 n=$# arg extra p
+	local -a argv=("$@")
+	CHOWN_PATHS=()
+
+	if [[ -n ${SPDHOST_PART_XML_DIR:-} ]]; then
+		add_chown_path "$SPDHOST_PART_XML_DIR"
+		if [[ $(basename -- "$SPDHOST_PART_XML_DIR") == meta ]]; then
+			add_chown_path "$(dirname -- "$SPDHOST_PART_XML_DIR")"
+		fi
+	fi
+	if [[ -n ${SPDHOST_STATUS_FILE:-} ]]; then
+		add_chown_path "$SPDHOST_STATUS_FILE"
+	fi
+	if [[ -n ${SPDHOST_ROOT_CHOWN_DIRS:-} ]]; then
+		IFS=':' read -ra extra <<<"$SPDHOST_ROOT_CHOWN_DIRS"
+		for p in "${extra[@]}"; do
+			add_chown_path "$p"
+		done
+	fi
+
+	while (( i < n )); do
+		arg=${argv[i]}
+		case $arg in
+			--part-xml|--events)
+				(( i + 1 < n )) && add_chown_path "${argv[i + 1]}"
+				i=$((i + 2))
+				continue
+				;;
+			parts|partition-list|misc-backup|frp-reset)
+				(( i + 1 < n )) && add_chown_path "${argv[i + 1]}"
+				i=$((i + 2))
+				continue
+				;;
+			misc-backup-expect)
+				(( i + 1 < n )) && add_chown_path "${argv[i + 1]}"
+				i=$((i + 3))
+				continue
+				;;
+			verity|dump)
+				(( i + 2 < n )) && add_chown_path "${argv[i + 2]}"
+				i=$((i + 3))
+				continue
+				;;
+			read-part)
+				(( i + 4 < n )) && add_chown_path "${argv[i + 4]}"
+				i=$((i + 5))
+				continue
+				;;
+			ops)
+				if (( i + 2 < n )) && [[ ${argv[i + 1]} == dump ]]; then
+					add_chown_path "${argv[i + 2]}"
+					i=$((i + 3))
+					continue
+				elif (( i + 3 < n )) && [[ ${argv[i + 1]} == misc-reboot || ${argv[i + 1]} == set-active ]]; then
+					add_chown_path "${argv[i + 3]}"
+					i=$((i + 4))
+					continue
+				fi
+				;;
+		esac
+		i=$((i + 1))
+	done
+}
+
+main() {
+	if (( $# == 1 )) && [[ $1 == --probe ]]; then
+		probe_mode
+		return $?
+	fi
+
+	local bin wait_sec caller_uid caller_gid su_bin
+	local -a final_args=()
+	bin=$(find_spdhost_bin)
+
+	classify_invocation "$@"
+
+	if (( IS_OFFLINE )); then
+		exec "$bin" "$@"
+	fi
+
+	if (( ! IS_USB_SCAN && ! HAS_WAIT && ! HAS_FD )); then
+		wait_sec=${SPDHOST_ROOT_WAIT:-60}
+		if [[ ! $wait_sec =~ ^[0-9]+$ ]] || (( 10#$wait_sec > 86400 )); then
+			die "bad SPDHOST_ROOT_WAIT='$wait_sec' (expected integer 0..86400)"
+		fi
+		final_args+=(--wait "$wait_sec")
+	fi
+	final_args+=("$@")
+
+	caller_uid=$(id -u)
+	caller_gid=$(id -g)
+
+	# Already running as root (uid 0): execute spdhost directly with umask 0022.
+	if (( caller_uid == 0 )); then
+		umask 0022
+		exec "$bin" "${final_args[@]}"
+	fi
+
+	su_bin=$(find_su_bin) || die "su binary not found (Magisk / KernelSU / APatch required)"
+	verify_root_exec "$su_bin" "$bin"
+
+	collect_chown_paths "${final_args[@]}"
+
+	local tmp_base="" tmp_run pidfile
+	for tmp_base in "${TMPDIR:-}" "${PREFIX:+$PREFIX/tmp}" /tmp; do
+		[[ -n $tmp_base && -d $tmp_base && -w $tmp_base ]] && break
+		tmp_base=""
+	done
+	[[ -n $tmp_base ]] || die "no writable temp directory (set TMPDIR)"
+	tmp_run=$(mktemp -d "$tmp_base/spdhost-root.XXXXXX") || die "cannot create temp dir in $tmp_base"
+	chmod 0755 "$tmp_run" 2>/dev/null || true
+	pidfile="$tmp_run/spdhost.pid"
+
+	local env_str="" var val
+	for var in \
+		SPDHOST_PART_XML_DIR \
+		SPDHOST_STATUS_FILE \
+		SPDHOST_FRP_PART \
+		SPDHOST_TIMEOUT \
+		SPDHOST_BROM_TRIES \
+		SPDHOST_BROM_WALL_MS \
+		SPDHOST_BROM_TRACE \
+		NO_COLOR
+	do
+		if [[ -n ${!var+set} ]]; then
+			val=${!var}
+			env_str+="${var}=$(posix_quote "$val") "
+		fi
+	done
+
+	local cmd_str="" a
+	cmd_str+=$(posix_quote "$bin")
+	for a in "${final_args[@]}"; do
+		cmd_str+=" $(posix_quote "$a")"
+	done
+
+	local chown_str="" p
+	for p in "${CHOWN_PATHS[@]+"${CHOWN_PATHS[@]}"}"; do
+		chown_str+="if [ -e $(posix_quote "$p") ]; then chown -R ${caller_uid}:${caller_gid} $(posix_quote "$p") 2>/dev/null || true; fi; "
+	done
+
+	local qpid
+	qpid=$(posix_quote "$pidfile")
+	local root_cmd
+	root_cmd="umask 0022; ${env_str}${cmd_str} & child=\$!; printf '%s\n' \"\$child\" > ${qpid}; wait \"\$child\"; rc=\$?; ${chown_str}exit \"\$rc\""
+
+	local su_pid=0 rc=0
+	cleanup_root_run() {
+		rm -rf "$tmp_run" 2>/dev/null || true
+	}
+	forward_sig() {
+		local sig=$1 rpid=""
+		if [[ -f $pidfile ]]; then
+			rpid=$(tr -cd '0-9' < "$pidfile" 2>/dev/null || true)
+		fi
+		if [[ $rpid =~ ^[0-9]+$ ]] && (( rpid > 1 )); then
+			"$su_bin" -c "kill -${sig} ${rpid} 2>/dev/null || true" >/dev/null 2>&1 || true
+		elif (( su_pid > 1 )); then
+			kill "-$sig" "$su_pid" 2>/dev/null || true
+		fi
+	}
+	trap cleanup_root_run EXIT
+	trap 'forward_sig INT' INT
+	trap 'forward_sig TERM' TERM
+
+	"$su_bin" -c "$root_cmd" &
+	su_pid=$!
+
+	# Wait until su finishes even if interrupted by SIGINT/SIGTERM so post-exit chown completes.
+	while true; do
+		if wait "$su_pid"; then
+			rc=0
+			break
+		else
+			rc=$?
+			if kill -0 "$su_pid" 2>/dev/null; then
+				continue
+			fi
+			break
+		fi
+	done
+
+	return "$rc"
+}
+
+main "$@"

@@ -14,6 +14,8 @@ import android.os.Looper
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import io.github.seuj09.spdhost.ApiGates
+import io.github.seuj09.spdhost.SpdhostApp
+import io.github.seuj09.spdhost.engine.KickMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -62,6 +64,7 @@ class UsbBroker(context: Context) {
     /** E8 tests only (Robolectric has no USB host): an "open" fd with no connection. */
     private var testFd: Int? = null
     private var started = false
+    @Volatile private var allowDiagOverride: Boolean? = null
 
     /**
      * P1-3: while the core child runs, the connection is pinned. A close
@@ -111,7 +114,7 @@ class UsbBroker(context: Context) {
                         signalReacquire()
                         return
                     }
-                    val name = dev?.deviceName ?: return dispatch(UsbEvent.Scanned(scan(), permitted()))
+                    val name = dev?.deviceName ?: return dispatch(UsbEvent.Scanned(scan(), permitted(), isDiagAllowed()))
                     note("detached $name")
                     dispatch(UsbEvent.Detached(name))
                 }
@@ -152,9 +155,22 @@ class UsbBroker(context: Context) {
         rescan()
     }
 
+    fun setAllowDiag(enabled: Boolean) {
+        if (allowDiagOverride == enabled) return
+        allowDiagOverride = enabled
+        note("diag mode (1782:4d03) ${if (enabled) "enabled" else "disabled"}")
+        rescan()
+    }
+
+    private fun isDiagAllowed(): Boolean {
+        allowDiagOverride?.let { return it }
+        val spdApp = app as? SpdhostApp ?: return false
+        return runCatching { spdApp.options.state.value.kickMode != KickMode.OFF }.getOrDefault(false)
+    }
+
     fun rescan() {
         if (engineHeld || reacquiring) return
-        dispatch(UsbEvent.Scanned(scan(), permitted()))
+        dispatch(UsbEvent.Scanned(scan(), permitted(), isDiagAllowed()))
     }
 
     /** Explicit user tap on Rescan: resets a dismissed PermissionRequested state before scanning. */

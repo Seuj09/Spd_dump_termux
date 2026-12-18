@@ -167,12 +167,14 @@ Partition table and reads:
   the XML list names into `DIR/NAME.bin`, in the list's own order. `DIR`
   defaults to the `path` directory, then the current directory. `userdata` in
   the list is skipped, `splloader` is 256 KiB, a `size="0xffffffff"` row is
-  sized by the device, and `super` reads its `metadata` beside it. A row the
-  live table does not carry is skipped too, as spd_dump's `dump_partitions`
-  does (`common.c:1757`); on an A/B phone the `misc` image is read a second
-  time at the end as the slot info (`common.c:1771`). The list
+  sized by the device, a `ubi`-prefixed XML filename scales sizes via `nand_info`,
+  and `super` reads its `metadata` beside it. On NAND / no-table devices
+  (`nparts == 0`), each row is probed via `check_partition` instead of skipping
+  the list; otherwise a row the live table does not carry is skipped, as
+  spd_dump's `dump_partitions` does (`common.c:1757`). On an A/B phone the `misc`
+  image is read a second time at the end as the slot info (`common.c:1771`). The list
   itself is copied into `DIR` only when a destination was named — with none,
-  the reference leaves it where it is, and so does spdhost. Needs `parts`.
+  the reference leaves it where it is, and so does spdhost.
 - `dump all|all_lite|NAME DIR` — after `parts`, same session. `all` and
   `all_lite` take names and sizes from the table, add `splloader` (256 KiB),
   and skip blackbox/cache/userdata; `all_lite` also skips the inactive slot.
@@ -343,8 +345,9 @@ Dangerous:
   table is not erased; `splloader` is still sent when the table has no such
   row, which is what the release unlock does.
 - `erase-part NAME` — erase any other partition. Refuses `persist`,
-  `persist_a`, `persist_b`, `all`, `splloader` and `splloader_bak` even with
-  `--yes` or `--dangerous`; `danger-erase` is the way to those. NAME is
+  `persist_a`, `persist_b`, `misc`, `misc_a`, `misc_b`, `all`, `erase_all`,
+  `splloader` and `splloader_bak` even with
+  `--yes` or `--dangerous`; `danger-erase` is the way to persist/splloader. NAME is
   resolved against the live table first, as spd_dump's `e` does: `boot`
   erases `boot_a` on a slot-a phone, a number is a table index (`0` is
   `splloader`, so it is refused), and the refusals apply to the resolved
@@ -398,10 +401,12 @@ device, reads and writes no files, and ignores the device options and
 
 ```
 caps_format=1
-version=2.0.0
 build_sha=0123456789abcdef0123456789abcdef01234567
 protocol=1
 build_dirty=0
+version=2.2.0
+origin=https://github.com/Seuj09/Spd_dump_termux
+license=GPL-3.0-or-later
 cap=confirm-plan
 cap=confirm-token
 cap=dry-run
@@ -419,6 +424,8 @@ cap=status-file
 cap=unpac
 cap=usb-fd
 cap=usb-fd-sock
+cap=usb-fd-sock-reacq
+cap=usb-scan
 end
 ```
 
@@ -426,7 +433,7 @@ end
   `caps_format=1`; a reader checks it, ignores keys and caps it does not know,
   and treats output that does not end with `end` (or a non-zero exit) as no
   caps. `caps_format` changes only if this layout changes.
-- **`version`:** the semantic CLI version (`2.0.0`, also printed by
+- **`version`:** the semantic CLI version (`2.2.0`, also printed by
   `spdhost --version` and included in the JSON `start` event).
 - **`build_sha`:** the full commit the binary was built from (`make` and the
   cross build stamp it), or `unknown` for a build outside git.
@@ -457,6 +464,8 @@ end
 | `unpac` | `unpac {list\|check\|extract} FILE.pac` |
 | `usb-fd` | `--usb-fd N` / `TERMUX_USB_FD` adopt an open usbfs descriptor |
 | `usb-fd-sock` | `--usb-fd-sock PATH`: take the descriptor from an app's unix socket (see "USB fd socket") |
+| `usb-fd-sock-reacq` | `--usb-fd-sock` post-FDL `REACQ` descriptor re-handoff |
+| `usb-scan` | `spdhost usb-scan`: read-only USB bus scan (`bus= dev= vid= pid= speed= mfg= prod=`) |
 
 The menu decides whether the built-in image tools (`[8]` unlock) and `unpac`
 (`[16]`) are there from `caps`, not from usage text. An spdhost older than
@@ -772,7 +781,7 @@ For the app (or any other reader):
 Options go before the commands, and never in front of the device path.
 
 ```
---version         print CLI version (2.0.0) and exit
+--version         print CLI version (2.2.0) and exit
 --usb-fd N        adopt an already-open usbfs descriptor
 --usb-fd-sock PATH take the descriptor from the Android app's unix socket (see "USB fd socket")
 --vid/--pid       desktop enumeration (default 1782:4d00; validated 0x0001..0xffff)

@@ -18,6 +18,9 @@ SOC=$SOC
 DEVICE=$DEVICE
 BOOT_AFTER=$BOOT_AFTER
 STORAGE=$STORAGE_MODE
+KICK_MODE=${KICK_MODE:-off}
+RECONNECT_STAGE=${RECONNECT_STAGE:-off}
+RAWDATA_MODE=${RAWDATA_MODE:-0}
 EOF
 		then
 			mv -f "$tmp" "$CONFIG"
@@ -56,6 +59,22 @@ load_config() {
 				;;
 			STORAGE)
 				[[ -z $STORAGE_MODE_FROM_ENV && $val =~ ^(auto|shared|package)$ ]] && STORAGE_MODE=$val
+				;;
+			KICK_MODE)
+				case $val in
+					off|kick) KICK_MODE=$val ;;
+					kickto:*)
+						if [[ ${val#kickto:} =~ ^[0-9]+$ ]] && (( 10#${val#kickto:} >= 0 && 10#${val#kickto:} <= 127 )); then
+							KICK_MODE=$val
+						fi
+						;;
+				esac
+				;;
+			RECONNECT_STAGE)
+				[[ $val =~ ^(off|auto|1|2)$ ]] && RECONNECT_STAGE=$val
+				;;
+			RAWDATA_MODE)
+				[[ $val =~ ^[012]$ ]] && RAWDATA_MODE=$val
 				;;
 		esac
 	done < "$CONFIG"
