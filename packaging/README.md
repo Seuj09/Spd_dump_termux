@@ -30,6 +30,8 @@ Update `TERMUX_PKG_VERSION` and `TERMUX_PKG_SHA256` on new releases (or let TUR'
 
 Recipe: [`fdroid/io.github.seuj09.spdhost.yml`](fdroid/io.github.seuj09.spdhost.yml)
 
+- **Upstream MR:** https://gitlab.com/fdroid/fdroiddata/-/merge_requests/63801
+
 The recipe builds `libspdhost.so` (`arm64-v8a` + `armeabi-v7a`) **100% offline** from source inside F-Droid's isolated build VM using:
 - `srclibs: libusb@v1.0.27` (no network download during build)
 - `ndk: r26c` (Android NDK clang toolchain, PIE static-libusb binaries)

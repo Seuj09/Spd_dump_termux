@@ -2,31 +2,19 @@ Categories:
   - System
 License: GPL-3.0-or-later
 AuthorName: Seuj09
+AuthorWebSite: https://github.com/Seuj09
 SourceCode: https://github.com/Seuj09/Spd_dump_termux
 IssueTracker: https://github.com/Seuj09/Spd_dump_termux/issues
 Changelog: https://github.com/Seuj09/Spd_dump_termux/releases
 
 AutoName: spdhost
-Description: |-
-  Unisoc / Spreadtrum download-mode (BROM) utility for Android over USB OTG.
-  Dump, verify, flash, repartition, switch A/B slots, extract .pac firmware,
-  and run guided bootloader unlock workflows without a PC.
-
-  * Unified Root + No-Root USB engine (defaults to No-Root via Android
-    UsbManager; opt-in Root Direct USB via Magisk, KernelSU, or APatch).
-  * Verified 4-SoC loader packs (ums9230, ums512, ums312, sc9863a) plus
-    bring-your-own Custom Loaders. No vendor .bin blobs bundled inside the APK.
-  * Safety-first writes with --confirm-plan review gates and SHA-256 checks.
-  * Offline .pac firmware extractor (unpac) with SAF folder export.
-  * Zero telemetry, zero ads, reproducible Gradle build (dependenciesInfo off).
-
 RepoType: git
 Repo: https://github.com/Seuj09/Spd_dump_termux.git
 
 Builds:
-  - versionName: 2.0.1
+  - versionName: '2.0.1'
     versionCode: 20001
-    commit: v2.2.1
+    commit: abd785ef1c7e71b1aa71d6a3506870c73daff371
     subdir: android/app
     sudo:
       - apt-get update
@@ -70,5 +58,5 @@ Builds:
 
 AutoUpdateMode: None
 UpdateCheckMode: Tags
-CurrentVersion: 2.0.1
+CurrentVersion: '2.0.1'
 CurrentVersionCode: 20001
