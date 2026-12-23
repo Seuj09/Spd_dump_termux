@@ -8,9 +8,9 @@ This directory holds ready-to-submit recipes and configs for distributing **spdh
 
 IzzyOnDroid distributes your **official signed GitHub Release APK** directly and pulls store listing metadata + icon from `fastlane/metadata/android/en-US/` **at the release tag**.
 
-> **Important:** Make sure the next release tag (e.g. `v2.2.1` / `App v2.0.1`) is cut from a commit that includes `fastlane/metadata/android/en-US/images/icon.png` so IzzyOnDroid's parser picks up the icon and descriptions automatically.
+> **Note:** Release tag `v2.2.1` (`App v2.0.1`) and later include `fastlane/metadata/android/en-US/images/icon.png` so IzzyOnDroid's parser picks up the icon and descriptions automatically.
 
-Open a new issue at https://gitlab.com/IzzyOnDroid/repo/-/issues/new with:
+Open a new issue at https://codeberg.org/IzzyOnDroid/repo/issues (choose the **App Inclusion Request** template, or go directly to https://codeberg.org/IzzyOnDroid/repo/issues/new once logged into Codeberg) with:
 
 ```markdown
 - **App Name:** spdhost
