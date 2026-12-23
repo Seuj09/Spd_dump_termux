@@ -27,3 +27,5 @@ updates:
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
       - dependency-name: "androidx.core:core-ktx"
         versions: [">= 1.16.0"]
+      - dependency-name: "androidx.compose:compose-bom"
+        versions: [">= 2025.05.00"]
