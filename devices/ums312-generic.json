@@ -1,0 +1,25 @@
+{
+  "id": "ums312-generic",
+  "soc": "ums312",
+  "brand": "Generic / Shipped",
+  "models": [
+    "Universal ums312"
+  ],
+  "storage": "unknown",
+  "loader_pack": "ums312/universal",
+  "fdl1_addr": "0x5500",
+  "fdl2_addr": "0x9efffe00",
+  "exec_addr": "0x3ee8",
+  "transports_tested": [
+    "no-root-cli"
+  ],
+  "ops_tested": [
+    "ping",
+    "parts",
+    "dump"
+  ],
+  "notes": "Shipped loader pack in no-root/fdl/ums312/universal/. Alternate stub address: 0x3f48.",
+  "contributors": [
+    "Seuj09"
+  ]
+}

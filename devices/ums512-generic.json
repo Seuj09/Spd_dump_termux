@@ -1,0 +1,26 @@
+{
+  "id": "ums512-generic",
+  "soc": "ums512",
+  "brand": "Generic / Shipped",
+  "models": [
+    "Infinix ums512",
+    "Realme ums512"
+  ],
+  "storage": "unknown",
+  "loader_pack": "ums512/infinix",
+  "fdl1_addr": "0x5500",
+  "fdl2_addr": "0x9efffe00",
+  "exec_addr": "0x3ee8",
+  "transports_tested": [
+    "no-root-cli"
+  ],
+  "ops_tested": [
+    "ping",
+    "parts",
+    "dump"
+  ],
+  "notes": "Shipped loader packs in no-root/fdl/ums512/ (infinix, realme). Alternate stub address: 0x3f48.",
+  "contributors": [
+    "Seuj09"
+  ]
+}

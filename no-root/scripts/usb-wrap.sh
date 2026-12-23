@@ -23,6 +23,8 @@ usb_wrap_main() {
 		_usb_pick=$_script_dir/usb-pick.sh
 	elif [[ -f $_script_dir/../../scripts/usb-pick.sh ]]; then
 		_usb_pick=$_script_dir/../../scripts/usb-pick.sh
+	elif [[ -f $_script_dir/../share/spdhost/scripts/usb-pick.sh ]]; then
+		_usb_pick=$_script_dir/../share/spdhost/scripts/usb-pick.sh
 	fi
 	if [[ -z $_usb_pick ]]; then
 		echo "usb-pick.sh not found next to $_wrap_name" >&2

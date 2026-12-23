@@ -21,6 +21,8 @@ if [[ -f $_here/usb-wrap.sh ]]; then
 	_usb_wrap=$_here/usb-wrap.sh
 elif [[ -f $_here/../../scripts/usb-wrap.sh ]]; then
 	_usb_wrap=$_here/../../scripts/usb-wrap.sh
+elif [[ -f $_here/../share/spdhost/scripts/usb-wrap.sh ]]; then
+	_usb_wrap=$_here/../share/spdhost/scripts/usb-wrap.sh
 fi
 if [[ -z $_usb_wrap ]]; then
 	echo "usb-wrap.sh not found next to spdhost-usb" >&2

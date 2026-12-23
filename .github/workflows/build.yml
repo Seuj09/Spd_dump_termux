@@ -17,6 +17,7 @@ on:
     paths:
       - 'no-root/**'
       - 'android/**'
+      - 'devices/**'
       - '.github/workflows/build.yml'
       - '.github/scripts/**'
   pull_request:
@@ -25,6 +26,7 @@ on:
     paths:
       - 'no-root/**'
       - 'android/**'
+      - 'devices/**'
       - '.github/workflows/build.yml'
       - '.github/scripts/**'
   workflow_dispatch:
@@ -93,6 +95,9 @@ jobs:
       - name: Verify fdl/index freshness
         working-directory: no-root
         run: scripts/gen-fdl-index.sh --check
+
+      - name: Validate devices/ compatibility matrix
+        run: python3 devices/validate.py
 
       - name: ShellCheck runtime, build, and CI scripts
         run: |

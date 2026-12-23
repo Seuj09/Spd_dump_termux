@@ -25,6 +25,10 @@ cd android
 ./gradlew --no-daemon testDebugUnitTest lintDebug
 ```
 
+## Adding a Device Compatibility Report (`devices/`)
+1. Copy `devices/_template.json` to `devices/<soc>-<brand>-<model>.json` (never include `.bin`/`.img` blobs).
+2. Run `python3 devices/validate.py --summary` and open a PR — see [`devices/README.md`](devices/README.md).
+
 ## Adding a New SoC / FDL Loader Entry
 1. Place verified loaders under `no-root/fdl/<soc>/<model>/` and regenerate `no-root/fdl/index`.
 2. Never bundle `.bin` loaders inside `android/app/src/main/` — the APK must stay loader-free (enforced by CI and `ManifestAndSourceRulesTest`).

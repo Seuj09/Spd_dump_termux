@@ -1,0 +1,25 @@
+{
+  "id": "soc-brand-model",
+  "soc": "ums9230",
+  "brand": "ExampleBrand",
+  "models": [
+    "Example Phone (Codename)"
+  ],
+  "storage": "eMMC",
+  "loader_pack": "ums9230/universal",
+  "fdl1_addr": "0x65000800",
+  "fdl2_addr": "0x9efffe00",
+  "exec_addr": "0x65015f08",
+  "transports_tested": [
+    "no-root-apk"
+  ],
+  "ops_tested": [
+    "ping",
+    "parts",
+    "dump"
+  ],
+  "notes": "Short notes about quirks, boot-key combo, or required flags.",
+  "contributors": [
+    "your-github-handle"
+  ]
+}

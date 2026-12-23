@@ -1,0 +1,31 @@
+{
+  "id": "ums9230-generic",
+  "soc": "ums9230",
+  "brand": "Generic / Shipped",
+  "models": [
+    "Infinix (standard & hot12pro)",
+    "Itel (standard, P40+, vision3plus, vision5+)",
+    "Realme (standard, c31, c33, c35, c51, c53, narzo50i_prime)",
+    "Tecno (standard, spark_8c)",
+    "Universal ums9230"
+  ],
+  "storage": "unknown",
+  "loader_pack": "ums9230/universal",
+  "fdl1_addr": "0x65000800",
+  "fdl2_addr": "0x9efffe00",
+  "exec_addr": "0x65015f08",
+  "transports_tested": [
+    "no-root-cli",
+    "no-root-apk"
+  ],
+  "ops_tested": [
+    "ping",
+    "parts",
+    "dump",
+    "flash"
+  ],
+  "notes": "Shipped loader pack in no-root/fdl/ums9230/. Alternate stub address: 0x65015f48.",
+  "contributors": [
+    "Seuj09"
+  ]
+}

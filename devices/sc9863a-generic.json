@@ -1,0 +1,26 @@
+{
+  "id": "sc9863a-generic",
+  "soc": "sc9863a",
+  "brand": "Generic / Shipped",
+  "models": [
+    "Itel sc9863a",
+    "Realme sc9863a"
+  ],
+  "storage": "unknown",
+  "loader_pack": "sc9863a/itel",
+  "fdl1_addr": "0x5000",
+  "fdl2_addr": "0x9efffe00",
+  "exec_addr": "0x4ee8",
+  "transports_tested": [
+    "no-root-cli"
+  ],
+  "ops_tested": [
+    "ping",
+    "parts",
+    "dump"
+  ],
+  "notes": "Shipped loader packs in no-root/fdl/sc9863a/ (itel, realme). Alternate stub address: 0x4f48.",
+  "contributors": [
+    "Seuj09"
+  ]
+}

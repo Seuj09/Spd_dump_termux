@@ -26,3 +26,5 @@ labels: ["device-report"]
 
 ### Quirks / Notes
 Include any flags needed (`--step`, `--timeout`, `rawdata`, `exec_addr`, etc.) and sanitized logs if applicable.
+
+> Want to contribute directly? You can also open a PR adding `devices/<soc>-<brand>-<model>.json` (copy `devices/_template.json` and run `python3 devices/validate.py`).
