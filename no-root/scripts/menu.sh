@@ -119,7 +119,7 @@ while true; do
 	_ea=$(exec_addr_value || true)
 	_sopts=$(session_opts_summary || true)
 	echo "${C_CYAN}================================================${C_RESET}"
-	echo "${C_BOLD}${C_CYAN}  spdhost v2.2.0 — Unisoc Flash Tool (${SPDHOST_CLI_MODE})${C_RESET}"
+	echo "${C_BOLD}${C_CYAN}  spdhost v2.2.1 — Unisoc Flash Tool (${SPDHOST_CLI_MODE})${C_RESET}"
 	echo "${C_CYAN}================================================${C_RESET}"
 	echo "Chip         : ${C_BOLD}${SOC:-unset}${C_RESET}"
 	echo "Model        : ${DEVICE:-unset} (${FDL1:+${C_GREEN}loaders set${C_RESET}}${FDL1:-${C_YELLOW}no loaders${C_RESET}})"

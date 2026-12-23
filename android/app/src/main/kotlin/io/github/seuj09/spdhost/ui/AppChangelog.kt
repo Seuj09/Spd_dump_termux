@@ -29,6 +29,17 @@ data class ChangelogRelease(
 object AppChangelog {
     val releases: List<ChangelogRelease> = listOf(
         ChangelogRelease(
+            versionName = "2.0.1",
+            versionCode = 20001,
+            title = "USB Handshake Fixes, Magisk v31.1 & FOSS Packaging",
+            entries = listOf(
+                ChangelogEntry(ChangelogTag.FIX, "Refreshed UsbDeviceConnection immediately before every No-Root session and auto-armed plans if the phone left BROM during review, fixing LIBUSB_ERROR_IO on flash."),
+                ChangelogEntry(ChangelogTag.FIX, "Added automatic --usb-fd-sock REACQ recovery on stale initial FDs, soft-retry on post-FDL1 bulk OUT timeouts, and full 15s (100s sparse) timeouts for START_DATA, write chunks, and erase in both Root and No-Root modes."),
+                ChangelogEntry(ChangelogTag.FIX, "Updated Root probe for Magisk v31.1+ / Android 15 using su --mount-master (with su -c fallback), added pkg/app uid display in Expert Diagnostics, and clear pre-authorization guidance."),
+                ChangelogEntry(ChangelogTag.TOOLS, "Enabled reproducible APK packaging (dependenciesInfo omitted) and Fastlane store metadata for IzzyOnDroid and F-Droid distribution."),
+            ),
+        ),
+        ChangelogRelease(
             versionName = "2.0.0",
             versionCode = 20000,
             title = "Unified Root + No-Root USB & Hardware Diagnostics",

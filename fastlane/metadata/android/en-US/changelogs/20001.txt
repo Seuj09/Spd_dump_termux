@@ -1,0 +1,4 @@
+• Refreshed UsbDeviceConnection before every No-Root session & auto-armed plans if phone left BROM (fixes LIBUSB_ERROR_IO on flash)
+• Added --usb-fd-sock REACQ recovery, post-FDL1 send timeout retry, and 15s/100s write & erase timeouts (Root + No-Root)
+• Added Magisk v31.1+ / Android 15 su --mount-master probe, pkg/uid info in Expert Diagnostics & clear allowlist hints
+• Reproducible APK config & Fastlane metadata for IzzyOnDroid / F-Droid

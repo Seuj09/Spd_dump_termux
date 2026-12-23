@@ -7,24 +7,24 @@
 
 Unisoc / Spreadtrum download-mode (BROM) utilities for Android and Linux — dump, verify, flash, repartition, switch A/B slots, extract `.pac` firmware, and run guided bootloader unlock over USB OTG, available as a unified Root + No-Root Android App and separate No-Root & Native Root CLIs.
 
-| | Android App (`v2.0.0`, Unified) | No-Root CLI (`spdhost v2.2.0`) | Native Root CLI (`spdhost v2.2.0`) | No-Root (`spd_dump`) |
+| | Android App (`v2.0.1`, Unified) | No-Root CLI (`spdhost v2.2.1`) | Native Root CLI (`spdhost v2.2.1`) | No-Root (`spd_dump`) |
 | --- | --- | --- | --- | --- |
-| What you run | Standalone signed APK (`spdhost-app-2.0.0-release.apk`) | `spdhost` CLI + `no-root/scripts/menu.sh` | `root/spdhost-root` + `root/menu-root.sh` | Vendored TomKing `spd_dump` |
+| What you run | Standalone signed APK (`spdhost-app-2.0.1-release.apk`) | `spdhost` CLI + `no-root/scripts/menu.sh` | `root/spdhost-root` + `root/menu-root.sh` | Vendored TomKing `spd_dump` |
 | Needs | Android 7.0+ (API 24+) + OTG (root optional for Direct USB) | Termux + Termux:API (F-Droid) + OTG | Rooted Android (Magisk/KernelSU/APatch) + Termux (zero chroot, zero Termux:API) | Termux + Termux:API + OTG |
 | USB access | No-Root `UsbManager` FD (default) or opt-in Root `su` `/dev/bus/usb` | `termux-usb` FD | Direct `su` `/dev/bus/usb` (`--wait` `<50 ms` catch) | `termux-usb` FD (`--usb-fd` / env) |
 | Guide | [Releases](https://github.com/Seuj09/Spd_dump_termux/releases/latest) · [`android/`](android/) | [no-root/README.md](no-root/README.md) · [TUTORIAL.md](no-root/TUTORIAL.md) | [root/README.md](root/README.md) | [no-root/spd_dump/TERMUX.md](no-root/spd_dump/TERMUX.md) |
 
 > **Warning:** Flashing the wrong loader or partition can brick a phone. Always dump first and read the safety notes before connecting a device.
 
-## Android App (`v2.0.0` — Unified Root + No-Root, Release `v2.2.0`)
+## Android App (`v2.0.1` — Unified Root + No-Root, Release `v2.2.1`)
 
-Install `spdhost-app-2.0.0-release.apk` from [GitHub Releases](https://github.com/Seuj09/Spd_dump_termux/releases/latest) (`v2.2.0`).
+Install `spdhost-app-2.0.1-release.apk` from [GitHub Releases](https://github.com/Seuj09/Spd_dump_termux/releases/latest) (`v2.2.1`).
 
 - **Unified Transport Engine:** Starts in **No-Root** mode by default (`UsbManager` + private unix FD socket, zero unsolicited `su` popups), with an opt-in **Root Direct USB** toggle (`Magisk` / `KernelSU` / `APatch` via direct `/dev/bus/usb` + `--wait <N>s` instant BROM catch + automatic `chown` back to app UID).
-- **Single Static Core (`spdhost v2.2.0`):** Embeds `libspdhost.so` (`arm64-v8a` & `armeabi-v7a`) with SPRD4 one-loader support, NAND/UBI reads, `usb-scan`, `nand_id`, `--kick`/`--kickto`, `--stage`, and opt-in `rawdata`.
+- **Single Static Core (`spdhost v2.2.1`):** Embeds `libspdhost.so` (`arm64-v8a` & `armeabi-v7a`) with SPRD4 one-loader support, NAND/UBI reads, `usb-scan`, `nand_id`, `--kick`/`--kickto`, `--stage`, and opt-in `rawdata`.
 - **Safety & UX:** Verified 4-SoC loader packs (`ums9230`, `ums512`, `ums312`, `sc9863a`) + Custom Loaders (BYO), `--confirm-plan` gating, guarded `misc` backup restore, live Active Slot pill + speed/ETA, Expert Diagnostics sheet, Guided Bootloader Unlock, offline `.pac` extractor (`unpac`) with direct SAF export, and **Settings -> Appearance Studio**.
 
-## No-Root CLI — `spdhost v2.2.0` (Termux & Linux PC)
+## No-Root CLI — `spdhost v2.2.1` (Termux & Linux PC)
 
 Quick install on unrooted Termux (auto-detects `arm64` / `arm32`, downloads the latest static release zip, verifies `SHA256SUMS`, and unpacks into `~/spdhost-<arch>`):
 
@@ -34,7 +34,7 @@ curl -fsSL https://raw.githubusercontent.com/Seuj09/Spd_dump_termux/main/no-root
 
 Includes interactive `scripts/menu.sh` with clean `/sdcard/spdhost/{dumps,flash,unpac,unlock}` storage isolation, Backup Manager, grouped `NO_COLOR`-safe UI, live TTY progress bars, 4 shipped SoCs + BYO custom loaders (`EXEC_STUB=`), `usb-scan`, `nand_id`, `--stage`/`--wait`/`--kick`/`--kickto`, opt-in `rawdata`, `unpac`, and `--confirm-plan`. Details: [no-root/README.md](no-root/README.md), [no-root/TUTORIAL.md](no-root/TUTORIAL.md), and [no-root/FAQ.md](no-root/FAQ.md).
 
-## Native Root CLI — `spdhost v2.2.0` (Zero Chroot, Separate Tree)
+## Native Root CLI — `spdhost v2.2.1` (Zero Chroot, Separate Tree)
 
 Lean zero-chroot Root Direct USB CLI in [`root/`](root/) — no Ubuntu chroot, no Termux:API, and no busybox required (works with Magisk, KernelSU, and APatch):
 

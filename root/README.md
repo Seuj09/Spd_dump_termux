@@ -1,12 +1,12 @@
-# Native Root CLI (`spdhost v2.2.0` — Zero Chroot)
+# Native Root CLI (`spdhost v2.2.1` — Zero Chroot)
 
-Direct `/dev/bus/usb` Unisoc / Spreadtrum flashing and dumping on rooted Android phones — powered by the static `spdhost v2.2.0` binary over `su`.
+Direct `/dev/bus/usb` Unisoc / Spreadtrum flashing and dumping on rooted Android phones — powered by the static `spdhost v2.2.1` binary over `su`.
 
 - **Zero Ubuntu chroot** — no Linux rootfs, no loop mounts, no `busybox`.
 - **Zero Termux:API** — no `termux-usb` permission popup on every plug-in; catches BootROM in `<50 ms` via `--wait`.
 - **Magisk, KernelSU & APatch ready** — works on Android 7–15 with automatic SELinux execution check, `umask 0022`, `SIGINT` forwarding (`Ctrl+C`), and post-exit `chown` back to your Termux UID so files under `/sdcard/spdhost/` remain accessible to normal apps.
 
-> Prefer a graphical app? The unified **Android App (`v2.0.0`)** supports both **No-Root** and **Root Direct USB** in a single APK — see the [top README](../README.md).
+> Prefer a graphical app? The unified **Android App (`v2.0.1`)** supports both **No-Root** and **Root Direct USB** in a single APK — see the [top README](../README.md).
 > Need the unrooted Termux CLI? See [no-root/README.md](../no-root/README.md).
 
 ## Warning
@@ -30,7 +30,7 @@ curl -fsSL https://raw.githubusercontent.com/Seuj09/Spd_dump_termux/main/root/in
 Optional installer flags:
 
 - `--arch arm64|arm32` — override `uname -m`
-- `--tag v2.2.0` — install a specific release tag
+- `--tag v2.2.1` — install a specific release tag
 - `--zip FILE --sha256 HEX` — offline install from a local zip
 - `--dry-run` — show resolved arch/paths without modifying disk
 
@@ -52,7 +52,7 @@ cd ~/spdhost-root-arm64
 bash root/menu-root.sh
 ```
 
-`root/menu-root.sh` starts the shared `spdhost v2.2.0` menu in **`root direct USB`** mode (`SPDHOST_MENU_RUNNER=root/spdhost-root`):
+`root/menu-root.sh` starts the shared `spdhost v2.2.1` menu in **`root direct USB`** mode (`SPDHOST_MENU_RUNNER=root/spdhost-root`):
 
 - **Backup & Inspect:** `[1]` Dump partitions (timestamped `/sdcard/spdhost/dumps/<YYYYMMDD-HHMMSS>/`), `[4]` List partitions, `[9]` Backup Manager (browse dumps, verify `SHA256SUMS`, stage/flash single image, delete old dumps).
 - **Flash & Restore:** `[6]` Flash images from `/sdcard/spdhost/flash/`, `[7]` Restore a backup folder (timestamped picker + optional `SHA256SUMS` check + strict slot validation), `[8]` Repartition from XML.

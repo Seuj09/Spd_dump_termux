@@ -304,7 +304,7 @@ class RootController(private val ctx: Context) {
             val p = provider.orEmpty()
             return when {
                 p.contains("MAGISK", ignoreCase = true) ->
-                    "Root denied by $p. On Magisk v30+/Android 15 (or DenyList), open Magisk -> Superuser -> manually enable $pkg (and remove it from DenyList), then tap Re-probe Root."
+                    "Root denied by $p. On Magisk v31.1+/Android 15 (or DenyList), open Magisk -> Superuser -> manually enable $pkg (and remove it from DenyList), then tap Re-probe Root."
                 p.contains("KernelSU", ignoreCase = true) ||
                     p.contains("KSU", ignoreCase = true) ||
                     p.contains("APatch", ignoreCase = true) ->

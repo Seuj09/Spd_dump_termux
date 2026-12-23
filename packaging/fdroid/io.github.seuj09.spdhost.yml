@@ -25,6 +25,20 @@ Repo: https://github.com/Seuj09/Spd_dump_termux.git
 AllowedAPKSigningKeys: 606014d74eeb11a5decf2e0e2b81d7664e1be17f7770265146d2f503527676fe
 
 Builds:
+  - versionName: 2.0.1
+    versionCode: 20001
+    commit: v2.2.1
+    subdir: android/app
+    prebuild:
+      - pushd ../.. && make -C no-root cross && popd
+      - mkdir -p src/main/jniLibs/arm64-v8a src/main/jniLibs/armeabi-v7a
+      - unzip -j ../../no-root/dist/arm64/spdhost-arm64-static-*.zip spdhost-arm64/spdhost -d src/main/jniLibs/arm64-v8a/
+      - mv src/main/jniLibs/arm64-v8a/spdhost src/main/jniLibs/arm64-v8a/libspdhost.so
+      - unzip -j ../../no-root/dist/arm32/spdhost-arm32-static-*.zip spdhost-arm32/spdhost -d src/main/jniLibs/armeabi-v7a/
+      - mv src/main/jniLibs/armeabi-v7a/spdhost src/main/jniLibs/armeabi-v7a/libspdhost.so
+    gradle:
+      - yes
+
   - versionName: 2.0.0
     versionCode: 20000
     commit: v2.2.0
@@ -41,5 +55,5 @@ Builds:
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
-CurrentVersion: 2.0.0
-CurrentVersionCode: 20000
+CurrentVersion: 2.0.1
+CurrentVersionCode: 20001
