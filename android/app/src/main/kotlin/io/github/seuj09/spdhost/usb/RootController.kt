@@ -35,6 +35,9 @@ data class RootStatus(
     val state: RootProbeState = RootProbeState.UNKNOWN,
     val suProvider: String? = null,
     val selinuxCoreOk: Boolean = false,
+    val useMountMaster: Boolean = false,
+    val appUid: Int = -1,
+    val packageName: String = "",
     val error: String? = null,
     val scanningUsb: Boolean = false,
     val devices: List<RootUsbDevice> = emptyList(),
@@ -60,22 +63,45 @@ class RootController(private val ctx: Context) {
      */
     fun probe(coreBinary: File? = null) {
         val core = coreBinary ?: CoreRunner.corePath(ctx)
-        _status.update { it.copy(state = RootProbeState.PROBING, error = null) }
+        val myUid = android.os.Process.myUid()
+        val pkg = ctx.packageName
+        _status.update {
+            it.copy(
+                state = RootProbeState.PROBING,
+                appUid = myUid,
+                packageName = pkg,
+                error = null,
+            )
+        }
         worker.execute {
             val provider = detectSuProvider()
-            val idRes = runCmd(listOf("su", "-c", "id -u"), timeoutMs = SU_PROMPT_TIMEOUT_MS)
+            var mountMaster = true
+            var idRes = runCmd(suArgv(useMountMaster = true, "id -u"), timeoutMs = SU_PROMPT_TIMEOUT_MS)
+            if ((idRes.exitCode != 0 || idRes.stdout.trim() != "0") &&
+                !idRes.timedOut &&
+                idRes.error == null &&
+                !isPermissionDeniedError(idRes.stderr, idRes.exitCode)
+            ) {
+                mountMaster = false
+                idRes = runCmd(suArgv(useMountMaster = false, "id -u"), timeoutMs = SU_PROMPT_TIMEOUT_MS)
+            }
             if (idRes.exitCode != 0 || idRes.stdout.trim() != "0") {
-                val reason = when {
-                    idRes.timedOut -> "Root request timed out (check Magisk / KernelSU / APatch prompt)"
-                    idRes.error != null -> "su not available: ${idRes.error}"
-                    idRes.stderr.isNotBlank() -> "Root denied: ${idRes.stderr.trim()}"
-                    else -> "Root denied or unavailable (exit ${idRes.exitCode ?: "?"})"
-                }
+                val reason = formatRootDeniedHint(
+                    provider = provider,
+                    stderr = idRes.stderr,
+                    exitCode = idRes.exitCode,
+                    timedOut = idRes.timedOut,
+                    error = idRes.error,
+                    packageName = pkg,
+                )
                 _status.update {
                     it.copy(
                         state = RootProbeState.UNAVAILABLE,
                         suProvider = provider,
                         selinuxCoreOk = false,
+                        useMountMaster = false,
+                        appUid = myUid,
+                        packageName = pkg,
                         error = reason,
                     )
                 }
@@ -88,6 +114,9 @@ class RootController(private val ctx: Context) {
                         state = RootProbeState.UNAVAILABLE,
                         suProvider = provider ?: "su",
                         selinuxCoreOk = false,
+                        useMountMaster = mountMaster,
+                        appUid = myUid,
+                        packageName = pkg,
                         error = "Native core binary missing: ${core.path}",
                     )
                 }
@@ -95,9 +124,21 @@ class RootController(private val ctx: Context) {
             }
 
             val capsCmd = "${RootEngineSession.posixQuote(core.absolutePath)} caps"
-            val capsRes = runCmd(listOf("su", "-c", capsCmd), timeoutMs = CMD_TIMEOUT_MS)
-            val capsOk = capsRes.exitCode == 0 &&
+            var capsRes = runCmd(suArgv(mountMaster, capsCmd), timeoutMs = CMD_TIMEOUT_MS)
+            var capsOk = capsRes.exitCode == 0 &&
                 (Caps.parse(capsRes.stdout) != null || capsRes.stdout.contains("cap="))
+            if (!capsOk && mountMaster && !capsRes.timedOut && capsRes.error == null &&
+                !isPermissionDeniedError(capsRes.stderr, capsRes.exitCode)
+            ) {
+                val fallback = runCmd(suArgv(false, capsCmd), timeoutMs = CMD_TIMEOUT_MS)
+                val fbOk = fallback.exitCode == 0 &&
+                    (Caps.parse(fallback.stdout) != null || fallback.stdout.contains("cap="))
+                if (fbOk) {
+                    mountMaster = false
+                    capsRes = fallback
+                    capsOk = true
+                }
+            }
             if (!capsOk) {
                 val detail = capsRes.stderr.trim().ifEmpty {
                     capsRes.error ?: "exit ${capsRes.exitCode ?: "timeout"}"
@@ -107,6 +148,9 @@ class RootController(private val ctx: Context) {
                         state = RootProbeState.UNAVAILABLE,
                         suProvider = provider ?: "su",
                         selinuxCoreOk = false,
+                        useMountMaster = mountMaster,
+                        appUid = myUid,
+                        packageName = pkg,
                         error = "Root OK, but SELinux blocked libspdhost.so caps ($detail)",
                     )
                 }
@@ -118,6 +162,9 @@ class RootController(private val ctx: Context) {
                     state = RootProbeState.AVAILABLE,
                     suProvider = provider ?: "su",
                     selinuxCoreOk = true,
+                    useMountMaster = mountMaster,
+                    appUid = myUid,
+                    packageName = pkg,
                     error = null,
                 )
             }
@@ -131,12 +178,13 @@ class RootController(private val ctx: Context) {
      */
     fun scanUsb(coreBinary: File? = null) {
         val core = coreBinary ?: CoreRunner.corePath(ctx)
+        val useMountMaster = _status.value.useMountMaster
         _status.update { it.copy(scanningUsb = true) }
         worker.execute {
             val now = System.currentTimeMillis()
             if (core.isFile) {
                 val cmd = "${RootEngineSession.posixQuote(core.absolutePath)} usb-scan"
-                val res = runCmd(listOf("su", "-c", cmd), timeoutMs = CMD_TIMEOUT_MS)
+                val res = runCmd(suArgv(useMountMaster, cmd), timeoutMs = CMD_TIMEOUT_MS)
                 if (res.exitCode == 0) {
                     val parsed = parseUsbScanOutput(res.stdout)
                     _status.update {
@@ -150,7 +198,7 @@ class RootController(private val ctx: Context) {
                     return@execute
                 }
             }
-            val sysfsRes = runCmd(listOf("su", "-c", SYSFS_USB_SCAN_SCRIPT), timeoutMs = CMD_TIMEOUT_MS)
+            val sysfsRes = runCmd(suArgv(useMountMaster, SYSFS_USB_SCAN_SCRIPT), timeoutMs = CMD_TIMEOUT_MS)
             if (sysfsRes.exitCode == 0) {
                 val parsed = parseUsbScanOutput(sysfsRes.stdout)
                 _status.update {
@@ -219,8 +267,54 @@ class RootController(private val ctx: Context) {
     }
 
     companion object {
-        private const val SU_PROMPT_TIMEOUT_MS = 15_000L
+        private const val SU_PROMPT_TIMEOUT_MS = 20_000L
         private const val CMD_TIMEOUT_MS = 10_000L
+
+        /** Builds `su` argv, optionally passing `--mount-master` for Magisk/KSU global mount namespace. */
+        fun suArgv(useMountMaster: Boolean, command: String): List<String> =
+            if (useMountMaster) listOf("su", "--mount-master", "-c", command)
+            else listOf("su", "-c", command)
+
+        /** True when `su` rejected execution due to root policy / permission denial (not an unsupported flag). */
+        fun isPermissionDeniedError(stderr: String, exitCode: Int?): Boolean {
+            if (exitCode == 13) return true
+            val low = stderr.lowercase(Locale.US)
+            return low.contains("permission denied") ||
+                low.contains("denied") ||
+                low.contains("not allowed") ||
+                low.contains("rejected")
+        }
+
+        /** Produces actionable user guidance for root denial across Magisk v30+/31+, KernelSU, and APatch. */
+        fun formatRootDeniedHint(
+            provider: String?,
+            stderr: String,
+            exitCode: Int?,
+            timedOut: Boolean,
+            error: String?,
+            packageName: String,
+        ): String {
+            val pkg = packageName.ifBlank { "io.github.seuj09.spdhost" }
+            if (timedOut) {
+                return "Root request timed out — check Magisk / KernelSU / APatch prompt or pre-authorize $pkg in your root manager."
+            }
+            if (error != null) {
+                return "su not available: $error"
+            }
+            val p = provider.orEmpty()
+            return when {
+                p.contains("MAGISK", ignoreCase = true) ->
+                    "Root denied by $p. On Magisk v30+/Android 15 (or DenyList), open Magisk -> Superuser -> manually enable $pkg (and remove it from DenyList), then tap Re-probe Root."
+                p.contains("KernelSU", ignoreCase = true) ||
+                    p.contains("KSU", ignoreCase = true) ||
+                    p.contains("APatch", ignoreCase = true) ->
+                    "Root denied by $p. Open its Manager -> Superuser -> allow $pkg, then tap Re-probe Root."
+                else -> {
+                    val detail = stderr.trim().ifEmpty { "exit ${exitCode ?: "?"}" }
+                    "Root denied ($detail). Allow $pkg in your root manager, then tap Re-probe Root."
+                }
+            }
+        }
 
         private val KEY_TOKEN = Regex("""(?:^|\s)(bus|dev|vid|pid|speed|mfg|prod|tag|role)=""")
 

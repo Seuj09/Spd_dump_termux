@@ -58,6 +58,11 @@ int spd_usb_sock_get_fd(const char *path, int *sock_out);
 /* After spd_usb_open() on that fd: keep the socket as the reacquire channel
  * (REACQ is answered "no" by the P0 app stub). spd_usb_close() closes it. */
 void spd_usb_attach_sock(struct spd_usb *u, int sock);
+/* Open an initial --usb-fd-sock descriptor with the socket attached immediately.
+ * If wrapping or adopting the initial fd fails, tries one REACQ recovery before
+ * returning -1 (after closing u). */
+int spd_usb_sock_open(struct spd_usb *u, int fd, int sock_fd,
+	unsigned vid, unsigned pid, int timeout_ms);
 
 /* Close the dead handle and open the device again.
  * Desktop: scan vid:pid. Termux: ask termux-usb for a new descriptor.

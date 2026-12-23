@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Seuj09 — https://github.com/Seuj09/Spd_dump_termux
 package io.github.seuj09.spdhost.engine
 
+import io.github.seuj09.spdhost.usb.RootController
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.RandomAccessFile
@@ -29,6 +30,7 @@ class RootEngineSession(
     private val stateDir: File? = null,
     private val frpPart: String? = null,
     private val chownDirs: List<File> = emptyList(),
+    private val useMountMaster: Boolean = false,
 ) : EngineChild {
     private val stateLock = Any()
     @Volatile private var process: Process? = null
@@ -71,7 +73,7 @@ class RootEngineSession(
         )
 
         val p = try {
-            val pb = ProcessBuilder("su", "-c", script).directory(runDir)
+            val pb = ProcessBuilder(RootController.suArgv(useMountMaster, script)).directory(runDir)
             CoreEnv.sanitize(pb.environment())
             pb.start()
         } catch (e: Exception) {
@@ -142,7 +144,7 @@ class RootEngineSession(
     private fun sendRootSignal(sig: String, id: Int) {
         if (id <= 1) return
         runCatching {
-            val pb = ProcessBuilder("su", "-c", "kill -$sig $id").redirectErrorStream(true)
+            val pb = ProcessBuilder(RootController.suArgv(useMountMaster, "kill -$sig $id")).redirectErrorStream(true)
             CoreEnv.sanitize(pb.environment())
             val kp = pb.start()
             kp.outputStream.close()

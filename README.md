@@ -1,5 +1,10 @@
 # Spd_dump_termux (`spdhost`)
 
+[![Build](https://github.com/Seuj09/Spd_dump_termux/actions/workflows/build.yml/badge.svg)](https://github.com/Seuj09/Spd_dump_termux/actions/workflows/build.yml)
+[![Latest Release](https://img.shields.io/github/v/release/Seuj09/Spd_dump_termux)](https://github.com/Seuj09/Spd_dump_termux/releases/latest)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Seuj09/Spd_dump_termux/badge)](https://scorecard.dev/viewer/?uri=github.com/Seuj09/Spd_dump_termux)
+
 Unisoc / Spreadtrum download-mode (BROM) utilities for Android and Linux — dump, verify, flash, repartition, switch A/B slots, extract `.pac` firmware, and run guided bootloader unlock over USB OTG, available as a unified Root + No-Root Android App and separate No-Root & Native Root CLIs.
 
 | | Android App (`v2.0.0`, Unified) | No-Root CLI (`spdhost v2.2.0`) | Native Root CLI (`spdhost v2.2.0`) | No-Root (`spd_dump`) |

@@ -174,6 +174,10 @@ fun ExpertDiagnosticsSheet(
                 Mono(
                     buildString {
                         appendLine("su        ${root.suProvider ?: "not detected"}")
+                        appendLine("pkg       ${root.packageName.ifBlank { "io.github.seuj09.spdhost" }}")
+                        if (root.appUid >= 0) {
+                            appendLine("app uid   ${root.appUid}")
+                        }
                         appendLine(
                             "uid       ${
                                 when (root.state) {

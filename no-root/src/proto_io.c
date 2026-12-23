@@ -711,6 +711,17 @@ static void part_written(struct spd *io, const char *name)
 		spd_slot_forget(io);
 }
 
+static int send_with_timeout(struct spd *io, int ms)
+{
+	int saved = io->usb.timeout_ms;
+	int rc;
+	if (ms > saved)
+		io->usb.timeout_ms = ms;
+	rc = spd_send(io);
+	io->usb.timeout_ms = saved;
+	return rc;
+}
+
 const struct spd_src_hooks *spd_src_hooks;
 
 int spd_write_part(struct spd *io, const char *name, const char *path)
@@ -766,7 +777,7 @@ int spd_write_part(struct spd *io, const char *name, const char *path)
 
 	part_written(io, name);
 	spd_select_part(io, name, len, BSL_CMD_START_DATA);
-	if (spd_check_ok(io)) {
+	if (spd_wait_ack_timeout(io, chunk_ms, 0)) {
 		/* spd_dump's load_partition closes the file and returns on a
 		 * refused START -- no END_DATA, since the loader never entered
 		 * the transfer. Returning instead of exiting lets the caller
@@ -837,10 +848,18 @@ int spd_write_part(struct spd *io, const char *name, const char *path)
 					printf("DRY RAW_DATA len=%zu\n", n);
 					fflush(stdout);
 					io->last_type = BSL_CMD_MIDST_DATA;
-				} else if (spd_usb_bulk_send(&io->usb, rawbuf, (int)n) < 0) {
-					tty_bar_clear(&bar);
-					free(rawbuf);
-					spd_die("send failed during rawdata write");
+				} else {
+					int saved_to = io->usb.timeout_ms;
+					int src_rc;
+					if (chunk_ms > saved_to)
+						io->usb.timeout_ms = chunk_ms;
+					src_rc = spd_usb_bulk_send(&io->usb, rawbuf, (int)n);
+					io->usb.timeout_ms = saved_to;
+					if (src_rc < 0) {
+						tty_bar_clear(&bar);
+						free(rawbuf);
+						spd_die("send failed during rawdata write");
+					}
 				}
 				{
 					int got = spd_recv_once(io, chunk_ms);
@@ -894,7 +913,7 @@ fallback_write:
 		if (src >= 0)
 			spd_src_hooks->update(src, io->temp, n);
 		spd_encode(io, BSL_CMD_MIDST_DATA, io->temp, n);
-		if (spd_send(io) < 0) {
+		if (send_with_timeout(io, chunk_ms) < 0) {
 			tty_bar_clear(&bar);
 			spd_die("send failed during write");
 		}
@@ -959,7 +978,7 @@ int spd_write_part_buf(struct spd *io, const char *name, const uint8_t *buf, siz
 
 	part_written(io, name);
 	spd_select_part(io, name, (uint64_t)len, BSL_CMD_START_DATA);
-	if (spd_check_ok(io)) {
+	if (spd_wait_ack_timeout(io, chunk_ms, 0)) {
 		/* As in spd_write_part: the reference returns without END_DATA
 		 * when the loader refuses the START. */
 		return -1;
@@ -978,7 +997,7 @@ int spd_write_part_buf(struct spd *io, const char *name, const uint8_t *buf, siz
 			return -1;
 		}
 		spd_encode(io, BSL_CMD_MIDST_DATA, buf + off, n);
-		if (spd_send(io) < 0) {
+		if (send_with_timeout(io, chunk_ms) < 0) {
 			tty_bar_clear(&bar);
 			spd_die("send failed during write");
 		}
@@ -1015,8 +1034,9 @@ int spd_write_part_buf(struct spd *io, const char *name, const uint8_t *buf, siz
 
 int spd_erase_part(struct spd *io, const char *name)
 {
+	int erase_ms = io->usb.timeout_ms > 15000 ? io->usb.timeout_ms : 15000;
 	spd_select_part(io, name, 0, BSL_CMD_ERASE_FLASH);
-	if (spd_check_ok(io))
+	if (spd_wait_ack_timeout(io, erase_ms, 0))
 		return -1;
 	/* An erased misc no longer holds the bootloader_control block, so the
 	 * cached slot answer is not the device's any more. */

@@ -216,16 +216,118 @@ class UsbBroker(context: Context) {
     }
 
     /**
-     * Pins the open connection for a core session and returns its fd, or
-     * null when nothing is open. Any thread; runs on the main thread.
+     * Returns true if a live Spreadtrum device matching the current state (or a
+     * single permitted Spreadtrum device) is still present in `UsbManager.deviceList`.
      */
-    fun holdForEngine(): Int? = onMain {
-        val fd = connection?.fileDescriptor ?: testFd
-        if (fd == null || engineHeld) null else {
+    fun isLiveDeviceAttached(): Boolean = onMain {
+        if (testFd != null) return@onMain true
+        findLivePermittedDevice() != null
+    }
+
+    /**
+     * Pins the open connection for a core session and returns its fd, or
+     * null when nothing is open. Any thread; runs device lookup/open on main.
+     *
+     * For real USB connections, closes any stale cached UsbDeviceConnection and
+     * opens a fresh handle immediately before exec so Android doesn't hand libusb
+     * an expired usbfs FD (`LIBUSB_ERROR_IO` after sitting idle during plan review).
+     */
+    fun holdForEngine(): Int? {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return holdForEngineOnce()
+        }
+        val maxAttempts = 3
+        for (attempt in 1..maxAttempts) {
+            when (val res = holdForEngineStep()) {
+                is HoldStep.Pinned -> return res.fd
+                HoldStep.Gone -> return null
+                HoldStep.Retry -> {
+                    if (attempt < maxAttempts) {
+                        runCatching { Thread.sleep(60L) }
+                    } else {
+                        note("openDevice failed after $maxAttempts attempts before session start")
+                        return null
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private sealed interface HoldStep {
+        data class Pinned(val fd: Int) : HoldStep
+        data object Gone : HoldStep
+        data object Retry : HoldStep
+    }
+
+    private fun holdForEngineOnce(): Int? = when (val res = holdForEngineStep()) {
+        is HoldStep.Pinned -> res.fd
+        HoldStep.Gone, HoldStep.Retry -> null
+    }
+
+    private fun findLivePermittedDevice(): UsbDevice? {
+        val devices = usb.deviceList
+        val stateName = _state.value.device?.name
+        if (stateName != null) {
+            devices[stateName]?.takeIf { runCatching { usb.hasPermission(it) }.getOrDefault(false) }?.let { return it }
+        }
+        val savedId = activeDeviceId
+        if (savedId != null) {
+            devices.values.firstOrNull { it.deviceId == savedId }
+                ?.takeIf { runCatching { usb.hasPermission(it) }.getOrDefault(false) }
+                ?.let { return it }
+        }
+        val sel = DeviceFilter.select(devices.values.map(::toInfo), isDiagAllowed())
+        if (sel is Selection.One) {
+            val cand = devices[sel.device.name]
+            if (cand != null && runCatching { usb.hasPermission(cand) }.getOrDefault(false)) {
+                return cand
+            }
+        }
+        return null
+    }
+
+    private fun holdForEngineStep(): HoldStep = onMain {
+        if (engineHeld) return@onMain HoldStep.Gone
+        val tFd = testFd
+        if (tFd != null) {
             engineHeld = true
             note("connection pinned for the core session")
-            fd
+            return@onMain HoldStep.Pinned(tFd)
         }
+        val dev = findLivePermittedDevice()
+        if (dev == null) {
+            connection?.let { c ->
+                connection = null
+                runCatching { c.close() }
+            }
+            activeDeviceId = null
+            if (_state.value is UsbState.Opened) {
+                _state.value = UsbState.NoDevice
+            }
+            note("stale connection dropped: device no longer attached")
+            return@onMain HoldStep.Gone
+        }
+        connection?.let { c ->
+            connection = null
+            runCatching { c.close() }
+        }
+        val conn = runCatching { usb.openDevice(dev) }.getOrNull()
+        val fd = conn?.fileDescriptor ?: -1
+        val rawOk = conn?.let { runCatching { it.rawDescriptors?.isNotEmpty() == true }.getOrDefault(false) } == true
+        if (conn == null || fd < 0 || !rawOk) {
+            conn?.let { runCatching { it.close() } }
+            activeDeviceId = null
+            note("transient openDevice issue for ${describe(dev)} (fd=$fd, rawOk=$rawOk)")
+            return@onMain HoldStep.Retry
+        }
+        connection = conn
+        activeDeviceId = dev.deviceId
+        val info = toInfo(dev).let { it.copy(serial = conn.serial ?: it.serial) }
+        _state.value = UsbState.Opened(info, fd)
+        engineHeld = true
+        note("refreshed USB connection for core session: fd $fd")
+        HoldStep.Pinned(fd)
     }
 
     /**
@@ -295,10 +397,15 @@ class UsbBroker(context: Context) {
                     } else {
                         val openedFd = onMain {
                             val conn = runCatching { usb.openDevice(dev) }.getOrNull() ?: return@onMain -1
+                            val fd = conn.fileDescriptor
+                            val rawOk = runCatching { conn.rawDescriptors?.isNotEmpty() == true }.getOrDefault(false)
+                            if (fd < 0 || !rawOk) {
+                                runCatching { conn.close() }
+                                return@onMain -1
+                            }
                             ignoredDetachIds.remove(dev.deviceId)
                             connection = conn
                             activeDeviceId = dev.deviceId
-                            val fd = conn.fileDescriptor
                             val info = toInfo(dev).let { it.copy(serial = conn.serial ?: it.serial) }
                             _state.value = UsbState.Opened(info, fd)
                             note("reacquire: opened ${info.vidPid} (id=${dev.deviceId}): fd $fd")
@@ -308,8 +415,7 @@ class UsbBroker(context: Context) {
                             succeeded = true
                             return openedFd
                         }
-                        note("reacquire: openDevice returned null for ${describe(dev)}")
-                        return -1
+                        note("reacquire: openDevice transient null for ${describe(dev)}, retrying…")
                     }
                 }
                 reacquireLock.withLock {
@@ -348,6 +454,16 @@ class UsbBroker(context: Context) {
             note("core session ended; connection unpinned")
             if (closePending) { closePending = false; closeNow() }
             if (testFd == null) {
+                val curConn = connection
+                if (curConn != null) {
+                    val savedId = activeDeviceId
+                    val stateName = _state.value.device?.name
+                    val stillPresent = (stateName != null && usb.deviceList.containsKey(stateName)) ||
+                        (savedId != null && usb.deviceList.values.any { it.deviceId == savedId })
+                    if (!stillPresent) {
+                        closeNow()
+                    }
+                }
                 if (connection == null && _state.value is UsbState.Opened) {
                     _state.value = UsbState.NoDevice
                 }
@@ -365,7 +481,9 @@ class UsbBroker(context: Context) {
         return out!!.getOrThrow()
     }
 
-    private fun openNow(info: DeviceInfo) {
+    private fun openNow(info: DeviceInfo) = openNowAttempt(info, attempt = 0)
+
+    private fun openNowAttempt(info: DeviceInfo, attempt: Int) {
         if (engineHeld) {
             dispatch(UsbEvent.OpenFailed(info.name, "a core session is running"))
             return
@@ -383,6 +501,15 @@ class UsbBroker(context: Context) {
             return
         }
         if (conn == null) {
+            if (attempt < 2 && find(info.name) != null) {
+                note("openDevice transient null for ${info.vidPid} (attempt ${attempt + 1}/3); retrying…")
+                main.postDelayed({
+                    if (_state.value is UsbState.Granted && _state.value.device?.name == info.name && !engineHeld) {
+                        openNowAttempt(info, attempt + 1)
+                    }
+                }, 120L)
+                return
+            }
             dispatch(UsbEvent.OpenFailed(info.name, "openDevice returned null"))
             return
         }

@@ -1247,7 +1247,14 @@ static int spdhost_main(int argc, char **argv)
 				usb_open = 1;
 			}
 		} else {
-			spd_usb_open_wait(&io->usb, fd, vid, pid, timeout, wait_sec);
+			if (usb_sock) {
+				if (spd_usb_sock_open(&io->usb, fd, usb_sock_fd, vid, pid, timeout) != 0) {
+					ret = 1;
+					goto out;
+				}
+			} else {
+				spd_usb_open_wait(&io->usb, fd, vid, pid, timeout, wait_sec);
+			}
 			usb_open = 1;
 			if (kick_at || kick_mode >= 0) {
 				if (spd_kick_exchange(io, kick_mode, kick_at) < 0) {

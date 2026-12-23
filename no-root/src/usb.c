@@ -626,7 +626,7 @@ int spd_usb_open_wait(struct spd_usb *u, int fd, unsigned vid, unsigned pid,
 					vid, pid, wait_sec);
 				logged = 1;
 			}
-			usleep(200000);
+			usleep(50000);
 		}
 	}
 	usb_caps_probe(u->wrapped_fd >= 0 ? u->wrapped_fd : fd);
@@ -1110,6 +1110,74 @@ static int grab_sock(struct spd_usb *u)
 	if (adopt(u, h, 0))
 		return -1;
 	fprintf(stderr, "fd socket: reopened via fd socket\n");
+	return 0;
+}
+
+int spd_usb_sock_open(struct spd_usb *u, int fd, int sock_fd,
+	unsigned vid, unsigned pid, int timeout_ms)
+{
+	libusb_device_handle *h = NULL;
+	int err, ok = 0;
+
+	memset(u, 0, sizeof(*u));
+	u->timeout_ms = timeout_ms;
+	u->vid = vid;
+	u->pid = pid;
+	u->reac_left = 4;
+	u->claimed_iface = -1;
+	u->wrapped_fd = -1;
+	u->fd_mode = 1;
+	u->sock_mode = sock_fd >= 0 ? 1 : 0;
+	u->sock_fd = sock_fd;
+	u->reacquire = 1;
+	{
+		const char *bus = getenv("SPDHOST_USB_BUS");
+		if (bus && bus[0] && strncmp(bus, "/dev/bus/usb/", 13) == 0)
+			snprintf(u->last_bus, sizeof(u->last_bus), "%s", bus);
+	}
+	init_ctx(u, 1, 1);
+
+	if (fd < 0 || fcntl(fd, F_GETFD) == -1) {
+		fprintf(stderr, "USB FD %d is not open: %s\n", fd, strerror(errno));
+		spd_usb_close(u);
+		return -1;
+	}
+	err = libusb_wrap_sys_device(u->ctx, (intptr_t)fd, &h);
+	if (err < 0 || !h) {
+		fprintf(stderr, "libusb_wrap_sys_device(%d): %s\n",
+			fd, err < 0 ? libusb_error_name(err) : "null handle");
+		close(fd);
+		if (grab_sock(u) != 0) {
+			fprintf(stderr, "initial USB descriptor failed; unplug, re-enter BROM, and retry\n");
+			spd_usb_close(u);
+			return -1;
+		}
+		ok = 1;
+	} else {
+		u->wrapped_fd = fd;
+		usb_caps_probe(fd);
+		if (adopt(u, h, 0) == 0) {
+			ok = 1;
+		} else if (grab_sock(u) == 0) {
+			ok = 1;
+		} else {
+			fprintf(stderr, "initial USB descriptor failed; unplug, re-enter BROM, and retry\n");
+			spd_usb_close(u);
+			return -1;
+		}
+	}
+	if (!ok) {
+		spd_usb_close(u);
+		return -1;
+	}
+	g_live_usb = u;
+	{
+		static int atexit_added;
+		if (!atexit_added) {
+			atexit(atexit_release);
+			atexit_added = 1;
+		}
+	}
 	return 0;
 }
 

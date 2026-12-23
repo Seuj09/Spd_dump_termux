@@ -1,0 +1,12 @@
+spdhost is an open-source (GPL-3.0) Unisoc / Spreadtrum download-mode (BROM) utility for Android over USB OTG — built to dump, verify, flash, repartition, switch A/B slots, extract .pac firmware, and run guided bootloader unlock workflows without a PC.
+
+Features:
+• Unified Root + No-Root USB engine: defaults to No-Root via Android UsbManager (zero unsolicited su prompts), with opt-in Root Direct USB (Magisk, KernelSU, APatch) for instant BROM catch via /dev/bus/usb.
+• Verified 4-SoC loader packs (ums9230, ums512, ums312, sc9863a) plus bring-your-own Custom Loaders.
+• Safety-first writes: --confirm-plan review dialogs, explicit dangerous-operation gates, SHA-256 verification, and guarded misc backup restore.
+• Offline .pac firmware extractor (unpac) with direct SAF folder export.
+• Expert Diagnostics (usb-scan, nand_id, --kick/--kickto, --stage reconnect, opt-in rawdata).
+• Customizable dark/AMOLED Material 3 UI with Appearance Studio and runtime signing-certificate verification.
+• Zero telemetry, zero ads, and no proprietary SDKs or vendor loader blobs bundled inside the APK.
+
+Warning: Flashing the wrong loader or partition can brick a device. Always make verified backups first.

@@ -1,0 +1,5 @@
+• Unified Root + No-Root APK (defaults to No-Root; opt-in Root Direct USB toggle)
+• Added --kick/--kickto, --stage reconnect, opt-in rawdata, and Diag 1782:4d03 filter
+• Active Slot indicator, post-flash Recovery/Fastboot endings, SHA-256 guarded misc restore
+• Live transfer ETA, SAF folder export for .pac extraction, Expert Diagnostics sheet
+• GPL-3.0-or-later license & runtime build provenance verification

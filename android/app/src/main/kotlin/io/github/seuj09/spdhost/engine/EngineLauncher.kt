@@ -52,6 +52,7 @@ interface EngineLauncher {
         onEvent: (EngineEvent) -> Unit,
         onExit: (Int?) -> Unit,
         frpPart: String? = null,
+        useMountMaster: Boolean = false,
     ): EngineChild = create(ctx, -1, commands, onLog, onEvent, onExit)
 
     object Default : EngineLauncher {
@@ -94,6 +95,7 @@ interface EngineLauncher {
             onEvent: (EngineEvent) -> Unit,
             onExit: (Int?) -> Unit,
             frpPart: String?,
+            useMountMaster: Boolean,
         ): EngineChild = RootEngineSession(
             core = CoreRunner.corePath(ctx),
             runDir = File(ctx.noBackupFilesDir, "run"),
@@ -105,6 +107,7 @@ interface EngineLauncher {
             onExit = onExit,
             stateDir = PlanRunner.stateDir(ctx),
             frpPart = frpPart,
+            useMountMaster = useMountMaster,
         )
     }
 }

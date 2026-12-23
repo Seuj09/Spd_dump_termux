@@ -222,6 +222,7 @@ class EngineService : Service() {
                         onEvent = onEventCb,
                         onExit = onExitCb,
                         frpPart = frpPart,
+                        useMountMaster = app.root.status.value.useMountMaster,
                     )
                 } else {
                     launcher.createSession(

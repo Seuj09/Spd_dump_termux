@@ -5,6 +5,7 @@ package io.github.seuj09.spdhost.engine
 import io.github.seuj09.spdhost.dump.DumpRepo
 import io.github.seuj09.spdhost.dump.Exporter
 import io.github.seuj09.spdhost.loader.LoaderPack
+import io.github.seuj09.spdhost.ui.UserMessages
 import io.github.seuj09.spdhost.usb.DeviceFilter
 import io.github.seuj09.spdhost.usb.DeviceInfo
 import io.github.seuj09.spdhost.usb.RootController
@@ -372,5 +373,107 @@ class RootTransportTest {
         ctl.exited(0)
         assertTrue(ctl.state.value.log.any { it.contains("buffered line") })
         assertEquals(0, ctl.state.value.lastRc)
+    }
+
+    @Test fun rootControllerHelpersHandleMountMasterAndProviderSpecificHints() {
+        assertEquals(listOf("su", "--mount-master", "-c", "id -u"), RootController.suArgv(true, "id -u"))
+        assertEquals(listOf("su", "-c", "id -u"), RootController.suArgv(false, "id -u"))
+
+        assertTrue(RootController.isPermissionDeniedError("Permission denied", 1))
+        assertTrue(RootController.isPermissionDeniedError("request rejected by policy", 1))
+        assertTrue(RootController.isPermissionDeniedError("", 13))
+        assertFalse(RootController.isPermissionDeniedError("unknown option --mount-master", 1))
+        assertFalse(RootController.isPermissionDeniedError("usage: su [-c cmd]", 2))
+
+        val pkg = "io.github.seuj09.spdhost"
+        val magiskHint = RootController.formatRootDeniedHint(
+            provider = "31.1:MAGISKSU",
+            stderr = "Permission denied",
+            exitCode = 13,
+            timedOut = false,
+            error = null,
+            packageName = pkg,
+        )
+        assertTrue(magiskHint.contains("31.1:MAGISKSU"))
+        assertTrue(magiskHint.contains("Magisk"))
+        assertTrue(magiskHint.contains(pkg))
+        assertTrue(magiskHint.contains("DenyList"))
+
+        val ksuHint = RootController.formatRootDeniedHint(
+            provider = "KernelSU 1.0",
+            stderr = "denied",
+            exitCode = 1,
+            timedOut = false,
+            error = null,
+            packageName = pkg,
+        )
+        assertTrue(ksuHint.contains("KernelSU"))
+        assertTrue(ksuHint.contains(pkg))
+
+        val apatchHint = RootController.formatRootDeniedHint(
+            provider = "APatch",
+            stderr = "denied",
+            exitCode = 1,
+            timedOut = false,
+            error = null,
+            packageName = pkg,
+        )
+        assertTrue(apatchHint.contains("APatch"))
+        assertTrue(apatchHint.contains(pkg))
+
+        val timeoutHint = RootController.formatRootDeniedHint(
+            provider = null,
+            stderr = "",
+            exitCode = null,
+            timedOut = true,
+            error = null,
+            packageName = pkg,
+        )
+        assertTrue(timeoutHint.contains("timed out"))
+        assertTrue(timeoutHint.contains(pkg))
+
+        val genericHint = RootController.formatRootDeniedHint(
+            provider = null,
+            stderr = "not allowed",
+            exitCode = 1,
+            timedOut = false,
+            error = null,
+            packageName = pkg,
+        )
+        assertTrue(genericHint.contains("not allowed"))
+        assertTrue(genericHint.contains(pkg))
+
+        val execErrHint = RootController.formatRootDeniedHint(
+            provider = null,
+            stderr = "",
+            exitCode = null,
+            timedOut = false,
+            error = "Cannot run program \"su\"",
+            packageName = pkg,
+        )
+        assertTrue(execErrHint.contains("su not available"))
+    }
+
+    @Test fun userMessagesSummarizesUsbIoBusyAndRootDeniedErrors() {
+        val ioMsg = UserMessages.sessionSummary(
+            rc = 1,
+            stopped = false,
+            logTail = listOf("err: libusb_wrap_sys_device(7): LIBUSB_ERROR_IO"),
+        )
+        assertTrue(ioMsg.contains("USB handle expired"))
+
+        val busyMsg = UserMessages.sessionSummary(
+            rc = 1,
+            stopped = false,
+            logTail = listOf("err: claim interface 0: LIBUSB_ERROR_BUSY"),
+        )
+        assertTrue(busyMsg.contains("busy"))
+
+        val rootMsg = UserMessages.sessionSummary(
+            rc = 1,
+            stopped = false,
+            logTail = listOf("Root denied: Permission denied"),
+        )
+        assertTrue(rootMsg.contains("Root access was denied"))
     }
 }

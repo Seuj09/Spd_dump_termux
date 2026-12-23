@@ -475,6 +475,8 @@ jobs:
     needs: [test, build, apk-build]
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     if: >-
       startsWith(github.ref, 'refs/tags/v') ||
       (github.event_name == 'workflow_dispatch' && inputs.release_mode != 'none')
@@ -640,6 +642,14 @@ jobs:
           echo "published $TAG (prerelease=$is_prerelease)"
           echo "apk_path=$apk_path" >>"$GITHUB_OUTPUT"
           echo "is_prerelease=$is_prerelease" >>"$GITHUB_OUTPUT"
+
+      - name: Attest release build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            stage/spdhost-app-*.apk
+            stage/spdhost-*.zip
+            stage/fdl-pack-*.zip
 
       - name: Post APK to Telegram
         if: github.repository == 'Seuj09/Spd_dump_termux'

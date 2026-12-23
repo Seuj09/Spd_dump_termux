@@ -103,6 +103,12 @@ object UserMessages {
                 "Loader mismatch — make sure the selected model matches your phone's chip."
             "confirm-plan" in joined && "expired" in joined ->
                 "The safety plan expired — review and confirm a fresh plan."
+            "libusb_wrap_sys_device" in joined || "libusb_error_io" in joined || "initial usb descriptor failed" in joined ->
+                "USB handle expired before transfer started — replug in BROM mode (or use Arm & Wait) and retry."
+            "claim interface" in joined && "busy" in joined ->
+                "USB interface is busy — unplug the phone, replug into download mode, and retry."
+            "root denied" in joined ->
+                "Root access was denied — grant spdhost in Magisk / KernelSU / APatch Manager and retry."
             "permission" in joined ->
                 "USB permission was denied — unplug, plug back in, and tap Allow."
             rc == null -> "Session didn't finish cleanly — check Logs for details."

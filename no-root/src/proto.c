@@ -845,11 +845,19 @@ int spd_check_baud_loader(struct spd *io)
 			return -1;
 		}
 		spd_encode(io, BSL_CMD_CHECK_BAUD, NULL, (size_t)nbytes);
-		if (spd_send(io) < 0) {
-			EV_HELLO("loader", i + 1, 10, io->usb.gone ? "gone" : "send-error", -1);
-			if (reopen_if_gone(io) == 0)
-				continue;
-			return -1;
+		{
+			int rc = spd_send(io);
+			if (rc < 0) {
+				EV_HELLO("loader", i + 1, 10,
+					io->usb.gone ? "gone" : rc == -2 ? "send-timeout" : "send-error", -1);
+				if (reopen_if_gone(io) == 0)
+					continue;
+				if (rc == -2 && !io->usb.gone) {
+					fprintf(stderr, "loader check baud %d: send timeout (soft retry)\n", i + 1);
+					continue;
+				}
+				return -1;
+			}
 		}
 		n = spd_recv(io, io->usb.timeout_ms);
 		if (n < 0) {
@@ -941,6 +949,7 @@ int spd_send_loader(struct spd *io, const char *path, uint32_t addr)
 	 * (fdl_stage >= 1) honors an explicit --step. */
 	int step = (io->fdl_stage >= 1 && io->step_set && io->step > 0)
 		? io->step : (io->step > 0 && io->step < 528 ? io->step : 528);
+	int start_ms = io->usb.timeout_ms > 5000 ? io->usb.timeout_ms : 5000;
 	int end_ms = io->usb.timeout_ms > 15000 ? io->usb.timeout_ms : 15000;
 
 	if (size > 0xffffffffu)
@@ -948,7 +957,7 @@ int spd_send_loader(struct spd *io, const char *path, uint32_t addr)
 	wr32be(hdr, addr);
 	wr32be(hdr + 4, (uint32_t)size);
 	spd_encode(io, BSL_CMD_START_DATA, hdr, 8);
-	if (spd_check_ok(io)) {
+	if (spd_wait_ack_timeout(io, start_ms, 0)) {
 		free(mem);
 		exit(1);
 	}

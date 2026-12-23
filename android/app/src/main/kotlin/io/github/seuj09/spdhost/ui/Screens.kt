@@ -548,7 +548,20 @@ fun AppRoot(
             isRootMode = isRootMode,
             onApproveAndRun = { p ->
                 app.plans.dismissPlan()
-                startSession(p.execCommands, p.frpPart)
+                if (!isRootMode && !app.broker.isLiveDeviceAttached()) {
+                    runCatching {
+                        app.arm.arm(
+                            label = p.title,
+                            commands = p.execCommands,
+                            frpPart = p.frpPart,
+                            expiresAtEpochSec = p.plan.expiresAt,
+                        )
+                    }
+                        .onSuccess { notify("Phone left BROM — plan armed; hold boot key and plug OTG to flash") }
+                        .onFailure { app.engine.refused(it.message ?: "could not arm") }
+                } else {
+                    startSession(p.execCommands, p.frpPart)
+                }
             },
             onArmAndRun = { p ->
                 app.plans.dismissPlan()

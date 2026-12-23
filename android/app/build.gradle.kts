@@ -84,6 +84,13 @@ android {
         }
     }
 
+    dependenciesInfo {
+        // Omit Google's encrypted DependencyInfoBlock so release APKs are reproducible
+        // and compliant with F-Droid / IzzyOnDroid inclusion policies.
+        includeInApk = false
+        includeInBundle = false
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
