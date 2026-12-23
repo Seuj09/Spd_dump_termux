@@ -20,6 +20,10 @@ Unisoc / Spreadtrum download-mode (BROM) utilities for Android and Linux — dum
 
 Install `spdhost-app-2.0.1-release.apk` from [GitHub Releases](https://github.com/Seuj09/Spd_dump_termux/releases/latest) (`v2.2.1`).
 
+<a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22io.github.seuj09.spdhost%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2FSeuj09%2FSpd_dump_termux%22%2C%22author%22%3A%22Seuj09%22%2C%22name%22%3A%22spdhost%22%2C%22preferredApkIndex%22%3A0%2C%22additionalSettings%22%3A%22%7B%5C%22includePrereleases%5C%22%3Afalse%2C%5C%22fallbackToOlderReleases%5C%22%3Atrue%2C%5C%22filterReleaseTitlesByRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22filterReleaseNotesByRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22verifyLatestTag%5C%22%3Afalse%2C%5C%22dontSortReleasesList%5C%22%3Afalse%2C%5C%22useLatestAssetDateAsReleaseDate%5C%22%3Afalse%2C%5C%22trackOnly%5C%22%3Afalse%2C%5C%22versionExtractionRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22matchGroupToUse%5C%22%3A%5C%22%5C%22%2C%5C%22versionDetection%5C%22%3Afalse%2C%5C%22releaseDateAsVersion%5C%22%3Afalse%2C%5C%22useVersionCodeAsOSVersion%5C%22%3Afalse%2C%5C%22apkFilterRegEx%5C%22%3A%5C%22spdhost-app-.%2A-release%5C%5C%5C%5C.apk%24%5C%22%2C%5C%22invertAPKFilter%5C%22%3Afalse%2C%5C%22autoApkFilterByArch%5C%22%3Afalse%2C%5C%22appName%5C%22%3A%5C%22spdhost%5C%22%2C%5C%22exemptFromBackgroundUpdates%5C%22%3Afalse%2C%5C%22skipUpdateNotifications%5C%22%3Afalse%2C%5C%22about%5C%22%3A%5C%22Unisoc%20%2F%20Spreadtrum%20BROM%20dump%2C%20flash%2C%20and%20recovery%20utility%20%28Root%20%26%20No-Root%29.%5C%22%7D%22%7D">
+  <img src="packaging/obtainium/badge_obtainium.png" alt="Get it on Obtainium" height="48">
+</a>
+
 - **Unified Transport Engine:** Starts in **No-Root** mode by default (`UsbManager` + private unix FD socket, zero unsolicited `su` popups), with an opt-in **Root Direct USB** toggle (`Magisk` / `KernelSU` / `APatch` via direct `/dev/bus/usb` + `--wait <N>s` instant BROM catch + automatic `chown` back to app UID).
 - **Single Static Core (`spdhost v2.2.1`):** Embeds `libspdhost.so` (`arm64-v8a` & `armeabi-v7a`) with SPRD4 one-loader support, NAND/UBI reads, `usb-scan`, `nand_id`, `--kick`/`--kickto`, `--stage`, and opt-in `rawdata`.
 - **Safety & UX:** Verified 4-SoC loader packs (`ums9230`, `ums512`, `ums312`, `sc9863a`) + Custom Loaders (BYO), `--confirm-plan` gating, guarded `misc` backup restore, live Active Slot pill + speed/ETA, Expert Diagnostics sheet, Guided Bootloader Unlock, offline `.pac` extractor (`unpac`) with direct SAF export, and **Settings -> Appearance Studio**.
@@ -64,8 +68,8 @@ Open **Settings -> Build Info** inside the app (or run `apksigner verify --print
 
 ### Distribution & Packaging
 
-- **Obtainium:** Import [`packaging/obtainium/spdhost.json`](packaging/obtainium/spdhost.json) for automatic signed GitHub Release updates.
-- **IzzyOnDroid / F-Droid:** Fastlane store metadata lives in [`fastlane/metadata/android/en-US/`](fastlane/metadata/android/en-US/) (`dependenciesInfo` omitted for reproducible builds). Recipe: [`packaging/fdroid/io.github.seuj09.spdhost.yml`](packaging/fdroid/io.github.seuj09.spdhost.yml).
+- **Obtainium:** Tap the badge above or import [`packaging/obtainium/spdhost.json`](packaging/obtainium/spdhost.json) for automatic signed GitHub Release updates.
+- **F-Droid:** Offline source-build recipe (with `libusb@v1.0.27` srclib and NDK `r26c`): [`packaging/fdroid/io.github.seuj09.spdhost.yml`](packaging/fdroid/io.github.seuj09.spdhost.yml). Fastlane metadata lives in [`fastlane/metadata/android/en-US/`](fastlane/metadata/android/en-US/) (`dependenciesInfo` omitted).
 - **Termux User Repository (TUR):** Package recipe in [`packaging/termux-tur/spdhost/build.sh`](packaging/termux-tur/spdhost/build.sh) (uses `make -C no-root install`).
 - **Submission Guide:** See [`packaging/README.md`](packaging/README.md).
 
