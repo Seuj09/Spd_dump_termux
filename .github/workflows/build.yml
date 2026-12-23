@@ -644,7 +644,7 @@ jobs:
           echo "is_prerelease=$is_prerelease" >>"$GITHUB_OUTPUT"
 
       - name: Attest release build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             stage/spdhost-app-*.apk
