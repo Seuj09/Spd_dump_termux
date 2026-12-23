@@ -10,6 +10,7 @@ include src/sources.mk
 SRCS = $(SPDHOST_SRCS)
 HDRS = $(SPDHOST_HDRS)
 BIN = spdhost
+PREFIX ?= /usr/local
 SPDHOST_VERSION ?= 2.2.0
 ARCH := $(shell uname -m)
 # P0-2: `spdhost caps` reports the commit it was built from. The stamp file
@@ -21,7 +22,7 @@ BUILD_SHA := $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
 BUILD_DIRTY := $(if $(filter unknown,$(BUILD_SHA)),unknown,$(shell git diff --quiet HEAD -- 2>/dev/null && echo 0 || echo 1))
 SHA_STAMP = .build-sha
 
-.PHONY: all clean cross-arm32 cross-arm64 cross FORCE
+.PHONY: all clean install cross-arm32 cross-arm64 cross FORCE
 all: $(BIN)
 
 $(SHA_STAMP): FORCE
@@ -35,6 +36,17 @@ $(BIN): $(SRCS) $(HDRS) $(SHA_STAMP)
 
 clean:
 	rm -f $(BIN) $(SHA_STAMP)
+
+install: $(BIN)
+	install -d "$(DESTDIR)$(PREFIX)/bin" \
+		"$(DESTDIR)$(PREFIX)/share/spdhost/scripts/lib" \
+		"$(DESTDIR)$(PREFIX)/share/doc/spdhost"
+	install -m 0755 $(BIN) "$(DESTDIR)$(PREFIX)/bin/spdhost"
+	install -m 0755 scripts/spdhost-usb "$(DESTDIR)$(PREFIX)/bin/spdhost-usb"
+	install -m 0755 scripts/menu.sh scripts/usb-pick.sh scripts/usb-wrap.sh \
+		"$(DESTDIR)$(PREFIX)/share/spdhost/scripts/"
+	install -m 0644 scripts/lib/*.sh "$(DESTDIR)$(PREFIX)/share/spdhost/scripts/lib/"
+	install -m 0644 LICENSE ../NOTICE "$(DESTDIR)$(PREFIX)/share/doc/spdhost/"
 
 # Static ARM builds of spdhost + spd_dump from a PC (no phone, no NDK).
 # See scripts/cross-arm32.sh. arm64 is the same script with ARCH=arm64.

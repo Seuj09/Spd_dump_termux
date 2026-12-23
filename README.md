@@ -62,6 +62,13 @@ Official builds are published only on [GitHub Releases](https://github.com/Seuj0
 
 Open **Settings -> Build Info** inside the app (or run `apksigner verify --print-certs spdhost-app-*.apk`) to confirm an APK is an authentic Seuj09 release. See [`SECURITY.md`](SECURITY.md) for verification steps and reporting fake/tampered builds.
 
+### Distribution & Packaging
+
+- **Obtainium:** Import [`packaging/obtainium/spdhost.json`](packaging/obtainium/spdhost.json) for automatic signed GitHub Release updates.
+- **IzzyOnDroid / F-Droid:** Fastlane store metadata lives in [`fastlane/metadata/android/en-US/`](fastlane/metadata/android/en-US/) (`dependenciesInfo` omitted for reproducible builds). Recipe: [`packaging/fdroid/io.github.seuj09.spdhost.yml`](packaging/fdroid/io.github.seuj09.spdhost.yml).
+- **Termux User Repository (TUR):** Package recipe in [`packaging/termux-tur/spdhost/build.sh`](packaging/termux-tur/spdhost/build.sh) (uses `make -C no-root install`).
+- **Submission Guide:** See [`packaging/README.md`](packaging/README.md).
+
 <!-- Official Channels & Support (uncomment when ready)
 - Telegram Channel: https://t.me/your_channel_here
 - Support / Donate: https://ko-fi.com/your_kofi_username
