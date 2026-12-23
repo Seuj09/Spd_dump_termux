@@ -2,7 +2,7 @@
 #   AGP 8.7.3 needs Gradle >= 8.9 and JDK 17; compileSdk/targetSdk 35 is
 #   supported from AGP 8.6. Kotlin 2.0.21 ships the Compose compiler plugin.
 [versions]
-agp = "8.7.3"
+agp = "9.5.3"
 kotlin = "2.0.21"
 composeBom = "2024.12.01"
 coreKtx = "1.15.0"
