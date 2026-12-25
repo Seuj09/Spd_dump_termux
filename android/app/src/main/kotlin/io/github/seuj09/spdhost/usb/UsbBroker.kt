@@ -201,8 +201,7 @@ class UsbBroker(
         when (effect) {
             is UsbEffect.RequestPermission -> {
                 val dev = find(effect.device.name) ?: return rescan()
-                val autoGranted = tryAutoGrant != null &&
-                    runCatching { tryAutoGrant.invoke(dev) }.getOrDefault(false) &&
+                val autoGranted = runCatching { tryAutoGrant?.invoke(dev) == true }.getOrDefault(false) &&
                     runCatching { usb.hasPermission(dev) }.getOrDefault(false)
                 if (autoGranted) {
                     note("shizuku auto-granted ${effect.device.vidPid}")
@@ -395,7 +394,7 @@ class UsbBroker(
                     val dev = matching[0]
                     var hasPerm = runCatching { usb.hasPermission(dev) }.getOrDefault(false)
                     if (!hasPerm && requestedDeviceId != dev.deviceId && tryAutoGrant != null) {
-                        val autoGranted = runCatching { tryAutoGrant.invoke(dev) }.getOrDefault(false) &&
+                        val autoGranted = runCatching { tryAutoGrant?.invoke(dev) == true }.getOrDefault(false) &&
                             runCatching { usb.hasPermission(dev) }.getOrDefault(false)
                         if (autoGranted) {
                             note("reacquire: shizuku auto-granted ${describe(dev)}")
