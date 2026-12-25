@@ -16,7 +16,7 @@ Binaries: https://github.com/Seuj09/Spd_dump_termux/releases/download/v%v/spdhos
 Builds:
   - versionName: '2.2.2'
     versionCode: 20202
-    commit: 0ffa678655b97f76178a171d516f8e138dbcb928
+    commit: 8ab8ec6c157f3855a2d815e218d3d4767cb0d591
     subdir: android/app
     sudo:
       - apt-get update
