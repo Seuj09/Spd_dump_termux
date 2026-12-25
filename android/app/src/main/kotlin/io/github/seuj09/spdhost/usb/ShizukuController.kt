@@ -170,7 +170,7 @@ class ShizukuController(context: Context) {
      * to the standard Android USB dialog on [ShizukuGrantResult.Skipped] or
      * [ShizukuGrantResult.Failed].
      */
-    @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
+    @SuppressLint("PrivateApi", "DiscouragedPrivateApi", "SoonBlockedPrivateApi", "BlockedPrivateApi")
     fun grantUsbPermission(dev: UsbDevice, usbManager: UsbManager): ShizukuGrantResult {
         if (runCatching { usbManager.hasPermission(dev) }.getOrDefault(false)) {
             return ShizukuGrantResult.Granted(0L)
@@ -258,7 +258,7 @@ class ShizukuController(context: Context) {
         }
     }
 
-    @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
+    @SuppressLint("PrivateApi", "DiscouragedPrivateApi", "SoonBlockedPrivateApi", "BlockedPrivateApi")
     private fun resolveGrantDevicePermissionMethod(proxyClass: Class<*>): java.lang.reflect.Method? {
         runCatching {
             return proxyClass.getMethod(
