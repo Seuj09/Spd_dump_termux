@@ -1,0 +1,4 @@
+• Added Shizuku USB mode (zero-popup auto-grant via IUsbManager, falling back to Android USB prompt) alongside No-Root & Root USB
+• Fixed Root flashing --confirm-plan handling and unified CLI + App versioning at v2.2.2
+• Improved UI contrast, readability, and layout spacing across themes and cards
+• Switched APK native core to shared deterministic Android NDK r26c build for F-Droid reproducible builds

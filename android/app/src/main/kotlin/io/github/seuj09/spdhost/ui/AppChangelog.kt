@@ -29,6 +29,17 @@ data class ChangelogRelease(
 object AppChangelog {
     val releases: List<ChangelogRelease> = listOf(
         ChangelogRelease(
+            versionName = "2.2.2",
+            versionCode = 20202,
+            title = "Shizuku Zero-Popup USB, Root Flash Fix & UI Polish",
+            entries = listOf(
+                ChangelogEntry(ChangelogTag.NEW, "Added Shizuku as a 3rd USB transport mode (No-Root | Shizuku | Root USB) to auto-grant Android USB permission dialogs via Shizuku with automatic fallback to the standard prompt."),
+                ChangelogEntry(ChangelogTag.FIX, "Fixed Root USB plan confirmation failing when uid 0 verified app-owned state directories, restoring Root flashing, erases, slot switches, and unlock writes."),
+                ChangelogEntry(ChangelogTag.UI, "Fixed dark-on-dark banner text contrast on dark themes, wrapped Logs filter chips cleanly on narrow screens, and tuned the 3-way transport selector and Shizuku health diagnostics."),
+                ChangelogEntry(ChangelogTag.TOOLS, "Unified app and CLI versioning to v2.2.2 with a deterministic NDK native build script for F-Droid reproducible builds."),
+            ),
+        ),
+        ChangelogRelease(
             versionName = "2.0.1",
             versionCode = 20001,
             title = "USB Handshake Fixes, Magisk v31.1 & FOSS Packaging",

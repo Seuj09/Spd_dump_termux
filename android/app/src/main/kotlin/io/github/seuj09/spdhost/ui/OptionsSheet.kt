@@ -50,6 +50,7 @@ fun OptionsSheet(
     onReset: () -> Unit,
     onDismiss: () -> Unit,
     onRootSelected: () -> Unit = {},
+    onShizukuSelected: () -> Unit = {},
 ) {
     val sem = LocalSpdhostColors.current
     val shapes = LocalGlassShapes.current
@@ -102,7 +103,11 @@ fun OptionsSheet(
                         onClick = {
                             if (options.transportMode != mode) {
                                 onUpdate { it.copy(transportMode = mode) }
-                                if (mode == TransportMode.ROOT_DIRECT) onRootSelected()
+                                when (mode) {
+                                    TransportMode.ROOT_DIRECT -> onRootSelected()
+                                    TransportMode.SHIZUKU -> onShizukuSelected()
+                                    TransportMode.NO_ROOT -> Unit
+                                }
                             }
                         },
                         label = mode.label,
@@ -168,13 +173,27 @@ fun OptionsSheet(
                     keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                 )
             }
-            if (options.kickMode != KickMode.OFF && options.transportMode == TransportMode.NO_ROOT) {
-                GlassBanner(accent = sem.info) {
-                    Text(
-                        "No-Root note: re-enumeration (4d03 -> 4d00) requires tapping Allow on the second Android USB prompt. Root USB switches without prompts.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
+            if (options.kickMode != KickMode.OFF) {
+                when (options.transportMode) {
+                    TransportMode.NO_ROOT -> {
+                        GlassBanner(accent = sem.info) {
+                            Text(
+                                "No-Root note: re-enumeration (4d03 -> 4d00) requires tapping Allow on the second Android USB prompt. Shizuku and Root USB switch without prompts.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                    TransportMode.SHIZUKU -> {
+                        GlassBanner(accent = sem.info) {
+                            Text(
+                                "Shizuku note: when Shizuku is running and authorized, the 4d03 -> 4d00 reconnect USB prompt is auto-granted with zero popups (falls back to Android prompt if stopped).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                    TransportMode.ROOT_DIRECT -> Unit
                 }
             }
 

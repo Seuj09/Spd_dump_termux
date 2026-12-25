@@ -19,16 +19,71 @@
 
 static char state_dir[1024];
 static int state_ok = -1;
+static uid_t state_owner_uid;
+static gid_t state_owner_gid;
 
-static int mkdir_private(const char *path)
+static void chown_state_path(const char *path)
+{
+	if (getuid() == 0 && state_owner_uid != 0) {
+		if (lchown(path, state_owner_uid, state_owner_gid) != 0) {
+			/* best-effort: preserve app UID ownership when root runs */
+		}
+	}
+}
+
+static void fchown_state_fd(int fd)
+{
+	if (getuid() == 0 && state_owner_uid != 0) {
+		if (fchown(fd, state_owner_uid, state_owner_gid) != 0) {
+			/* best-effort: preserve app UID ownership when root runs */
+		}
+	}
+}
+
+static int mkdir_private_root(const char *path)
 {
 	struct stat st;
+	uid_t me = getuid();
 	if (mkdir(path, 0700) != 0 && errno != EEXIST)
 		return -1;
 	if (lstat(path, &st) != 0 || !S_ISDIR(st.st_mode))
 		return -1;
-	if (st.st_uid != getuid() || (st.st_mode & 022))
+	if (st.st_mode & 022)
 		return -1;
+	if (me != 0 && st.st_uid != me)
+		return -1;
+	state_owner_uid = st.st_uid;
+	state_owner_gid = st.st_gid;
+	return 0;
+}
+
+static int mkdir_private(const char *path)
+{
+	struct stat st;
+	uid_t me = getuid();
+	int created = 0;
+	if (mkdir(path, 0700) == 0)
+		created = 1;
+	else if (errno != EEXIST)
+		return -1;
+	if (lstat(path, &st) != 0 || !S_ISDIR(st.st_mode))
+		return -1;
+	if (st.st_mode & 022)
+		return -1;
+	if (me != 0) {
+		if (st.st_uid != me)
+			return -1;
+	} else {
+		if (created && state_owner_uid != 0) {
+			chown_state_path(path);
+			if (lstat(path, &st) != 0 || !S_ISDIR(st.st_mode))
+				return -1;
+			if (st.st_mode & 022)
+				return -1;
+		}
+		if (st.st_uid != state_owner_uid && st.st_uid != 0)
+			return -1;
+	}
 	return 0;
 }
 
@@ -78,8 +133,13 @@ static const char *state_dir_resolve(int quiet)
 			fprintf(stderr, "spdhost: state dir %s (from %s) is not an absolute path\n", state_dir, src);
 		return NULL;
 	}
+	{
+		size_t len = strlen(state_dir);
+		while (len > 1 && state_dir[len - 1] == '/')
+			state_dir[--len] = 0;
+	}
 	snprintf(tmp, sizeof(tmp), "%s/", state_dir);
-	if (mkdir_parents(tmp) || mkdir_private(state_dir)) {
+	if (mkdir_parents(tmp) || mkdir_private_root(state_dir)) {
 		if (!quiet)
 			fprintf(stderr, "spdhost: state dir %s cannot be made, or is not a directory owned by"
 				" this user with no group/other write\n", state_dir);
@@ -133,6 +193,7 @@ static int create_excl(const char *dir, const char *path, const char *text)
 	int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
 	if (fd < 0)
 		return errno == EEXIST ? 1 : -1;
+	fchown_state_fd(fd);
 	if (write_all(fd, text, strlen(text)) || fsync(fd)) {
 		close(fd);
 		unlink(path);
@@ -193,7 +254,9 @@ void spd_state_save_table(const struct spd *io)
 	snprintf(tmp, sizeof(tmp), "%s/table-last.%ld.tmp", d, (long)getpid());
 	fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
 	if (fd >= 0) {
-		int ok = (write_all(fd, t, strlen(t)) == 0 && fsync(fd) == 0);
+		int ok;
+		fchown_state_fd(fd);
+		ok = (write_all(fd, t, strlen(t)) == 0 && fsync(fd) == 0);
 		if (close(fd) != 0)
 			ok = 0;
 		if (ok) {
@@ -495,6 +558,7 @@ static int stage_dir(const char *nonce)
 		run_stage[0] = 0;
 		return -1;
 	}
+	fchown_state_fd(stage_lock);
 	atexit(stage_cleanup);
 	return 0;
 }
@@ -554,7 +618,7 @@ int spd_plan_take_image(const char *path, const char *nonce, const char *tag, in
 		base = strrchr(path, '/');
 		base = base ? base + 1 : path;
 		snprintf(dst, sizeof(dst), "%s/%s", run_stage, tag);
-		if (mkdir(dst, 0700) != 0 && errno != EEXIST) {
+		if (mkdir_private(dst)) {
 			close(in);
 			return -1;
 		}
@@ -565,6 +629,7 @@ int spd_plan_take_image(const char *path, const char *nonce, const char *tag, in
 			close(in);
 			return -1;
 		}
+		fchown_state_fd(out);
 	}
 	sha256_init(&c);
 	for (;;) {

@@ -13,3 +13,8 @@
     public static **[] values();
     public static ** valueOf(java.lang.String);
 }
+
+# Shizuku IPC/provider API and HiddenApiBypass reflection helpers (v2.2.2).
+-keep class rikka.shizuku.** { *; }
+-keep class moe.shizuku.** { *; }
+-keep class org.lsposed.hiddenapibypass.** { *; }

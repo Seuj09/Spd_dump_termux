@@ -17,10 +17,13 @@ enum class HexMode(val label: String, val subtitle: String) {
     NONE("No stub", "Skip exec_addr (unlocked / signed FDLs)"),
 }
 
-/** USB transport backend: No-Root (default, zero unsolicited su popups) or opt-in Root Direct USB. */
+/** USB transport backend: No-Root (default), Shizuku auto-grant, or opt-in Root Direct USB. */
 enum class TransportMode(val label: String, val subtitle: String) {
     NO_ROOT("No-Root", "Android UsbManager FD"),
-    ROOT_DIRECT("Root USB", "Direct su + /dev/bus/usb"),
+    SHIZUKU("Shizuku", "Zero-popup UsbManager auto-grant"),
+    ROOT_DIRECT("Root USB", "Direct su + /dev/bus/usb");
+
+    val isRootDirect: Boolean get() = this == ROOT_DIRECT
 }
 
 /** Optional Diag-mode (1782:4d03) kick before BROM handshake. */
@@ -74,6 +77,7 @@ data class SessionOptions(
 
     fun activeOverridesSummary(): String? {
         val parts = ArrayList<String>()
+        if (transportMode == TransportMode.SHIZUKU) parts += "shizuku"
         if (transportMode == TransportMode.ROOT_DIRECT) parts += "root-usb(${rootWaitSec}s)"
         if (hexMode != HexMode.PRIMARY) parts += "stub=${hexMode.name.lowercase(Locale.US)}"
         if (execAddr2 && hexMode != HexMode.NONE) parts += "exec_addr2"

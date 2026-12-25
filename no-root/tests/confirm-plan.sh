@@ -323,6 +323,53 @@ check "XDG_STATE_HOME/spdhost is used when set" test -d xdg/spdhost/pending
 mkdir -p open && chmod 777 open
 SPDHOST_STATE_DIR=$tmp/open ./sh plan "${C[@]}" >/dev/null 2>o.log; rc=$?
 check "a group/world-writable state dir is refused (rc $rc)" bash -c "[ $rc = 1 ] && grep -q 'not a directory owned by this user' o.log"
+mkdir -p open_grp && chmod 720 open_grp
+SPDHOST_STATE_DIR=$tmp/open_grp ./sh plan "${C[@]}" >/dev/null 2>og.log; rc=$?
+check "a group-writable (0720) state dir is refused (rc $rc)" bash -c "[ $rc = 1 ] && grep -q 'not a directory owned by this user' og.log"
+mkdir -p sym_target && chmod 700 sym_target
+ln -s "$tmp/sym_target" "$tmp/sym_state"
+SPDHOST_STATE_DIR=$tmp/sym_state ./sh plan "${C[@]}" >/dev/null 2>sy1.log; rc1=$?
+SPDHOST_STATE_DIR=$tmp/sym_state/ ./sh plan "${C[@]}" >/dev/null 2>sy2.log; rc2=$?
+check "a symlinked state dir (with or without trailing /) is refused (rc $rc1 $rc2)" \
+	bash -c "[ $rc1 = 1 ] && [ $rc2 = 1 ] && grep -q 'not a directory owned by this user' sy1.log && grep -q 'not a directory owned by this user' sy2.log"
+mkdir -p sym_sub_root/real_pending && chmod 700 sym_sub_root sym_sub_root/real_pending
+ln -s "$tmp/sym_sub_root/real_pending" "$tmp/sym_sub_root/pending"
+SPDHOST_STATE_DIR=$tmp/sym_sub_root ./sh plan "${C[@]}" >/dev/null 2>sy3.log; rc=$?
+check "a symlinked pending/ subdir is refused (rc $rc)" bash -c "[ $rc = 1 ] && grep -q 'is not private' sy3.log"
+
+if [[ $(id -u) = 0 ]]; then
+	echo "== root uid 0 executing against app-owned state dir =="
+	mkdir -p "$tmp/app_init" && chown 10123:10123 "$tmp/app_init" && chmod 700 "$tmp/app_init"
+	SPDHOST_STATE_DIR=$tmp/app_init run root_p0 "${L[@]}" parts pt.txt; rc=$?
+	check "uid 0 parts against empty app-owned 0700 state dir creates subdirs & table-last chowned to 10123:10123 (rc $rc)" \
+		bash -c "[ $rc = 0 ] && [ \"\$(stat -c %u:%g app_init/pending app_init/used app_init/staging app_init/table-last | sort -u)\" = '10123:10123' ]"
+
+	mkdir -p "$tmp/app_state" && chmod 700 "$tmp/app_state"
+	SPDHOST_STATE_DIR=$tmp/app_state run app_p0 "${L[@]}" parts pt.txt >/dev/null 2>&1
+	SPDHOST_STATE_DIR=$tmp/app_state plan app_plan "${C[@]}"
+	SAPP=$(sha_of app_plan)
+	NAPP=$(sed -n 's/^nonce=//p' app_plan.plan)
+	chown -R 10123:10123 "$tmp/app_state"
+	chmod 700 "$tmp/app_state" "$tmp/app_state/pending" "$tmp/app_state/used" "$tmp/app_state/staging"
+	chmod 600 "$tmp/app_state/table-last" "$tmp/app_state/pending/$SAPP.plan"
+	SPDHOST_STATE_DIR=$tmp/app_state run root_exec --confirm-plan "$SAPP" "${C[@]}"; rc=$?
+	check "uid 0 loads and executes pending plan inside 10123:10123 0700 state dir (rc $rc)" \
+		bash -c "[ $rc = 0 ] && grep -q 'nonce consumed (single use)' root_exec.log && cmp -s store/boot_a boot.orig && [ -f app_state/used/$NAPP ] && [ \"\$(stat -c %u:%g app_state/used/$NAPP)\" = '10123:10123' ] && [ \"\$(stat -c %u:%g app_state/table-last)\" = '10123:10123' ]"
+
+	SPDHOST_STATE_DIR=$tmp/app_state plan app_bad "${C[@]}"
+	SBAD=$(sha_of app_bad)
+	chown -R 10123:10123 "$tmp/app_state"
+	chown 10999:10999 "$tmp/app_state/pending"
+	SPDHOST_STATE_DIR=$tmp/app_state run root_bad_owner --confirm-plan "$SBAD" "${C[@]}"; rc=$?
+	check "uid 0 refuses mismatched cross-owner subdir (pending owned by 10999 inside 10123 state dir) (rc $rc)" \
+		bash -c "[ $rc = 1 ] && grep -q 'is not private' root_bad_owner.log && nousb root_bad_owner"
+
+	chown 10123:10123 "$tmp/app_state/pending"
+	chmod 720 "$tmp/app_state/staging"
+	SPDHOST_STATE_DIR=$tmp/app_state run root_bad_mode --confirm-plan "$SBAD" "${C[@]}"; rc=$?
+	check "uid 0 refuses group-writable subdir (staging 0720 inside 10123 state dir) (rc $rc)" \
+		bash -c "[ $rc = 1 ] && grep -q 'is not private' root_bad_mode.log && nousb root_bad_mode"
+fi
 
 echo "confirm-plan: $pass passed, $fail failed"
 (( fail == 0 ))

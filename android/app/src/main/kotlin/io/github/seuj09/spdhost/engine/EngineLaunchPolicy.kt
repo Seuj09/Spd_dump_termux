@@ -3,8 +3,8 @@ package io.github.seuj09.spdhost.engine
 import io.github.seuj09.spdhost.usb.UsbState
 
 /**
- * When EngineService may call startForeground (#36 D1 + v2.0.0 Root Direct USB):
- *  - NO_ROOT: requires UsbState.Opened and uses connectedDevice on 29+
+ * When EngineService may call startForeground (#36 D1 + v2.0.0 Root Direct USB + v2.2.2 Shizuku):
+ *  - NO_ROOT / SHIZUKU: require UsbState.Opened and use connectedDevice on 29+
  *    (34+ throws SecurityException without USB permission).
  *  - ROOT_DIRECT: libspdhost.so opens /dev/bus/usb directly via su (--wait),
  *    so UsbState.Opened is not required and dataSync FGS is used on 29+.
@@ -17,7 +17,7 @@ object EngineLaunchPolicy {
         transport: TransportMode = TransportMode.NO_ROOT,
     ): String? = when (transport) {
         TransportMode.ROOT_DIRECT -> null
-        TransportMode.NO_ROOT -> when (usb) {
+        TransportMode.NO_ROOT, TransportMode.SHIZUKU -> when (usb) {
             is UsbState.Opened -> null
             else -> "the USB device is not open (${usb.javaClass.simpleName})"
         }

@@ -34,7 +34,7 @@ check "line 1 is caps_format=1" test "$(sed -n 1p "$tmp/caps.out")" = caps_forma
 check "line 2 is build_sha=<40 hex|unknown>" grep -qxE 'build_sha=([0-9a-f]{40}|unknown)' <(sed -n 2p "$tmp/caps.out")
 check "line 3 is protocol=1" test "$(sed -n 3p "$tmp/caps.out")" = protocol=1
 check "line 4 is build_dirty=<0|1|unknown> (P0-3, additive)" grep -qxE 'build_dirty=(0|1|unknown)' <(sed -n 4p "$tmp/caps.out")
-check "line 5 is version=2.2.1" test "$(sed -n 5p "$tmp/caps.out")" = version=2.2.1
+check "line 5 is version=2.2.2" test "$(sed -n 5p "$tmp/caps.out")" = version=2.2.2
 check "line 6 is origin=<repo>" test "$(sed -n 6p "$tmp/caps.out")" = origin=https://github.com/Seuj09/Spd_dump_termux
 check "line 7 is license=GPL-3.0-or-later" test "$(sed -n 7p "$tmp/caps.out")" = license=GPL-3.0-or-later
 check "the last line is end" test "$(tail -n 1 "$tmp/caps.out")" = end
@@ -59,7 +59,7 @@ check "caps with an argument is refused (exit 2)" bash -c '[ "$1" = 2 ] && grep 
 check "options before caps change nothing (--dry-run, --verbose)" \
 	bash -c 'cmp -s <("$1" --dry-run --verbose caps) "$2"' _ "$bin" "$tmp/caps.out"
 check "--help lists caps" bash -c '"$1" --help 2>&1 | grep -q "^  caps "' _ "$bin"
-check "--version prints spdhost 2.2.1" test "$("$bin" --version)" = "spdhost 2.2.1"
+check "--version prints spdhost 2.2.2" test "$("$bin" --version)" = "spdhost 2.2.2"
 
 echo "== no device, no USB =="
 # The same sources linked with every libusb entry point trapped (exit 99).
@@ -82,7 +82,7 @@ if $cc -O1 -w -std=c11 -D_FILE_OFFSET_BITS=64 $(pkg-config --cflags libusb-1.0 2
 	"$tmp/trapped" --usb-fd 9 --vid 0x1782 --pid 0x4d00 caps >/dev/null 2>"$tmp/t3.err" 9</dev/null; rc=$?
 	check "caps with --usb-fd and --vid/--pid: no libusb call" bash -c '[ "$1" = 0 ] && ! grep -q TRAP "$2"' _ "$rc" "$tmp/t3.err"
 	"$tmp/trapped" --version >"$tmp/tv.out" 2>"$tmp/tv.err"; rc=$?
-	check "--version: exit 0, no libusb call" bash -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "spdhost 2.2.1" ] && ! grep -q TRAP "$3"' _ "$rc" "$tmp/tv.out" "$tmp/tv.err"
+	check "--version: exit 0, no libusb call" bash -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "spdhost 2.2.2" ] && ! grep -q TRAP "$3"' _ "$rc" "$tmp/tv.out" "$tmp/tv.err"
 else
 	cat "$tmp/trap.log"; bad "trapped build failed"
 fi

@@ -46,11 +46,11 @@ class V12FeaturesTest {
 
     @Test fun changelogHasLatest200AndHistory() {
         val latest = AppChangelog.latest()
-        assertEquals("2.0.1", latest.versionName)
-        assertEquals(20001, latest.versionCode)
+        assertEquals("2.2.2", latest.versionName)
+        assertEquals(20202, latest.versionCode)
         assertTrue(latest.entries.isNotEmpty())
         assertTrue(latest.items.isNotEmpty())
-        assertTrue(AppChangelog.releases.size >= 8)
+        assertTrue(AppChangelog.releases.size >= 9)
     }
 
     @Test fun unlockLockStatusDecodesLockedAndUnlockedBlobs() {

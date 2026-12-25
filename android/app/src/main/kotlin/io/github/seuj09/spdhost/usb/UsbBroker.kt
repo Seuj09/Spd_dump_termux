@@ -45,7 +45,10 @@ import kotlin.concurrent.withLock
  *    claims the interface itself through libusb.
  *  - Supports post-FDL [reacquireForEngine] for `--usb-fd-sock` `REACQ`.
  */
-class UsbBroker(context: Context) {
+class UsbBroker(
+    context: Context,
+    private val tryAutoGrant: ((UsbDevice) -> Boolean)? = null,
+) {
     private val app = context.applicationContext
     private val usb = app.getSystemService(Context.USB_SERVICE) as UsbManager
     private val main = Handler(Looper.getMainLooper())
@@ -198,8 +201,16 @@ class UsbBroker(context: Context) {
         when (effect) {
             is UsbEffect.RequestPermission -> {
                 val dev = find(effect.device.name) ?: return rescan()
-                note("requesting permission for ${effect.device.vidPid}")
-                usb.requestPermission(dev, permissionIntent())
+                val autoGranted = tryAutoGrant != null &&
+                    runCatching { tryAutoGrant.invoke(dev) }.getOrDefault(false) &&
+                    runCatching { usb.hasPermission(dev) }.getOrDefault(false)
+                if (autoGranted) {
+                    note("shizuku auto-granted ${effect.device.vidPid}")
+                    dispatch(UsbEvent.PermissionResult(effect.device.name, true))
+                } else {
+                    note("requesting permission for ${effect.device.vidPid}")
+                    usb.requestPermission(dev, permissionIntent())
+                }
             }
             is UsbEffect.Open -> openNow(effect.device)
             UsbEffect.Close -> closeNow()
@@ -382,7 +393,15 @@ class UsbBroker(context: Context) {
                 }
                 if (matching.size == 1) {
                     val dev = matching[0]
-                    val hasPerm = runCatching { usb.hasPermission(dev) }.getOrDefault(false)
+                    var hasPerm = runCatching { usb.hasPermission(dev) }.getOrDefault(false)
+                    if (!hasPerm && requestedDeviceId != dev.deviceId && tryAutoGrant != null) {
+                        val autoGranted = runCatching { tryAutoGrant.invoke(dev) }.getOrDefault(false) &&
+                            runCatching { usb.hasPermission(dev) }.getOrDefault(false)
+                        if (autoGranted) {
+                            note("reacquire: shizuku auto-granted ${describe(dev)}")
+                            hasPerm = true
+                        }
+                    }
                     if (!hasPerm) {
                         if (reacquirePermDeviceId == dev.deviceId && reacquirePermGranted == false) {
                             note("reacquire refused: user denied USB permission for ${describe(dev)}")

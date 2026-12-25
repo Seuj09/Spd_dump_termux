@@ -64,6 +64,7 @@ env:
   JAVA_DISTRIBUTION: temurin
   ANDROID_CMDLINE_TOOLS: '15859902'
   ANDROID_PACKAGES: 'platform-tools platforms;android-35 build-tools;35.0.0'
+  ANDROID_NDK_VERSION: '26.2.11394342'
 
 jobs:
   test:
@@ -106,6 +107,7 @@ jobs:
             no-root/scripts/usb-pick.sh no-root/scripts/usb-wrap.sh no-root/scripts/spdhost-usb \
             no-root/scripts/install-termux.sh \
             no-root/scripts/cross-arm32.sh no-root/scripts/cross-arm64.sh no-root/scripts/cross-both.sh \
+            no-root/scripts/build-android-ndk.sh \
             no-root/scripts/fdl-pack.sh no-root/scripts/gen-fdl-index.sh \
             no-root/spd_dump/scripts/spd_dump-usb \
             root/install-root.sh root/menu-root.sh root/spdhost-root \
@@ -307,8 +309,8 @@ jobs:
         run: ./gradlew --no-daemon testDebugUnitTest lintDebug
 
   apk-build:
-    name: APK build (native core + APK)
-    needs: [build, apk-test]
+    name: APK build (NDK native core + APK)
+    needs: [apk-test]
     runs-on: ubuntu-latest
     timeout-minutes: 40
     outputs:
@@ -318,41 +320,64 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Download cross-build dist
-        uses: actions/download-artifact@v8
+      - name: Set up JDK
+        uses: actions/setup-java@v6
         with:
-          name: dist-${{ github.sha }}
-          path: dist
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: ${{ env.JAVA_DISTRIBUTION }}
 
-      - name: Stage native core for APK ABIs
+      - name: Set up the Android SDK + NDK r26c
+        uses: android-actions/setup-android@v4
+        with:
+          cmdline-tools-version: ${{ env.ANDROID_CMDLINE_TOOLS }}
+          packages: ${{ env.ANDROID_PACKAGES }} ndk;${{ env.ANDROID_NDK_VERSION }}
+          log-accepted-android-sdk-licenses: false
+
+      - name: Install NDK native-core build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            autoconf automake libtool pkg-config file unzip binutils >/dev/null
+
+      - name: Cache libusb source tree
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/libusb-src
+          key: ${{ runner.os }}-libusb-src-${{ env.LIBUSB_TAG }}
+
+      - name: Ensure libusb source tree is checked out
+        run: |
+          set -euo pipefail
+          if [ ! -d "$HOME/.cache/libusb-src/.git" ]; then
+            rm -rf "$HOME/.cache/libusb-src"
+            git clone --quiet --depth 1 --branch "$LIBUSB_TAG" \
+              https://github.com/libusb/libusb.git "$HOME/.cache/libusb-src"
+          fi
+
+      - name: Build deterministic Android NDK native core
         id: core
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-user file unzip >/dev/null
           sha=$(git rev-parse HEAD)
-          rm -rf unz jniLibs && mkdir -p unz
-          echo "--- artifact layout"; find dist -type f | sort
-          unzip -q dist/arm32/spdhost-arm32-static-*.zip -d unz
-          unzip -q dist/arm64/spdhost-arm64-static-*.zip -d unz
-          while read -r abi tree qemu want; do
-            mkdir -p "jniLibs/$abi"
-            cp "unz/$tree/spdhost" "jniLibs/$abi/libspdhost.so"
-            desc=$(file -b "jniLibs/$abi/libspdhost.so")
+          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export NDK_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/ndk/${ANDROID_NDK_VERSION}"
+          export LIBUSB_SRC="$HOME/.cache/libusb-src"
+          export OUT_JNILIBS="$GITHUB_WORKSPACE/jniLibs"
+          export SPDHOST_BUILD_SHA="$sha"
+          export SPDHOST_BUILD_DIRTY=0
+          rm -rf "$OUT_JNILIBS"
+          bash no-root/scripts/build-android-ndk.sh
+          for pair in "arm64-v8a:aarch64" "armeabi-v7a:ARM"; do
+            abi=${pair%%:*}
+            want=${pair##*:}
+            bin="$OUT_JNILIBS/$abi/libspdhost.so"
+            [ -f "$bin" ] || { echo "::error::$abi: missing $bin"; exit 1; }
+            desc=$(file -b "$bin")
             echo "$abi: $desc"
-            case $desc in *"$want"*statically\ linked*) ;; *)
-              echo "::error::$abi: libspdhost.so is not a static $want executable"; exit 1 ;; esac
-            q=$(command -v "$qemu" || command -v "$qemu-static") || { echo "::error::no $qemu on this runner"; exit 1; }
-            caps=$("$q" "jniLibs/$abi/libspdhost.so" caps </dev/null)
-            got=$(printf '%s\n' "$caps" | sed -n 's/^build_sha=//p')
-            printf '%s\n' "$caps" | grep -qx end || { echo "::error::$abi: caps output has no end line"; exit 1; }
-            [ "$got" = "$sha" ] || { echo "::error::$abi: caps build_sha=$got, expected $sha"; exit 1; }
-            echo "$abi: caps build_sha=$got"
-          done <<'ABIS'
-          armeabi-v7a spdhost-arm32 qemu-arm ARM,
-          arm64-v8a spdhost-arm64 qemu-aarch64 aarch64
-          ABIS
-          (cd jniLibs && sha256sum */libspdhost.so | tee SHA256SUMS)
+            case $desc in *"$want"*) ;; *)
+              echo "::error::$abi: unexpected ELF type: $desc"; exit 1 ;; esac
+          done
+          (cd "$OUT_JNILIBS" && sha256sum */libspdhost.so | tee SHA256SUMS)
           echo "short=$(printf '%s' "$sha" | cut -c1-7)" >>"$GITHUB_OUTPUT"
 
       - name: Upload APK native core
@@ -362,19 +387,6 @@ jobs:
           retention-days: 14
           path: jniLibs
           if-no-files-found: error
-
-      - name: Set up JDK
-        uses: actions/setup-java@v6
-        with:
-          java-version: ${{ env.JAVA_VERSION }}
-          distribution: ${{ env.JAVA_DISTRIBUTION }}
-
-      - name: Set up the Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          cmdline-tools-version: ${{ env.ANDROID_CMDLINE_TOOLS }}
-          packages: ${{ env.ANDROID_PACKAGES }}
-          log-accepted-android-sdk-licenses: false
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
@@ -391,6 +403,7 @@ jobs:
         run: |
           # No set -x here: signing secrets must never reach the log.
           set -euo pipefail
+          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           rm -rf app/src/main/jniLibs
           mkdir -p app/src/main
           cp -r ../jniLibs app/src/main/jniLibs
@@ -447,7 +460,7 @@ jobs:
           apk_name="spdhost-app-${app_ver}-${variant}.apk"
           mkdir -p "$GITHUB_WORKSPACE/apk-out"
           cp "$apk" "$GITHUB_WORKSPACE/apk-out/$apk_name"
-          # Verify both static native cores are packaged untouched and no .bin loader leaked into the APK.
+          # Verify both NDK native cores are packaged untouched and no .bin loader leaked into the APK.
           for abi in arm64-v8a armeabi-v7a; do
             want_sha=$(awk -v p="$abi/libspdhost.so" '$2 == p { print $1 }' ../jniLibs/SHA256SUMS)
             [ -n "$want_sha" ] || { echo "::error::missing expected sha256 for $abi/libspdhost.so"; exit 1; }

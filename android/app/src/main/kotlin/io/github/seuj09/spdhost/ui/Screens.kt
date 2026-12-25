@@ -123,6 +123,8 @@ import io.github.seuj09.spdhost.update.UpdateState
 import io.github.seuj09.spdhost.usb.DeviceInfo
 import io.github.seuj09.spdhost.usb.RootProbeState
 import io.github.seuj09.spdhost.usb.RootStatus
+import io.github.seuj09.spdhost.usb.ShizukuState
+import io.github.seuj09.spdhost.usb.ShizukuStatus
 import io.github.seuj09.spdhost.usb.UsbBroker
 import io.github.seuj09.spdhost.usb.UsbState
 import io.github.seuj09.spdhost.usb.device
@@ -208,6 +210,7 @@ fun AppRoot(
     val usb by app.broker.state.collectAsStateWithLifecycle()
     val usbLog by app.broker.log.collectAsStateWithLifecycle()
     val root by app.root.status.collectAsStateWithLifecycle()
+    val shizuku by app.shizuku.status.collectAsStateWithLifecycle()
     val core by app.core.collectAsStateWithLifecycle()
     val engine by app.engine.state.collectAsStateWithLifecycle()
     val loaders by app.loaders.state.collectAsStateWithLifecycle()
@@ -243,9 +246,18 @@ fun AppRoot(
     fun selectTransport(mode: TransportMode) {
         if (options.transportMode == mode) return
         app.options.update { it.copy(transportMode = mode) }
-        if (mode == TransportMode.ROOT_DIRECT) {
-            app.arm.cancel()
-            app.root.probe(coreBinaryFile())
+        when (mode) {
+            TransportMode.ROOT_DIRECT -> {
+                app.arm.cancel()
+                app.root.probe(coreBinaryFile())
+            }
+            TransportMode.SHIZUKU -> {
+                app.shizuku.refreshStatus()
+                if (usb !is UsbState.NoDevice && usb !is UsbState.Opened) {
+                    app.broker.rescan()
+                }
+            }
+            TransportMode.NO_ROOT -> Unit
         }
     }
 
@@ -363,9 +375,9 @@ fun AppRoot(
         if (!engine.running) app.dumps.refresh()
     }
 
-    // Re-evaluate attached 1782:4d03 Diag devices when Diag Auto-Kick changes in No-Root mode.
+    // Re-evaluate attached 1782:4d03 Diag devices when Diag Auto-Kick changes in No-Root or Shizuku mode.
     LaunchedEffect(options.kickMode) {
-        if (options.transportMode == TransportMode.NO_ROOT) app.broker.rescan()
+        if (!options.transportMode.isRootDirect) app.broker.rescan()
     }
 
     BackHandler(
@@ -405,6 +417,9 @@ fun AppRoot(
         val diag = buildString {
             appendLine("Mode:    ${options.transportMode.label}")
             if (isRootMode) appendLine("Root:    ${root.state.name} (${root.suProvider ?: "none"})")
+            if (options.transportMode == TransportMode.SHIZUKU) {
+                appendLine("Shizuku: ${shizuku.state.name} (uid=${shizuku.uid ?: "none"}, v=${shizuku.binderVersion ?: "?"})")
+            }
             appendLine("Loader:  ${loaders.activeLabel ?: "none"}")
             appendLine("Online:  ${updates.isOnline}")
             appendLine("Table:   ${dumps.table?.rows?.size ?: 0} rows (state=${dumps.hasStateTable})")
@@ -436,18 +451,27 @@ fun AppRoot(
                 app.arm.cancel()
                 app.root.probe(coreBinaryFile())
             },
+            onShizukuSelected = {
+                app.shizuku.refreshStatus()
+                if (usb !is UsbState.NoDevice && usb !is UsbState.Opened) {
+                    app.broker.rescan()
+                }
+            },
         )
     }
 
     if (showDiagnostics) {
         ExpertDiagnosticsSheet(
             root = root,
+            shizuku = shizuku,
             usb = usb,
             options = options,
             core = core,
             loaders = loaders,
             engineRunning = engine.running,
             onProbeRoot = { app.root.probe(coreBinaryFile()) },
+            onProbeShizuku = { app.shizuku.refreshStatus() },
+            onRequestShizukuPermission = { app.shizuku.requestPermission() },
             onScanRootUsb = { app.root.scanUsb(coreBinaryFile()) },
             onRescanNoRootUsb = app.broker::userRescan,
             onProbeNandId = {
@@ -787,6 +811,7 @@ fun AppRoot(
                             app = app,
                             usb = usb,
                             root = root,
+                            shizuku = shizuku,
                             core = core,
                             engine = engine,
                             lastSessionStopped = lastSessionStopped,
@@ -803,6 +828,8 @@ fun AppRoot(
                             onRunDirect = ::runDirectCommand,
                             onSelectTransport = ::selectTransport,
                             onProbeRoot = { app.root.probe(coreBinaryFile()) },
+                            onProbeShizuku = { app.shizuku.refreshStatus() },
+                            onRequestShizukuPermission = { app.shizuku.requestPermission() },
                             onScanRootUsb = { app.root.scanUsb(coreBinaryFile()) },
                             onOpenDiagnostics = { showDiagnostics = true },
                             onStop = {
@@ -924,6 +951,7 @@ private fun DeviceDumpTab(
     app: SpdhostApp,
     usb: UsbState,
     root: RootStatus,
+    shizuku: ShizukuStatus,
     core: CoreProbe?,
     engine: EngineState,
     lastSessionStopped: Boolean,
@@ -940,6 +968,8 @@ private fun DeviceDumpTab(
     onRunDirect: (String, List<String>) -> Unit,
     onSelectTransport: (TransportMode) -> Unit,
     onProbeRoot: () -> Unit,
+    onProbeShizuku: () -> Unit,
+    onRequestShizukuPermission: () -> Unit,
     onScanRootUsb: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onStop: () -> Unit,
@@ -961,6 +991,7 @@ private fun DeviceDumpTab(
         HeroHardwareCard(
             usb = usb,
             root = root,
+            shizuku = shizuku,
             broker = app.broker,
             engine = engine,
             dumps = dumps,
@@ -970,6 +1001,8 @@ private fun DeviceDumpTab(
             options = options,
             onSelectTransport = onSelectTransport,
             onProbeRoot = onProbeRoot,
+            onProbeShizuku = onProbeShizuku,
+            onRequestShizukuPermission = onRequestShizukuPermission,
             onScanRootUsb = onScanRootUsb,
             onOpenDiagnostics = onOpenDiagnostics,
             onStop = onStop,
@@ -1059,6 +1092,7 @@ private fun headline(s: UsbState): Pair<String, Color> {
 private fun HeroHardwareCard(
     usb: UsbState,
     root: RootStatus,
+    shizuku: ShizukuStatus,
     broker: UsbBroker,
     engine: EngineState,
     dumps: DumpState,
@@ -1068,6 +1102,8 @@ private fun HeroHardwareCard(
     options: SessionOptions,
     onSelectTransport: (TransportMode) -> Unit,
     onProbeRoot: () -> Unit,
+    onProbeShizuku: () -> Unit,
+    onRequestShizukuPermission: () -> Unit,
     onScanRootUsb: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onStop: () -> Unit,
@@ -1145,14 +1181,126 @@ private fun HeroHardwareCard(
     }
 
     GlassCard(accent = heroAccent) {
-        // Unified No-Root / Root USB transport toggle
+        // Unified No-Root / Shizuku / Root USB transport toggle
         GlassSegmentedControl(
-            items = listOf("No-Root", "Root USB"),
-            selectedIndex = if (isRootMode) 1 else 0,
-            onSelect = { idx ->
-                onSelectTransport(if (idx == 1) TransportMode.ROOT_DIRECT else TransportMode.NO_ROOT)
-            },
+            items = listOf("No-Root", "Shizuku", "Root USB"),
+            selectedIndex = options.transportMode.ordinal,
+            onSelect = { idx -> onSelectTransport(TransportMode.entries[idx]) },
         )
+
+        // Inline Shizuku bridge status strip when Shizuku transport mode is active
+        if (options.transportMode == TransportMode.SHIZUKU) {
+            val compactShizukuBtn = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+            when (shizuku.state) {
+                ShizukuState.READY -> {
+                    val uidLabel = when (val uid = shizuku.uid) {
+                        0 -> "uid 0"
+                        2000 -> "uid 2000"
+                        null -> "active"
+                        else -> "uid $uid"
+                    }
+                    GlassBanner(accent = sem.success) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            GlassPill(accent = sem.success) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    PulsingStatusDot(color = sem.success, pulsing = false, size = 6.dp)
+                                    Text(
+                                        text = "Shizuku Ready · $uidLabel",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = sem.success,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Zero-popup USB",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+                ShizukuState.PERMISSION_REQUIRED -> {
+                    GlassBanner(accent = sem.info) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Shizuku is running — grant permission for zero-popup USB auto-grant.",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                GlassButton(
+                                    onClick = onRequestShizukuPermission,
+                                    enabled = !engine.running,
+                                    accent = sem.info,
+                                    contentPadding = compactShizukuBtn,
+                                ) {
+                                    Text("Grant Shizuku", fontWeight = FontWeight.SemiBold)
+                                }
+                                GlassOutlinedButton(
+                                    onClick = onProbeShizuku,
+                                    enabled = !engine.running,
+                                    contentPadding = compactShizukuBtn,
+                                ) {
+                                    Text("Recheck")
+                                }
+                            }
+                        }
+                    }
+                }
+                ShizukuState.STOPPED,
+                ShizukuState.NOT_INSTALLED,
+                ShizukuState.UNAVAILABLE,
+                ShizukuState.UNKNOWN -> {
+                    val notice = when (shizuku.state) {
+                        ShizukuState.NOT_INSTALLED -> "Shizuku not installed — falls back to Android USB prompt"
+                        ShizukuState.UNAVAILABLE -> shizuku.error?.takeIf { it.isNotBlank() }
+                            ?.let { "$it — falls back to Android USB prompt" }
+                            ?: "Shizuku unavailable — falls back to Android USB prompt"
+                        else -> "Shizuku not running — falls back to Android USB prompt"
+                    }
+                    GlassBanner(accent = sem.warning) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = notice,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            GlassOutlinedButton(
+                                onClick = onProbeShizuku,
+                                enabled = !engine.running,
+                                contentPadding = compactShizukuBtn,
+                            ) {
+                                Text("Recheck")
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // Top hardware status row
         Row(

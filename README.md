@@ -5,30 +5,30 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Seuj09/Spd_dump_termux/badge)](https://scorecard.dev/viewer/?uri=github.com/Seuj09/Spd_dump_termux)
 
-Unisoc / Spreadtrum download-mode (BROM) utilities for Android and Linux — dump, verify, flash, repartition, switch A/B slots, extract `.pac` firmware, and run guided bootloader unlock over USB OTG, available as a unified Root + No-Root Android App and separate No-Root & Native Root CLIs.
+Unisoc / Spreadtrum download-mode (BROM) utilities for Android and Linux — dump, verify, flash, repartition, switch A/B slots, extract `.pac` firmware, and run guided bootloader unlock over USB OTG, available as a unified Android App (`No-Root | Shizuku | Root USB`) and separate No-Root & Native Root CLIs.
 
-| | Android App (`v2.0.1`, Unified) | No-Root CLI (`spdhost v2.2.1`) | Native Root CLI (`spdhost v2.2.1`) | No-Root (`spd_dump`) |
+| | Android App (`v2.2.2`, Unified) | No-Root CLI (`spdhost v2.2.2`) | Native Root CLI (`spdhost v2.2.2`) | No-Root (`spd_dump`) |
 | --- | --- | --- | --- | --- |
-| What you run | Standalone signed APK (`spdhost-app-2.0.1-release.apk`) | `spdhost` CLI + `no-root/scripts/menu.sh` | `root/spdhost-root` + `root/menu-root.sh` | Vendored TomKing `spd_dump` |
-| Needs | Android 7.0+ (API 24+) + OTG (root optional for Direct USB) | Termux + Termux:API (F-Droid) + OTG | Rooted Android (Magisk/KernelSU/APatch) + Termux (zero chroot, zero Termux:API) | Termux + Termux:API + OTG |
-| USB access | No-Root `UsbManager` FD (default) or opt-in Root `su` `/dev/bus/usb` | `termux-usb` FD | Direct `su` `/dev/bus/usb` (`--wait` `<50 ms` catch) | `termux-usb` FD (`--usb-fd` / env) |
+| What you run | Standalone signed APK (`spdhost-app-2.2.2-release.apk`) | `spdhost` CLI + `no-root/scripts/menu.sh` | `root/spdhost-root` + `root/menu-root.sh` | Vendored TomKing `spd_dump` |
+| Needs | Android 7.0+ (API 24+) + OTG (Shizuku / Root optional) | Termux + Termux:API (F-Droid) + OTG | Rooted Android (Magisk/KernelSU/APatch) + Termux (zero chroot, zero Termux:API) | Termux + Termux:API + OTG |
+| USB access | No-Root `UsbManager` FD (default), Shizuku zero-popup auto-grant, or Root `su` `/dev/bus/usb` | `termux-usb` FD | Direct `su` `/dev/bus/usb` (`--wait` `<50 ms` catch) | `termux-usb` FD (`--usb-fd` / env) |
 | Guide | [Releases](https://github.com/Seuj09/Spd_dump_termux/releases/latest) · [`android/`](android/) | [no-root/README.md](no-root/README.md) · [TUTORIAL.md](no-root/TUTORIAL.md) | [root/README.md](root/README.md) | [no-root/spd_dump/TERMUX.md](no-root/spd_dump/TERMUX.md) |
 
 > **Warning:** Flashing the wrong loader or partition can brick a phone. Always dump first and read the safety notes before connecting a device.
 
-## Android App (`v2.0.1` — Unified Root + No-Root, Release `v2.2.1`)
+## Android App (`v2.2.2` — No-Root | Shizuku | Root USB)
 
-Install `spdhost-app-2.0.1-release.apk` from [GitHub Releases](https://github.com/Seuj09/Spd_dump_termux/releases/latest) (`v2.2.1`).
+Install `spdhost-app-2.2.2-release.apk` from [GitHub Releases](https://github.com/Seuj09/Spd_dump_termux/releases/latest) (`v2.2.2`).
 
-<a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22io.github.seuj09.spdhost%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2FSeuj09%2FSpd_dump_termux%22%2C%22author%22%3A%22Seuj09%22%2C%22name%22%3A%22spdhost%22%2C%22preferredApkIndex%22%3A0%2C%22additionalSettings%22%3A%22%7B%5C%22includePrereleases%5C%22%3Afalse%2C%5C%22fallbackToOlderReleases%5C%22%3Atrue%2C%5C%22filterReleaseTitlesByRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22filterReleaseNotesByRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22verifyLatestTag%5C%22%3Afalse%2C%5C%22dontSortReleasesList%5C%22%3Afalse%2C%5C%22useLatestAssetDateAsReleaseDate%5C%22%3Afalse%2C%5C%22trackOnly%5C%22%3Afalse%2C%5C%22versionExtractionRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22matchGroupToUse%5C%22%3A%5C%22%5C%22%2C%5C%22versionDetection%5C%22%3Afalse%2C%5C%22releaseDateAsVersion%5C%22%3Afalse%2C%5C%22useVersionCodeAsOSVersion%5C%22%3Afalse%2C%5C%22apkFilterRegEx%5C%22%3A%5C%22spdhost-app-.%2A-release%5C%5C%5C%5C.apk%24%5C%22%2C%5C%22invertAPKFilter%5C%22%3Afalse%2C%5C%22autoApkFilterByArch%5C%22%3Afalse%2C%5C%22appName%5C%22%3A%5C%22spdhost%5C%22%2C%5C%22exemptFromBackgroundUpdates%5C%22%3Afalse%2C%5C%22skipUpdateNotifications%5C%22%3Afalse%2C%5C%22about%5C%22%3A%5C%22Unisoc%20%2F%20Spreadtrum%20BROM%20dump%2C%20flash%2C%20and%20recovery%20utility%20%28Root%20%26%20No-Root%29.%5C%22%7D%22%7D">
+<a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22io.github.seuj09.spdhost%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2FSeuj09%2FSpd_dump_termux%22%2C%22author%22%3A%22Seuj09%22%2C%22name%22%3A%22spdhost%22%2C%22preferredApkIndex%22%3A0%2C%22additionalSettings%22%3A%22%7B%5C%22includePrereleases%5C%22%3Afalse%2C%5C%22fallbackToOlderReleases%5C%22%3Atrue%2C%5C%22filterReleaseTitlesByRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22filterReleaseNotesByRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22verifyLatestTag%5C%22%3Afalse%2C%5C%22dontSortReleasesList%5C%22%3Afalse%2C%5C%22useLatestAssetDateAsReleaseDate%5C%22%3Afalse%2C%5C%22trackOnly%5C%22%3Afalse%2C%5C%22versionExtractionRegEx%5C%22%3A%5C%22%5C%22%2C%5C%22matchGroupToUse%5C%22%3A%5C%22%5C%22%2C%5C%22versionDetection%5C%22%3Atrue%2C%5C%22releaseDateAsVersion%5C%22%3Afalse%2C%5C%22useVersionCodeAsOSVersion%5C%22%3Afalse%2C%5C%22apkFilterRegEx%5C%22%3A%5C%22spdhost-app-.%2A-release%5C%5C%5C%5C.apk%24%5C%22%2C%5C%22invertAPKFilter%5C%22%3Afalse%2C%5C%22autoApkFilterByArch%5C%22%3Afalse%2C%5C%22appName%5C%22%3A%5C%22spdhost%5C%22%2C%5C%22exemptFromBackgroundUpdates%5C%22%3Afalse%2C%5C%22skipUpdateNotifications%5C%22%3Afalse%2C%5C%22about%5C%22%3A%5C%22Unisoc%20%2F%20Spreadtrum%20BROM%20dump%2C%20flash%2C%20and%20recovery%20utility%20%28No-Root%2C%20Shizuku%20%26%20Root%29.%5C%22%7D%22%7D">
   <img src="packaging/obtainium/badge_obtainium.png" alt="Get it on Obtainium" height="48">
 </a>
 
-- **Unified Transport Engine:** Starts in **No-Root** mode by default (`UsbManager` + private unix FD socket, zero unsolicited `su` popups), with an opt-in **Root Direct USB** toggle (`Magisk` / `KernelSU` / `APatch` via direct `/dev/bus/usb` + `--wait <N>s` instant BROM catch + automatic `chown` back to app UID).
-- **Single Static Core (`spdhost v2.2.1`):** Embeds `libspdhost.so` (`arm64-v8a` & `armeabi-v7a`) with SPRD4 one-loader support, NAND/UBI reads, `usb-scan`, `nand_id`, `--kick`/`--kickto`, `--stage`, and opt-in `rawdata`.
+- **Unified Transport Engine (`No-Root | Shizuku | Root USB`):** Starts in **No-Root** mode by default (`UsbManager` + private unix FD socket, zero unsolicited `su` popups), adds **Shizuku** zero-popup USB auto-grant (`IUsbManager.grantDevicePermission` via `ShizukuBinderWrapper`, falling back cleanly to the normal Android prompt), and keeps opt-in **Root USB** (`Magisk` / `KernelSU` / `APatch` via direct `/dev/bus/usb` + `--wait <N>s` instant BROM catch + automatic `chown` back to app UID).
+- **Reproducible Native Core (`spdhost v2.2.2`):** Embeds `libspdhost.so` (`arm64-v8a` & `armeabi-v7a`, built deterministically with Android NDK `r26c` + `libusb v1.0.27`) with SPRD4 one-loader support, NAND/UBI reads, `usb-scan`, `nand_id`, `--kick`/`--kickto`, `--stage`, and opt-in `rawdata`.
 - **Safety & UX:** Verified 4-SoC loader packs (`ums9230`, `ums512`, `ums312`, `sc9863a`) + Custom Loaders (BYO), `--confirm-plan` gating, guarded `misc` backup restore, live Active Slot pill + speed/ETA, Expert Diagnostics sheet, Guided Bootloader Unlock, offline `.pac` extractor (`unpac`) with direct SAF export, and **Settings -> Appearance Studio**.
 
-## No-Root CLI — `spdhost v2.2.1` (Termux & Linux PC)
+## No-Root CLI — `spdhost v2.2.2` (Termux & Linux PC)
 
 Quick install on unrooted Termux (auto-detects `arm64` / `arm32`, downloads the latest static release zip, verifies `SHA256SUMS`, and unpacks into `~/spdhost-<arch>`):
 
@@ -38,7 +38,7 @@ curl -fsSL https://raw.githubusercontent.com/Seuj09/Spd_dump_termux/main/no-root
 
 Includes interactive `scripts/menu.sh` with clean `/sdcard/spdhost/{dumps,flash,unpac,unlock}` storage isolation, Backup Manager, grouped `NO_COLOR`-safe UI, live TTY progress bars, 4 shipped SoCs + BYO custom loaders (`EXEC_STUB=`), `usb-scan`, `nand_id`, `--stage`/`--wait`/`--kick`/`--kickto`, opt-in `rawdata`, `unpac`, and `--confirm-plan`. Details: [no-root/README.md](no-root/README.md), [no-root/TUTORIAL.md](no-root/TUTORIAL.md), and [no-root/FAQ.md](no-root/FAQ.md).
 
-## Native Root CLI — `spdhost v2.2.1` (Zero Chroot, Separate Tree)
+## Native Root CLI — `spdhost v2.2.2` (Zero Chroot, Separate Tree)
 
 Lean zero-chroot Root Direct USB CLI in [`root/`](root/) — no Ubuntu chroot, no Termux:API, and no busybox required (works with Magisk, KernelSU, and APatch):
 

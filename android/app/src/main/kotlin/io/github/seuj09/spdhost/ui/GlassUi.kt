@@ -452,6 +452,7 @@ fun GlassCard(
         modifier = modifier.fillMaxWidth(),
         shape = shape,
         color = solidColor,
+        contentColor = cs.onSurface,
         border = glassSpecularBorder(accent = accent),
     ) {
         Column(
@@ -834,6 +835,7 @@ fun GlassBanner(
             ),
         shape = shape,
         color = baseColor,
+        contentColor = cs.onSurface,
         border = glassSpecularBorder(accent = accent),
     ) {
         Box(
@@ -874,6 +876,7 @@ fun GlassPill(
         modifier = modifier,
         shape = shapes.chipShape,
         color = bg,
+        contentColor = cs.onSurface,
         border = BorderStroke(1.dp, rim),
     ) {
         Box(
@@ -920,6 +923,7 @@ fun GlassModalCard(
         modifier = modifier.fillMaxWidth(),
         shape = shapes.dialog,
         color = if (levels.enabled) Color.Transparent else glassDialogContainerColor(),
+        contentColor = cs.onSurface,
         border = glassSpecularBorder(accent = accent, strong = true),
         shadowElevation = if (levels.enabled) 16.dp else 4.dp,
     ) {
@@ -1334,6 +1338,9 @@ fun GlassSegmentedControl(
                         label = "segmentedFg",
                     )
 
+                    val segHorizontalPad = if (items.size >= 3) 4.dp else 8.dp
+                    val segFontSize = if (items.size >= 3) 12.5.sp else 13.sp
+
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -1349,14 +1356,14 @@ fun GlassSegmentedControl(
                                     onSelect(idx)
                                 },
                             )
-                            .padding(horizontal = 8.dp),
+                            .padding(horizontal = segHorizontalPad),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = label,
                             color = fg,
                             style = MaterialTheme.typography.labelLarge,
-                            fontSize = 13.sp,
+                            fontSize = segFontSize,
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                             maxLines = 1,
                             softWrap = false,

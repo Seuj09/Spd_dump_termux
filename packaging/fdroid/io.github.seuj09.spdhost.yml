@@ -11,11 +11,12 @@ AutoName: spdhost
 
 RepoType: git
 Repo: https://github.com/Seuj09/Spd_dump_termux.git
+Binaries: https://github.com/Seuj09/Spd_dump_termux/releases/download/v%v/spdhost-app-%v-release.apk
 
 Builds:
-  - versionName: '2.0.1'
-    versionCode: 20001
-    commit: abd785ef1c7e71b1aa71d6a3506870c73daff371
+  - versionName: '2.2.2'
+    versionCode: 20202
+    commit: 0ffa678655b97f76178a171d516f8e138dbcb928
     subdir: android/app
     sudo:
       - apt-get update
@@ -29,54 +30,12 @@ Builds:
       - no-root/fdl
       - no-root/misc
     build: |-
-      set -euo pipefail
-      TOOLCHAIN="$$NDK$$/toolchains/llvm/prebuilt/linux-x86_64/bin"
-      WORK="$(mktemp -d)"
-      trap 'rm -rf "$WORK"' EXIT
-      SHA="$(git -C ../.. rev-parse HEAD 2>/dev/null || echo unknown)"
-      SPDHOST_SRCS=()
-      in_srcs=0
-      while IFS= read -r _line || [[ -n $_line ]]; do
-        _line=${_line%%#*}
-        if [[ $_line == SPDHOST_SRCS* ]]; then
-          in_srcs=1
-          _line=${_line#*=}
-        elif (( in_srcs )) && [[ $_line == *=* ]]; then
-          in_srcs=0
-        fi
-        (( in_srcs )) || continue
-        _line=${_line%\\}
-        for _tok in $_line; do
-          [[ $_tok == src/*.c ]] && SPDHOST_SRCS+=("../../no-root/$_tok")
-        done
-      done < ../../no-root/src/sources.mk
-      (( ${#SPDHOST_SRCS[@]} > 0 ))
-      for spec in "arm64-v8a:aarch64-linux-android24-clang:aarch64-linux-android" "armeabi-v7a:armv7a-linux-androideabi24-clang:arm-linux-androideabi"; do
-        IFS=':' read -r ABI CC_BIN HOST <<< "$spec"
-        CC="$TOOLCHAIN/$CC_BIN"
-        SYSROOT="$WORK/sysroot-$ABI"
-        LIBUSB_SRC="$WORK/libusb-$ABI"
-        cp -a "$$libusb$$" "$LIBUSB_SRC"
-        (
-          cd "$LIBUSB_SRC"
-          CC="$CC" AR="$TOOLCHAIN/llvm-ar" RANLIB="$TOOLCHAIN/llvm-ranlib" \
-            ./autogen.sh --host="$HOST" --disable-udev --enable-static --disable-shared \
-            --disable-examples-build --disable-tests-build --prefix="$SYSROOT" \
-            CFLAGS="-O2 -fPIC -D__ANDROID__ -D_GNU_SOURCE"
-          make -j"$(nproc)"
-          make install
-        )
-        mkdir -p "src/main/jniLibs/$ABI"
-        "$CC" -fPIE -pie -s -O2 -Wall -Wextra -Werror=implicit-function-declaration \
-          -std=c11 -D_FILE_OFFSET_BITS=64 -DSPDHOST_VERSION='"2.2.1"' \
-          -DSPDHOST_BUILD_SHA="\"$SHA\"" -DSPDHOST_BUILD_DIRTY='"0"' \
-          -pthread -I"$SYSROOT/include" -I"$SYSROOT/include/libusb-1.0" \
-          "${SPDHOST_SRCS[@]}" "$SYSROOT/lib/libusb-1.0.a" \
-          -o "src/main/jniLibs/$ABI/libspdhost.so"
-      done
+      NDK_HOME="$$NDK$$" LIBUSB_SRC="$$libusb$$" OUT_JNILIBS="$PWD/src/main/jniLibs" SPDHOST_VERSION="2.2.2" SPDHOST_BUILD_DIRTY="0" ../../no-root/scripts/build-android-ndk.sh
     ndk: r26c
 
-AutoUpdateMode: None
+AllowedAPKSigningKeys: 606014d74eeb11a5decf2e0e2b81d7664e1be17f7770265146d2f503527676fe
+
+AutoUpdateMode: Version
 UpdateCheckMode: Tags
-CurrentVersion: '2.0.1'
-CurrentVersionCode: 20001
+CurrentVersion: '2.2.2'
+CurrentVersionCode: 20202

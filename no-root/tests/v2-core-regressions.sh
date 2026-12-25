@@ -51,14 +51,14 @@ run_mock() {
 	MOCK_LOG="$log" "$sh_bin" --usb-fd 7 "$@" 7</dev/null </dev/null
 }
 
-echo "== 1. v2.2.1 identity =="
+echo "== 1. v2.2.2 identity =="
 ver=$("$sh_bin" --version 2>&1); rc=$?
-check "--version prints 'spdhost 2.2.1' (rc $rc)" bash -c '[ "$1" = 0 ] && [ "$2" = "spdhost 2.2.1" ]' _ "$rc" "$ver"
+check "--version prints 'spdhost 2.2.2' (rc $rc)" bash -c '[ "$1" = 0 ] && [ "$2" = "spdhost 2.2.2" ]' _ "$rc" "$ver"
 caps=$("$sh_bin" caps 2>&1); rc=$?
-check "caps emits version=2.2.1 (rc $rc)" bash -c '[ "$1" = 0 ] && grep -qx "version=2.2.1" <<<"$2"' _ "$rc" "$caps"
+check "caps emits version=2.2.2 (rc $rc)" bash -c '[ "$1" = 0 ] && grep -qx "version=2.2.2" <<<"$2"' _ "$rc" "$caps"
 "$sh_bin" --dry-run --events "$tmp/ev.jsonl" ping >/dev/null 2>&1; rc=$?
-check "--events start event emits version=2.2.1 (rc $rc)" \
-	bash -c '[ "$1" = 0 ] && head -n 1 "$2" | grep -q "\"version\":\"2.2.1\""' _ "$rc" "$tmp/ev.jsonl"
+check "--events start event emits version=2.2.2 (rc $rc)" \
+	bash -c '[ "$1" = 0 ] && head -n 1 "$2" | grep -q "\"version\":\"2.2.2\""' _ "$rc" "$tmp/ev.jsonl"
 
 echo "== 2. Bug #1: read-parts applies nv1 -> nv2+512 adjustment =="
 printf '%s\n' 'misc 1024' 'l_fixnv1 1024' 'l_fixnv2 1024' 'boot_a 2048' > "$tmp/pt_nv"

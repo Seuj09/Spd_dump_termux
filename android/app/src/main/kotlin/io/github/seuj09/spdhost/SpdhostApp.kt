@@ -4,6 +4,7 @@ package io.github.seuj09.spdhost
 
 import android.app.Application
 import android.content.Context
+import android.hardware.usb.UsbManager
 import io.github.seuj09.spdhost.dump.DumpRepo
 import io.github.seuj09.spdhost.dump.ExportRepo
 import io.github.seuj09.spdhost.engine.ArmController
@@ -23,6 +24,8 @@ import io.github.seuj09.spdhost.ui.ThemeMode
 import io.github.seuj09.spdhost.ui.UiAppearance
 import io.github.seuj09.spdhost.update.UpdateRepo
 import io.github.seuj09.spdhost.usb.RootController
+import io.github.seuj09.spdhost.usb.ShizukuController
+import io.github.seuj09.spdhost.usb.ShizukuGrantResult
 import io.github.seuj09.spdhost.usb.UsbBroker
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,6 +46,9 @@ open class SpdhostApp : Application() {
 
     /** Opt-in Root Direct USB probe & `/dev/bus/usb` scanner (never auto-probed on startup). */
     val root by lazy { RootController(this) }
+
+    /** Opt-in Shizuku zero-popup UsbManager auto-grant bridge (never initialized in default No-Root mode). */
+    val shizuku by lazy { ShizukuController(this) }
 
     /** Engine session state (P1-3); the session itself runs in EngineService. */
     val engine = EngineController()
@@ -169,7 +175,21 @@ open class SpdhostApp : Application() {
         val neverChangelog = prefs.getBoolean(KEY_CHANGELOG_NEVER_SHOW, false)
         _changelogNeverShow.value = neverChangelog
         _showChangelogOnStart.value = !shouldSkipWelcomeGate() && welcomed && !neverChangelog
-        broker = UsbBroker(this).also { it.start() }
+        if (options.state.value.transportMode == TransportMode.SHIZUKU) {
+            shizuku.refreshStatus()
+        }
+        broker = UsbBroker(
+            context = this,
+            tryAutoGrant = { dev ->
+                if (options.state.value.transportMode == TransportMode.SHIZUKU) {
+                    val usbManager = getSystemService(Context.USB_SERVICE) as? UsbManager
+                    usbManager != null &&
+                        shizuku.grantUsbPermission(dev, usbManager) is ShizukuGrantResult.Granted
+                } else {
+                    false
+                }
+            },
+        ).also { it.start() }
         probeCore()
         loaders.load()
         dumps.load()

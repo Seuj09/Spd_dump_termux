@@ -6,7 +6,7 @@
 #include <time.h>
 
 #ifndef SPDHOST_VERSION
-#define SPDHOST_VERSION "2.2.1"
+#define SPDHOST_VERSION "2.2.2"
 #endif
 
 struct spd;

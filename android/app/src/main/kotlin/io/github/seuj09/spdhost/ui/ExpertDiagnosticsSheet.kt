@@ -21,6 +21,7 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Usb
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -44,6 +45,8 @@ import io.github.seuj09.spdhost.usb.DeviceInfo
 import io.github.seuj09.spdhost.usb.RootProbeState
 import io.github.seuj09.spdhost.usb.RootStatus
 import io.github.seuj09.spdhost.usb.RootUsbDevice
+import io.github.seuj09.spdhost.usb.ShizukuState
+import io.github.seuj09.spdhost.usb.ShizukuStatus
 import io.github.seuj09.spdhost.usb.UsbState
 import io.github.seuj09.spdhost.usb.device
 import java.text.SimpleDateFormat
@@ -54,12 +57,15 @@ import java.util.Locale
 @Composable
 fun ExpertDiagnosticsSheet(
     root: RootStatus,
+    shizuku: ShizukuStatus,
     usb: UsbState,
     options: SessionOptions,
     core: CoreProbe?,
     loaders: LoaderState,
     engineRunning: Boolean,
     onProbeRoot: () -> Unit,
+    onProbeShizuku: () -> Unit,
+    onRequestShizukuPermission: () -> Unit,
     onScanRootUsb: () -> Unit,
     onRescanNoRootUsb: () -> Unit,
     onProbeNandId: () -> Unit,
@@ -83,6 +89,32 @@ fun ExpertDiagnosticsSheet(
         RootProbeState.PROBING -> sem.info
         RootProbeState.UNAVAILABLE -> sem.warning
         RootProbeState.UNKNOWN -> null
+    }
+
+    val shizukuPillLabel = when (shizuku.state) {
+        ShizukuState.READY -> "Ready"
+        ShizukuState.PERMISSION_REQUIRED -> "Permission Needed"
+        ShizukuState.STOPPED -> "Stopped"
+        ShizukuState.NOT_INSTALLED -> "Not Installed"
+        ShizukuState.UNAVAILABLE -> "Unavailable"
+        ShizukuState.UNKNOWN -> "Not Probed"
+    }
+    val shizukuPillAccent = when (shizuku.state) {
+        ShizukuState.READY -> sem.success
+        ShizukuState.PERMISSION_REQUIRED -> sem.info
+        ShizukuState.STOPPED, ShizukuState.NOT_INSTALLED, ShizukuState.UNAVAILABLE -> sem.warning
+        ShizukuState.UNKNOWN -> null
+    }
+    val shizukuBackendText = when (val uid = shizuku.uid) {
+        0 -> "Root · uid 0"
+        2000 -> "ADB shell · uid 2000"
+        null -> when (shizuku.state) {
+            ShizukuState.NOT_INSTALLED -> "Shizuku app not installed"
+            ShizukuState.STOPPED -> "service not running"
+            ShizukuState.UNKNOWN -> "not probed"
+            else -> "unavailable"
+        }
+        else -> "uid $uid"
     }
 
     ModalBottomSheet(
@@ -215,7 +247,75 @@ fun ExpertDiagnosticsSheet(
                 }
             }
 
-            // 2. Live USB Bus Inspector
+            // 2. Shizuku Bridge Health
+            GlassCard(shape = shapes.inner, contentPadding = 12.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.VerifiedUser,
+                            contentDescription = null,
+                            tint = shizukuPillAccent ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        GlassSectionLabel("Shizuku Bridge Health")
+                    }
+                    GlassPill(accent = shizukuPillAccent) {
+                        Text(
+                            text = shizukuPillLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = shizukuPillAccent ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+
+                Mono(
+                    buildString {
+                        appendLine("state     ${shizuku.state.name.lowercase(Locale.US)}")
+                        appendLine("backend   $shizukuBackendText")
+                        appendLine("binder    ${shizuku.binderVersion?.let { "v$it" } ?: "not connected"}")
+                        shizuku.lastGrantSummary?.takeIf { it.isNotBlank() }?.let {
+                            appendLine("grant     $it")
+                        }
+                        shizuku.error?.takeIf { it.isNotBlank() }?.let {
+                            appendLine("error     $it")
+                        }
+                    }.trimEnd(),
+                )
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    GlassOutlinedButton(
+                        onClick = onProbeShizuku,
+                        enabled = !engineRunning,
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text("Check Shizuku")
+                    }
+                    if (shizuku.state == ShizukuState.PERMISSION_REQUIRED) {
+                        GlassButton(
+                            onClick = onRequestShizukuPermission,
+                            enabled = !engineRunning,
+                        ) {
+                            Text("Grant Permission", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            // 3. Live USB Bus Inspector
             GlassCard(shape = shapes.inner, contentPadding = 12.dp) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),

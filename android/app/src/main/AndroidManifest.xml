@@ -5,6 +5,11 @@
     <!-- The app is useless without USB host mode (OTG). -->
     <uses-feature android:name="android.hardware.usb.host" android:required="true" />
 
+    <!-- Package visibility for optional Shizuku bridge (Android 11+). -->
+    <queries>
+        <package android:name="moe.shizuku.privileged.api" />
+    </queries>
+
     <!-- Optional network permissions for automatic GitHub Release update checks
          and user-initiated online FDL pack downloads (HTTPS-only; app remains
          100% functional offline). -->
@@ -63,5 +68,14 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice|dataSync|shortService"
             tools:ignore="ForegroundServicePermission" />
+
+        <!-- Optional Shizuku IPC binder provider (receives binder only if Shizuku is active). -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
     </application>
 </manifest>
