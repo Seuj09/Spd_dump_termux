@@ -3,6 +3,7 @@ package io.github.seuj09.spdhost.ui
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -14,7 +15,6 @@ import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,7 +37,14 @@ fun ChangelogDialog(
     onDismiss: (neverShowAgain: Boolean) -> Unit,
 ) {
     val sem = LocalSpdhostColors.current
+    val style = LocalUiStyle.current
+    val exp = LocalExpressiveColors.current
     val shapes = LocalGlassShapes.current
+    val dividerColor = if (style == UiStyle.MINIMAL_OBSIDIAN) {
+        exp.surfaceBorder
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+    }
     var showAll by rememberSaveable { mutableStateOf(showAllInitially) }
     var neverShowAgain by rememberSaveable { mutableStateOf(neverShowCheckedInitially) }
     val latest = AppChangelog.latest()
@@ -84,13 +91,16 @@ fun ChangelogDialog(
                 }
             }
             if (AppChangelog.releases.size > 1) {
-                TextButton(onClick = { showAll = !showAll }) {
-                    Text(if (showAll) "Latest" else "History")
+                GlassOutlinedButton(
+                    onClick = { showAll = !showAll },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Text(if (showAll) "Latest" else "History", style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+        HorizontalDivider(color = dividerColor)
 
         Column(
             modifier = Modifier
@@ -101,7 +111,7 @@ fun ChangelogDialog(
         ) {
             shown.forEachIndexed { idx, rel ->
                 if (idx > 0) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                    HorizontalDivider(color = dividerColor.copy(alpha = if (style == UiStyle.MINIMAL_OBSIDIAN) 1f else 0.75f))
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (showAll) {

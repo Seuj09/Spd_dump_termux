@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -37,7 +38,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -99,6 +99,8 @@ fun LogsSheet(
     val ctx = LocalContext.current
     val focusManager = LocalFocusManager.current
     val sem = LocalSpdhostColors.current
+    val style = LocalUiStyle.current
+    val exp = LocalExpressiveColors.current
     val shapes = LocalGlassShapes.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var filter by rememberSaveable { mutableStateOf(LogFilter.ALL) }
@@ -195,6 +197,7 @@ fun LogsSheet(
         sheetState = sheetState,
         shape = shapes.sheet,
         containerColor = glassSheetContainerColor(),
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Column(
             modifier = Modifier
@@ -209,8 +212,12 @@ fun LogsSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Session & USB Logs", style = MaterialTheme.typography.titleLarge)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Session & USB Logs",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
                     val summaryLine = buildString {
                         append("${UserMessages.plural(filteredLines.size, "line")} shown")
                         if (totalRawCount > allLines.size) append(" (${allLines.size} of $totalRawCount)")
@@ -226,7 +233,12 @@ fun LogsSheet(
                         },
                     )
                 }
-                TextButton(onClick = onDismiss) { Text("Done") }
+                GlassOutlinedButton(
+                    onClick = onDismiss,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+                ) {
+                    Text("Done", style = MaterialTheme.typography.labelLarge)
+                }
             }
 
             FlowRow(
@@ -276,9 +288,14 @@ fun LogsSheet(
             )
 
             Surface(
-                color = sem.monoSurface,
+                color = if (style == UiStyle.MINIMAL_OBSIDIAN) exp.canvas else sem.monoSurface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 shape = shapes.inner,
-                border = glassSpecularBorder(),
+                border = if (style == UiStyle.MINIMAL_OBSIDIAN) {
+                    BorderStroke(1.dp, exp.surfaceBorder)
+                } else {
+                    BorderStroke(1.dp, sem.monoBorder.copy(alpha = 0.55f))
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 170.dp, max = 340.dp),
@@ -319,7 +336,9 @@ fun LogsSheet(
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            HorizontalDivider(
+                color = if (style == UiStyle.MINIMAL_OBSIDIAN) exp.surfaceBorder else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+            )
 
             val btnPad = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
             FlowRow(

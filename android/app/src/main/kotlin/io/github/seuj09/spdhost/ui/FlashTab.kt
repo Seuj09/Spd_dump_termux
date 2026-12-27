@@ -6,6 +6,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -90,7 +91,7 @@ import java.util.Date
 import java.util.Locale
 
 private const val MAX_VISIBLE_PARTS = 40
-private val FLASH_PANELS = listOf("Flash", "System", "Danger")
+private val FLASH_PANELS = listOf("Write", "System", "Danger")
 
 private fun stemFromFilename(name: String): String =
     name.substringAfterLast('/')
@@ -117,6 +118,8 @@ fun FlashTab(
     modifier: Modifier = Modifier,
 ) {
     val sem = LocalSpdhostColors.current
+    val exp = LocalExpressiveColors.current
+    val uiStyle = LocalUiStyle.current
     val shapes = LocalGlassShapes.current
     val density = LocalUiDensity.current
     val motion = LocalMotionConfig.current
@@ -310,9 +313,34 @@ fun FlashTab(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(density.sectionGap),
     ) {
+        // Bold display header
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Flash",
+                style = MaterialTheme.typography.displaySmall,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            if (table != null) {
+                GlassPill(accent = if (uiStyle == UiStyle.MINIMAL_OBSIDIAN) exp.emerald else sem.success) {
+                    Text(
+                        text = UserMessages.plural(table.rows.size, "part"),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+
         // 1. Top priority unlock restore alert
         GlassReveal(visible = unlock.needsRestore) {
             GlassBanner(accent = sem.danger) {
@@ -579,7 +607,7 @@ fun FlashTab(
                                 Surface(
                                     color = sem.monoSurface,
                                     shape = shapes.inner,
-                                    border = glassSpecularBorder(),
+                                    border = BorderStroke(1.dp, exp.surfaceBorder),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -739,17 +767,13 @@ fun FlashTab(
                                 .height(IntrinsicSize.Max),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            BentoActionTile(
+                            BentoActionCard(
                                 title = "Reboot System",
-                                subtitle = if (isRootMode || isLiveUsb) "Boot into Android" else "Arm: reboot Android",
-                                icon = Icons.Rounded.RestartAlt,
-                                accent = sem.success,
+                                subtitle = if (isRootMode || isLiveUsb) "boot android" else "arm · reboot",
+                                containerColor = if (uiStyle == UiStyle.EXPRESSIVE) exp.hero else exp.surface,
+                                contentColor = exp.onHero,
+                                icon = if (uiStyle == UiStyle.EXPRESSIVE) Icons.Rounded.RestartAlt else null,
                                 enabled = !busy && loaders.hasActiveLoader,
-                                badge = when {
-                                    isRootMode -> "Root"
-                                    isLiveUsb -> "Live"
-                                    else -> "Arm"
-                                },
                                 onClick = {
                                     onRunReadOnly("Reboot to system") { l, _ ->
                                         SessionArgs.powerControl(l, SessionArgs.Ending.RESET, options)
@@ -759,17 +783,13 @@ fun FlashTab(
                                     .weight(1f)
                                     .fillMaxHeight(),
                             )
-                            BentoActionTile(
+                            BentoActionCard(
                                 title = "Power Off",
-                                subtitle = if (isRootMode || isLiveUsb) "Shut down device" else "Arm: power off",
-                                icon = Icons.Rounded.PowerSettingsNew,
-                                accent = sem.info,
+                                subtitle = if (isRootMode || isLiveUsb) "shut down" else "arm · power off",
+                                containerColor = if (uiStyle == UiStyle.EXPRESSIVE) exp.bentoPing else exp.surface,
+                                contentColor = if (uiStyle == UiStyle.EXPRESSIVE) exp.onBentoPing else exp.onHero,
+                                icon = if (uiStyle == UiStyle.EXPRESSIVE) Icons.Rounded.PowerSettingsNew else null,
                                 enabled = !busy && loaders.hasActiveLoader,
-                                badge = when {
-                                    isRootMode -> "Root"
-                                    isLiveUsb -> "Live"
-                                    else -> "Arm"
-                                },
                                 onClick = {
                                     onRunReadOnly("Power off") { l, _ ->
                                         SessionArgs.powerControl(l, SessionArgs.Ending.POWER_OFF, options)
@@ -901,9 +921,9 @@ fun FlashTab(
                                     dumps.miscBackups.forEach { backup ->
                                         val badgeColor = if (backup.verified) sem.success else sem.warning
                                         Surface(
-                                            color = sem.monoSurface.copy(alpha = 0.78f),
+                                            color = sem.monoSurface,
                                             shape = shapes.inner,
-                                            border = glassSpecularBorder(accent = badgeColor),
+                                            border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.42f)),
                                             modifier = Modifier.fillMaxWidth(),
                                         ) {
                                             Column(
@@ -1206,14 +1226,15 @@ fun FlashTab(
                 else -> {
                     // ==================== PANEL 2: DANGER ====================
                     Column(verticalArrangement = Arrangement.spacedBy(density.sectionGap)) {
-                        // Bootloader Unlock Wizard hero tile
-                        BentoActionTile(
+                        // Bootloader Unlock Wizard hero card
+                        BentoActionCard(
                             title = "Bootloader Unlock Wizard",
                             subtitle = unlock.lockStatus?.summary
-                                ?: "Check lock status & run 6-step unlock / splloader restore",
+                                ?: "6-step unlock & splloader restore",
+                            containerColor = if (uiStyle == UiStyle.EXPRESSIVE) exp.dangerHero else exp.surface,
+                            contentColor = if (uiStyle == UiStyle.EXPRESSIVE) exp.onDangerHero else exp.onHero,
                             icon = Icons.Rounded.LockOpen,
-                            accent = sem.danger,
-                            badge = if (unlock.needsRestore) "Restore needed" else unlock.stage.label,
+                            trailingTag = if (unlock.needsRestore) "restore" else unlock.stage.label.lowercase(Locale.US),
                             onClick = onOpenUnlockWizard,
                             modifier = Modifier.fillMaxWidth(),
                         )

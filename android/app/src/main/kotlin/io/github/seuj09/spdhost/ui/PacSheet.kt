@@ -2,6 +2,7 @@ package io.github.seuj09.spdhost.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -73,6 +74,8 @@ fun PacSheet(
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val sem = LocalSpdhostColors.current
+    val style = LocalUiStyle.current
+    val exp = LocalExpressiveColors.current
     val shapes = LocalGlassShapes.current
     val ui by runner.state.collectAsStateWithLifecycle()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -119,6 +122,7 @@ fun PacSheet(
         sheetState = sheetState,
         shape = shapes.sheet,
         containerColor = glassSheetContainerColor(),
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Column(
             modifier = Modifier
@@ -192,7 +196,12 @@ fun PacSheet(
             }
 
             if (ui.busy) {
-                Text(ui.status ?: "Working…", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Text(
+                    ui.status ?: "Working…",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             }
 
@@ -208,7 +217,11 @@ fun PacSheet(
 
             ui.info?.let { info ->
                 GlassCard(shape = shapes.inner, contentPadding = 12.dp) {
-                    Text(ui.displayName ?: "firmware.pac", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        ui.displayName ?: "firmware.pac",
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
                     Mono(
                         buildString {
                             if (info.product.isNotBlank()) appendLine("product   ${info.product}")
@@ -325,7 +338,9 @@ fun PacSheet(
                     }
                 }
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                HorizontalDivider(
+                    color = if (style == UiStyle.MINIMAL_OBSIDIAN) exp.surfaceBorder else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                )
 
                 GlassSectionLabel("ENTRIES (${extractable.size})")
 
@@ -380,9 +395,10 @@ fun PacSheet(
                 }
 
                 Surface(
-                    color = sem.monoSurface.copy(alpha = 0.72f),
+                    color = if (style == UiStyle.MINIMAL_OBSIDIAN) exp.canvas else sem.monoSurface,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     shape = shapes.inner,
-                    border = glassSpecularBorder(),
+                    border = if (style == UiStyle.MINIMAL_OBSIDIAN) BorderStroke(1.dp, exp.surfaceBorder) else null,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(modifier = Modifier.padding(6.dp)) {
@@ -407,7 +423,12 @@ fun PacSheet(
                                         },
                                     )
                                     Column(Modifier.weight(1f)) {
-                                        Text(e.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                        Text(
+                                            e.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
                                         Text(
                                             buildString {
                                                 append(e.id)

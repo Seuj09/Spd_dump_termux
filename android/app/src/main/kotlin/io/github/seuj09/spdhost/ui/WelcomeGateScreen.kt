@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Warning
@@ -68,6 +67,9 @@ fun WelcomeGateScreen(
     onAccept: () -> Unit,
 ) {
     val sem = LocalSpdhostColors.current
+    val style = LocalUiStyle.current
+    val exp = LocalExpressiveColors.current
+    val shapes = LocalGlassShapes.current
     var acknowledged by rememberSaveable { mutableStateOf(reviewMode) }
 
     SpdhostBackdrop {
@@ -91,7 +93,7 @@ fun WelcomeGateScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    BrandLogo(size = 44.dp, showGlow = true)
+                    BrandLogo(size = 44.dp, showGlow = false)
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = if (reviewMode) "Guide & Warning" else "Welcome to spdhost",
@@ -120,10 +122,16 @@ fun WelcomeGateScreen(
                 GlassCard {
                     Text(
                         text = "Quick start",
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    HorizontalDivider(
+                        color = if (style == UiStyle.MINIMAL_OBSIDIAN) {
+                            exp.surfaceBorder
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                        },
+                    )
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         QUICK_STEPS.forEach { step ->
                             Row(
@@ -133,15 +141,26 @@ fun WelcomeGateScreen(
                                 Box(
                                     modifier = Modifier
                                         .padding(top = 2.dp)
-                                        .size(26.dp)
-                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), CircleShape),
+                                        .size(28.dp)
+                                        .background(
+                                            color = if (style == UiStyle.MINIMAL_OBSIDIAN) {
+                                                exp.navActivePill
+                                            } else {
+                                                MaterialTheme.colorScheme.primaryContainer
+                                            },
+                                            shape = CircleShape,
+                                        ),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
                                         text = step.number,
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary,
+                                        color = if (style == UiStyle.MINIMAL_OBSIDIAN) {
+                                            exp.navActiveText
+                                        } else {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        },
                                     )
                                 }
                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -176,7 +195,7 @@ fun WelcomeGateScreen(
                         )
                         Text(
                             text = "Safety warning",
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.titleLarge,
                             color = sem.warning,
                         )
                     }
@@ -204,7 +223,7 @@ fun WelcomeGateScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(shapes.inner)
                             .clickable { acknowledged = !acknowledged }
                             .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,

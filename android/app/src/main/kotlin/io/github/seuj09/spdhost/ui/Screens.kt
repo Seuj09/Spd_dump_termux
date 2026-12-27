@@ -14,6 +14,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,16 +29,17 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CellTower
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -47,15 +49,10 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Fingerprint
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SimCard
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Storage
@@ -64,7 +61,6 @@ import androidx.compose.material.icons.rounded.TableRows
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.UploadFile
-import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.HorizontalDivider
@@ -90,6 +86,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -98,6 +95,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -132,11 +130,11 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
 
-private enum class AppTab(val label: String, val icon: ImageVector) {
-    DEVICE("Device", Icons.Rounded.Usb),
-    FLASH("Flash", Icons.Rounded.Bolt),
-    DUMPS("Dumps", Icons.Rounded.Folder),
-    SETTINGS("Settings", Icons.Rounded.Settings),
+private enum class AppTab(val label: String) {
+    DEVICE("Device"),
+    FLASH("Flash"),
+    DUMPS("Dumps"),
+    SETTINGS("Settings"),
 }
 
 private const val DUMP_PART_LIMIT = 40
@@ -173,8 +171,6 @@ fun AppRoot(
 ) {
     val ctx = LocalContext.current
     val sem = LocalSpdhostColors.current
-    val isAmoled = LocalIsAmoled.current
-    val glass = LocalLiquidGlass.current
     val motion = LocalMotionConfig.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -610,62 +606,42 @@ fun AppRoot(
             containerColor = Color.Transparent,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
-                Column {
-                    GlassTopBar(
-                        title = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                BrandLogo(size = 26.dp)
-                                Text(
-                                    text = "spdhost",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                                UsbBadge(usb = usb, isRootMode = isRootMode, root = root)
-                            }
-                        },
-                        actions = {
-                            IconButton(onClick = { showLogs = true }, modifier = Modifier.size(38.dp)) {
-                                Box {
-                                    Icon(
-                                        Icons.Rounded.Terminal,
-                                        contentDescription = "Logs",
-                                        tint = MaterialTheme.colorScheme.onSurface,
-                                    )
-                                    if (engine.running || engine.refusal != null) {
-                                        PulsingStatusDot(
-                                            color = if (engine.running) sem.info else sem.danger,
-                                            pulsing = engine.running,
-                                            size = 7.dp,
-                                            modifier = Modifier.align(Alignment.TopEnd),
-                                        )
-                                    }
-                                }
-                            }
-                            IconButton(onClick = { showOptions = true }, modifier = Modifier.size(38.dp)) {
-                                Icon(
-                                    Icons.Rounded.Tune,
-                                    contentDescription = "Session Options",
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                )
-                            }
-                        },
-                    )
-                    if (!glass && isAmoled) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    }
-                }
+                GlassTopBar(
+                    title = {
+                        Text(
+                            text = "spdhost",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    },
+                    actions = {
+                        UsbBadge(usb = usb, isRootMode = isRootMode, root = root)
+                        TopBarIconPill(
+                            icon = Icons.Rounded.Terminal,
+                            contentDescription = "Logs",
+                            dotColor = when {
+                                engine.running -> sem.info
+                                engine.refusal != null -> sem.danger
+                                else -> null
+                            },
+                            dotPulsing = engine.running,
+                            onClick = { showLogs = true },
+                        )
+                        TopBarIconPill(
+                            icon = Icons.Rounded.Tune,
+                            contentDescription = "Session Options",
+                            onClick = { showOptions = true },
+                        )
+                    },
+                )
             },
             bottomBar = {
                 GlassFloatingNavBar(
                     items = AppTab.entries.map {
                         NavDockItem(
                             label = it.label,
-                            icon = it.icon,
                             badge = it == AppTab.SETTINGS && updates.hasAppUpdate,
                         )
                     },
@@ -896,42 +872,106 @@ fun AppRoot(
 }
 
 @Composable
+private fun TopBarIconPill(
+    icon: ImageVector,
+    contentDescription: String,
+    dotColor: Color? = null,
+    dotPulsing: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val exp = LocalExpressiveColors.current
+    val uiStyle = LocalUiStyle.current
+    Surface(
+        shape = CircleShape,
+        color = exp.surface,
+        border = if (uiStyle == UiStyle.MINIMAL_OBSIDIAN) {
+            BorderStroke(1.dp, exp.surfaceBorder)
+        } else {
+            null
+        },
+        modifier = Modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(18.dp),
+            )
+            if (dotColor != null) {
+                PulsingStatusDot(
+                    color = dotColor,
+                    pulsing = dotPulsing,
+                    size = 6.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 3.dp, end = 3.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun UsbBadge(
     usb: UsbState,
     isRootMode: Boolean = false,
     root: RootStatus = RootStatus(),
 ) {
     val sem = LocalSpdhostColors.current
+    val exp = LocalExpressiveColors.current
+    val uiStyle = LocalUiStyle.current
     val (label, dot, pulsing) = if (isRootMode) {
         when (root.state) {
-            RootProbeState.AVAILABLE -> Triple("Root OK", sem.success, true)
-            RootProbeState.PROBING -> Triple("Root…", sem.info, true)
-            RootProbeState.UNAVAILABLE -> Triple("No Root", sem.warning, false)
-            RootProbeState.UNKNOWN -> Triple<String, Color?, Boolean>("Root", null, false)
+            RootProbeState.AVAILABLE -> Triple("root ok", if (uiStyle == UiStyle.MINIMAL_OBSIDIAN) exp.emerald else sem.success, true)
+            RootProbeState.PROBING -> Triple("root…", sem.info, true)
+            RootProbeState.UNAVAILABLE -> Triple("no root", sem.warning, false)
+            RootProbeState.UNKNOWN -> Triple<String, Color?, Boolean>("root", null, false)
         }
     } else {
         when (usb) {
-            is UsbState.Opened -> Triple("USB OK", sem.success, true)
-            is UsbState.Multiple, is UsbState.Denied, is UsbState.OpenFailed -> Triple("USB ERR", sem.danger, false)
-            is UsbState.PermissionRequested, is UsbState.Granted, is UsbState.Found -> Triple("USB…", sem.info, true)
-            is UsbState.Unsupported, is UsbState.Detached -> Triple("USB !", sem.warning, false)
-            UsbState.NoDevice -> Triple<String, Color?, Boolean>("No USB", null, false)
+            is UsbState.Opened -> Triple("usb ok", if (uiStyle == UiStyle.MINIMAL_OBSIDIAN) exp.emerald else sem.success, true)
+            is UsbState.Multiple, is UsbState.Denied, is UsbState.OpenFailed -> Triple("usb err", sem.danger, false)
+            is UsbState.PermissionRequested, is UsbState.Granted, is UsbState.Found -> Triple("usb…", sem.info, true)
+            is UsbState.Unsupported, is UsbState.Detached -> Triple("usb !", sem.warning, false)
+            UsbState.NoDevice -> Triple<String, Color?, Boolean>("no usb", null, false)
         }
     }
-    GlassPill(accent = dot) {
+    val bg = when {
+        dot != null -> dot.copy(alpha = 0.16f)
+        else -> exp.surface
+    }
+    val border = when {
+        uiStyle == UiStyle.MINIMAL_OBSIDIAN ->
+            BorderStroke(1.dp, dot?.copy(alpha = 0.45f) ?: exp.surfaceBorder)
+        dot != null -> BorderStroke(1.dp, dot.copy(alpha = 0.30f))
+        else -> null
+    }
+    Surface(
+        shape = CircleShape,
+        color = bg,
+        border = border,
+    ) {
         Row(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            PulsingStatusDot(
-                color = dot ?: MaterialTheme.colorScheme.onSurfaceVariant,
-                pulsing = pulsing,
-                size = 6.dp,
-            )
+            if (dot != null) {
+                PulsingStatusDot(
+                    color = dot,
+                    pulsing = pulsing,
+                    size = 6.dp,
+                )
+            }
             Text(
                 text = label,
-                color = dot ?: MaterialTheme.colorScheme.onSurface,
-                fontSize = 11.sp,
+                color = dot ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 softWrap = false,
@@ -946,6 +986,32 @@ private fun formatEta(sec: Long): String = when {
     else -> "~${sec / 3600}h ${(sec % 3600) / 60}m"
 }
 
+private fun computeBromPipelineStage(
+    usb: UsbState,
+    isRootMode: Boolean,
+    root: RootStatus,
+    engine: EngineState,
+    lastSessionStopped: Boolean,
+): Pair<Int, Boolean> {
+    val v = engine.view
+    val stageStr = v.stage?.lowercase(Locale.US).orEmpty()
+    val hasErr = (engine.refusal != null && engine.lastRc == null) ||
+        (engine.lastRc != null && engine.lastRc != 0 && !lastSessionStopped) ||
+        (!isRootMode && (usb is UsbState.Multiple || usb is UsbState.Denied || usb is UsbState.OpenFailed)) ||
+        (isRootMode && root.state == RootProbeState.UNAVAILABLE)
+    val stage = when {
+        v.dumpResult != null || v.otherOp != null || v.files.isNotEmpty() || v.preflight != null ||
+            v.progressState != null || stageStr.contains("ready") || stageStr.contains("exec") ||
+            stageStr.contains("dump") || stageStr.contains("write") || stageStr.contains("part") -> 3
+        stageStr.contains("fdl2") || stageStr.contains("2") -> 2
+        stageStr.contains("fdl1") || stageStr.contains("fdl") || stageStr.contains("1") -> 1
+        v.hello != null || engine.running -> 0
+        else -> 0
+    }
+    return stage to hasErr
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DeviceDumpTab(
     app: SpdhostApp,
@@ -979,422 +1045,80 @@ private fun DeviceDumpTab(
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val sem = LocalSpdhostColors.current
     val density = LocalUiDensity.current
+    val isRootMode = options.transportMode == TransportMode.ROOT_DIRECT
+    var showLoaderPicker by rememberSaveable { mutableStateOf(false) }
+
+    val triggerDownloadOnline: () -> Unit = {
+        val rel = updates.latest
+        val sha = updates.remoteFdlSha256
+        when {
+            !updates.isOnline -> onNotify("Offline — use Offline ZIP (SAF) or connect to internet")
+            rel != null && rel.fdlPackUrl != null && sha != null -> {
+                app.loaders.importOnline(rel, sha)
+                onNotify("Downloading online FDL pack (${rel.tagName})…")
+            }
+            else -> {
+                app.updates.checkNow()
+                onNotify("Checking latest GitHub Release for FDL pack…")
+            }
+        }
+    }
+
+    if (showLoaderPicker) {
+        QuickLoaderPickerDialog(
+            s = loaders,
+            updates = updates,
+            onPick = { pair ->
+                app.loaders.pick(pair)
+                showLoaderPicker = false
+            },
+            onSelectCustom = { useCustom ->
+                app.loaders.selectCustom(useCustom)
+                showLoaderPicker = false
+            },
+            onImport = {
+                showLoaderPicker = false
+                onImport()
+            },
+            onDownloadOnline = {
+                showLoaderPicker = false
+                triggerDownloadOnline()
+            },
+            onOpenCustom = {
+                showLoaderPicker = false
+                onOpenCustomLoader()
+            },
+            onDismiss = { showLoaderPicker = false },
+        )
+    }
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(density.sectionGap),
     ) {
-        HeroHardwareCard(
-            usb = usb,
-            root = root,
-            shizuku = shizuku,
-            broker = app.broker,
-            engine = engine,
-            dumps = dumps,
-            lastSessionStopped = lastSessionStopped,
-            core = core,
-            loaders = loaders,
-            options = options,
-            onSelectTransport = onSelectTransport,
-            onProbeRoot = onProbeRoot,
-            onProbeShizuku = onProbeShizuku,
-            onRequestShizukuPermission = onRequestShizukuPermission,
-            onScanRootUsb = onScanRootUsb,
-            onOpenDiagnostics = onOpenDiagnostics,
-            onStop = onStop,
-            onRetryCore = app::probeCore,
-            onOpenOptions = onOpenOptions,
-            onClearRefusal = app.engine::clearRefusal,
-        )
-
-        QuickActionsBentoGrid(
-            usb = usb,
-            core = core,
-            engine = engine,
-            loaders = loaders,
-            dumps = dumps,
-            options = options,
-            onRunOrArm = onRunOrArm,
-            onRunDirect = onRunDirect,
-        )
-
-        LoaderCard(
-            s = loaders,
-            updates = updates,
-            onImport = onImport,
-            onDownloadOnline = {
-                val rel = updates.latest
-                val sha = updates.remoteFdlSha256
-                when {
-                    !updates.isOnline -> onNotify("Offline — use Offline ZIP (SAF) or connect to internet")
-                    rel != null && rel.fdlPackUrl != null && sha != null -> {
-                        app.loaders.importOnline(rel, sha)
-                        onNotify("Downloading online FDL pack (${rel.tagName})…")
-                    }
-                    else -> {
-                        app.updates.checkNow()
-                        onNotify("Checking latest GitHub Release for FDL pack…")
-                    }
-                }
-            },
-            onCheckOnline = app.updates::checkNow,
-            onPick = app.loaders::pick,
-            onOpenCustom = onOpenCustomLoader,
-            onSelectCustom = app.loaders::selectCustom,
-            onNotify = onNotify,
-        )
-
-        DumpCard(
-            app = app,
-            d = dumps,
-            e = engine,
-            usb = usb,
-            core = core,
-            loaders = loaders,
-            options = options,
-            selectedParts = selectedParts,
-            onTogglePart = onTogglePart,
-            onSelectedPartsChange = onSelectedPartsChange,
-            onDumpSelected = onDumpSelected,
-            onOpenFullTable = onOpenFullTable,
-            onRunOrArm = onRunOrArm,
-        )
-    }
-}
-
-@Composable
-private fun headline(s: UsbState): Pair<String, Color> {
-    val sem = LocalSpdhostColors.current
-    return when (s) {
-        UsbState.NoDevice -> "No device — plug BROM (1782:4d00) or Arm an action" to MaterialTheme.colorScheme.onSurfaceVariant
-        is UsbState.Multiple -> "Refused: ${s.devices.size} Spreadtrum (1782) devices attached. Unplug all but one." to sem.danger
-        is UsbState.Unsupported -> "Spreadtrum device ${s.device.vidPid} is not in BROM mode (4d00). Not opened." to sem.warning
-        is UsbState.Found -> "Device found — grant USB permission" to sem.info
-        is UsbState.PermissionRequested -> "Permission requested — answer the dialog or retry Grant USB" to sem.info
-        is UsbState.Granted -> "Permission granted — ready to open" to sem.success
-        is UsbState.Denied -> "USB permission denied" to sem.danger
-        is UsbState.Opened -> "Connected ${s.device.vidPid} (fd ${s.fd})" to sem.success
-        is UsbState.OpenFailed -> "Open failed: ${s.reason}" to sem.danger
-        is UsbState.Detached -> "USB device detached" to sem.warning
-    }
-}
-
-/**
- * Hero Hardware Status Card: live USB headline + actions, active loader &
- * expandable core status strip, overrides callout, and live session progress.
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun HeroHardwareCard(
-    usb: UsbState,
-    root: RootStatus,
-    shizuku: ShizukuStatus,
-    broker: UsbBroker,
-    engine: EngineState,
-    dumps: DumpState,
-    lastSessionStopped: Boolean,
-    core: CoreProbe?,
-    loaders: LoaderState,
-    options: SessionOptions,
-    onSelectTransport: (TransportMode) -> Unit,
-    onProbeRoot: () -> Unit,
-    onProbeShizuku: () -> Unit,
-    onRequestShizukuPermission: () -> Unit,
-    onScanRootUsb: () -> Unit,
-    onOpenDiagnostics: () -> Unit,
-    onStop: () -> Unit,
-    onRetryCore: () -> Unit,
-    onOpenOptions: () -> Unit,
-    onClearRefusal: () -> Unit,
-) {
-    val sem = LocalSpdhostColors.current
-    val glass = LocalLiquidGlass.current
-    val isDark = LocalIsDarkTheme.current
-    val shapes = LocalGlassShapes.current
-    var showDetails by rememberSaveable { mutableStateOf(false) }
-    var showCoreDetails by rememberSaveable { mutableStateOf(false) }
-
-    val isRootMode = options.transportMode == TransportMode.ROOT_DIRECT
-    val activeSlot = engine.view.activeSlot ?: dumps.activeSlot
-    val gate = EngineGate.refusal(core?.caps, BuildConfig.GIT_SHA)
-    val rootBromDev = root.devices.firstOrNull { it.isBrom }
-    val rootDiagDev = root.devices.firstOrNull { it.isDiag }
-    val rootHighlightDev = rootBromDev ?: rootDiagDev
-
-    val (usbText, usbColor) = if (isRootMode) {
-        when (root.state) {
-            RootProbeState.AVAILABLE -> {
-                val prov = root.suProvider ?: "su"
-                val devHint = when {
-                    rootBromDev != null -> "BROM ${rootBromDev.vidPid} ready"
-                    rootDiagDev != null -> "Diag ${rootDiagDev.vidPid} detected"
-                    root.lastScanMs > 0L -> "${root.devices.size} USB device(s) on bus"
-                    else -> "direct /dev/bus/usb (--wait ${options.rootWaitSec}s)"
-                }
-                "$prov ready · $devHint" to sem.success
-            }
-            RootProbeState.PROBING -> "Probing su & SELinux core execution…" to sem.info
-            RootProbeState.UNAVAILABLE -> (root.error ?: "Root access denied or su unavailable") to sem.warning
-            RootProbeState.UNKNOWN -> "Root Direct USB selected — tap Probe Root" to MaterialTheme.colorScheme.onSurfaceVariant
-        }
-    } else {
-        headline(usb)
-    }
-
-    val (usbTag, usbAccent, usbPulsing) = if (isRootMode) {
-        when (root.state) {
-            RootProbeState.AVAILABLE -> Triple("ROOT USB READY", sem.success, true)
-            RootProbeState.PROBING -> Triple("PROBING ROOT", sem.info, true)
-            RootProbeState.UNAVAILABLE -> Triple("ROOT UNAVAILABLE", sem.warning, false)
-            RootProbeState.UNKNOWN -> Triple("ROOT STANDBY", MaterialTheme.colorScheme.primary, false)
-        }
-    } else {
-        when (usb) {
-            is UsbState.Opened -> Triple("BROM ONLINE", sem.success, true)
-            is UsbState.Multiple, is UsbState.Denied, is UsbState.OpenFailed -> Triple("USB ERROR", sem.danger, false)
-            is UsbState.Found, is UsbState.PermissionRequested, is UsbState.Granted -> Triple("USB HANDSHAKE", sem.info, true)
-            is UsbState.Unsupported, is UsbState.Detached -> Triple("USB WARNING", sem.warning, false)
-            UsbState.NoDevice -> Triple("STANDBY", MaterialTheme.colorScheme.primary, false)
-        }
-    }
-    val statusAccent = if (engine.running) sem.info else usbAccent
-
-    val heroAccent = when {
-        engine.running -> sem.info
-        engine.refusal != null && engine.lastRc == null -> sem.danger
-        engine.lastRc != null && engine.lastRc != 0 && !lastSessionStopped -> sem.danger
-        isRootMode -> when (root.state) {
-            RootProbeState.AVAILABLE -> sem.success
-            RootProbeState.PROBING -> sem.info
-            RootProbeState.UNAVAILABLE -> sem.warning
-            RootProbeState.UNKNOWN -> null
-        }
-        usb is UsbState.Multiple || usb is UsbState.Denied || usb is UsbState.OpenFailed -> sem.danger
-        usb is UsbState.Opened -> sem.success
-        usb is UsbState.Found || usb is UsbState.PermissionRequested || usb is UsbState.Granted -> sem.info
-        usb is UsbState.Unsupported || usb is UsbState.Detached -> sem.warning
-        else -> null
-    }
-
-    GlassCard(accent = heroAccent) {
-        // Unified No-Root / Shizuku / Root USB transport toggle
+        // 3-way pill segmented transport bar: No-Root | Shizuku | Root USB
         GlassSegmentedControl(
             items = listOf("No-Root", "Shizuku", "Root USB"),
             selectedIndex = options.transportMode.ordinal,
             onSelect = { idx -> onSelectTransport(TransportMode.entries[idx]) },
         )
 
-        // Inline Shizuku bridge status strip when Shizuku transport mode is active
+        // Compact inline Shizuku bridge status / Grant strip when Shizuku mode is selected
         if (options.transportMode == TransportMode.SHIZUKU) {
-            val compactShizukuBtn = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-            when (shizuku.state) {
-                ShizukuState.READY -> {
-                    val uidLabel = when (val uid = shizuku.uid) {
-                        0 -> "uid 0"
-                        2000 -> "uid 2000"
-                        null -> "active"
-                        else -> "uid $uid"
-                    }
-                    GlassBanner(accent = sem.success) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            GlassPill(accent = sem.success) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    PulsingStatusDot(color = sem.success, pulsing = false, size = 6.dp)
-                                    Text(
-                                        text = "Shizuku Ready · $uidLabel",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = sem.success,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                            Text(
-                                text = "Zero-popup USB",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                }
-                ShizukuState.PERMISSION_REQUIRED -> {
-                    GlassBanner(accent = sem.info) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = "Shizuku is running — grant permission for zero-popup USB auto-grant.",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                GlassButton(
-                                    onClick = onRequestShizukuPermission,
-                                    enabled = !engine.running,
-                                    accent = sem.info,
-                                    contentPadding = compactShizukuBtn,
-                                ) {
-                                    Text("Grant Shizuku", fontWeight = FontWeight.SemiBold)
-                                }
-                                GlassOutlinedButton(
-                                    onClick = onProbeShizuku,
-                                    enabled = !engine.running,
-                                    contentPadding = compactShizukuBtn,
-                                ) {
-                                    Text("Recheck")
-                                }
-                            }
-                        }
-                    }
-                }
-                ShizukuState.STOPPED,
-                ShizukuState.NOT_INSTALLED,
-                ShizukuState.UNAVAILABLE,
-                ShizukuState.UNKNOWN -> {
-                    val notice = when (shizuku.state) {
-                        ShizukuState.NOT_INSTALLED -> "Shizuku not installed — falls back to Android USB prompt"
-                        ShizukuState.UNAVAILABLE -> shizuku.error?.takeIf { it.isNotBlank() }
-                            ?.let { "$it — falls back to Android USB prompt" }
-                            ?: "Shizuku unavailable — falls back to Android USB prompt"
-                        else -> "Shizuku not running — falls back to Android USB prompt"
-                    }
-                    GlassBanner(accent = sem.warning) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = notice,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f),
-                            )
-                            GlassOutlinedButton(
-                                onClick = onProbeShizuku,
-                                enabled = !engine.running,
-                                contentPadding = compactShizukuBtn,
-                            ) {
-                                Text("Recheck")
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Top hardware status row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            GlassIconTile(
-                icon = Icons.Rounded.Usb,
-                accent = statusAccent,
-                size = 44.dp,
-                iconSize = 22.dp,
+            ShizukuStatusStrip(
+                shizuku = shizuku,
+                engineRunning = engine.running,
+                onRequestShizukuPermission = onRequestShizukuPermission,
+                onProbeShizuku = onProbeShizuku,
             )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        PulsingStatusDot(
-                            color = statusAccent,
-                            pulsing = engine.running || usbPulsing,
-                            size = 7.dp,
-                        )
-                        Text(
-                            text = when {
-                                engine.stopping -> "STOPPING"
-                                engine.running -> "SESSION ACTIVE"
-                                else -> usbTag
-                            },
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.7.sp,
-                            color = statusAccent,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                    if (!isRootMode) {
-                        usb.device?.let { dev ->
-                            GlassPill(accent = usbAccent) {
-                                Text(
-                                    text = dev.vidPid,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                        }
-                    } else {
-                        rootHighlightDev?.let { dev ->
-                            GlassPill(accent = if (dev.isBrom) sem.success else sem.warning) {
-                                Text(
-                                    text = dev.vidPid,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                        }
-                    }
-                    if (activeSlot != null) {
-                        GlassPill(accent = sem.success) {
-                            Text(
-                                text = "Slot ${activeSlot.uppercase(Locale.US)}",
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = sem.success,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                    }
-                }
-                Text(
-                    text = usbText,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = usbColor,
-                )
-            }
         }
 
-        // Inline amber banner when Root USB is unavailable/denied (never silently reverts!)
+        // Inline amber banner when Root USB is unavailable/denied (never silently reverts)
         if (isRootMode && root.state == RootProbeState.UNAVAILABLE) {
             GlassBanner(accent = sem.warning) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1429,185 +1153,1100 @@ private fun HeroHardwareCard(
             }
         }
 
-        // Compact USB / Root action strip
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            val compact = PaddingValues(horizontal = 12.dp, vertical = 7.dp)
-            if (isRootMode) {
-                if (root.state == RootProbeState.AVAILABLE) {
-                    GlassOutlinedButton(
-                        onClick = onScanRootUsb,
-                        enabled = !root.scanningUsb && !engine.running,
-                        contentPadding = compact,
-                    ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.size(4.dp))
-                        Text(if (root.scanningUsb) "Scanning…" else "Scan USB")
+        // Expressive olive/lime Hero OR Minimal Obsidian flat ring Hero
+        HeroHardwareCard(
+            usb = usb,
+            root = root,
+            broker = app.broker,
+            engine = engine,
+            dumps = dumps,
+            lastSessionStopped = lastSessionStopped,
+            core = core,
+            options = options,
+            onProbeRoot = onProbeRoot,
+            onScanRootUsb = onScanRootUsb,
+            onOpenDiagnostics = onOpenDiagnostics,
+            onStop = onStop,
+            onClearRefusal = app.engine::clearRefusal,
+            onPrimaryAction = {
+                val caps = core?.caps?.caps.orEmpty()
+                if (loaders.hasActiveLoader && "ops-dump" in caps) {
+                    onRunOrArm("Read partition table") { l, dir ->
+                        SessionArgs.parts(l, dir, options.ending, options)
                     }
-                } else if (root.state != RootProbeState.UNAVAILABLE) {
-                    GlassButton(
-                        onClick = onProbeRoot,
-                        enabled = root.state != RootProbeState.PROBING && !engine.running,
-                        contentPadding = compact,
-                    ) {
-                        Text(
-                            if (root.state == RootProbeState.PROBING) "Probing…" else "Probe Root",
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
+                } else {
+                    onRunDirect("BootROM Hello (ping)", SessionArgs.hello(options))
                 }
-            } else {
-                when (usb) {
-                    is UsbState.Found, is UsbState.Denied, is UsbState.PermissionRequested ->
-                        GlassButton(onClick = broker::requestPermission, contentPadding = compact) {
+            },
+        )
+
+        // Clean single-row Active Loader Strip (tap left to open loader selector, tap core pill for details)
+        ActiveLoaderStrip(
+            loaders = loaders,
+            core = core,
+            options = options,
+            onOpenLoaderPicker = { showLoaderPicker = true },
+            onRetryCore = app::probeCore,
+            onOpenOptions = onOpenOptions,
+        )
+
+        // Quick Actions (Asymmetric Expressive Bento OR 2x2 Minimal Obsidian grid)
+        QuickActionsBentoGrid(
+            core = core,
+            engine = engine,
+            loaders = loaders,
+            dumps = dumps,
+            options = options,
+            onRunOrArm = onRunOrArm,
+            onRunDirect = onRunDirect,
+        )
+
+        LoaderCard(
+            s = loaders,
+            updates = updates,
+            onImport = onImport,
+            onDownloadOnline = triggerDownloadOnline,
+            onCheckOnline = app.updates::checkNow,
+            onPick = app.loaders::pick,
+            onOpenCustom = onOpenCustomLoader,
+            onSelectCustom = app.loaders::selectCustom,
+            onNotify = onNotify,
+        )
+
+        DumpCard(
+            app = app,
+            d = dumps,
+            e = engine,
+            usb = usb,
+            core = core,
+            loaders = loaders,
+            options = options,
+            selectedParts = selectedParts,
+            onTogglePart = onTogglePart,
+            onSelectedPartsChange = onSelectedPartsChange,
+            onDumpSelected = onDumpSelected,
+            onOpenFullTable = onOpenFullTable,
+            onRunOrArm = onRunOrArm,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ShizukuStatusStrip(
+    shizuku: ShizukuStatus,
+    engineRunning: Boolean,
+    onRequestShizukuPermission: () -> Unit,
+    onProbeShizuku: () -> Unit,
+) {
+    val sem = LocalSpdhostColors.current
+    val compactBtn = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+    when (shizuku.state) {
+        ShizukuState.READY -> {
+            val uidLabel = when (val uid = shizuku.uid) {
+                0 -> "uid 0"
+                2000 -> "uid 2000"
+                null -> "active"
+                else -> "uid $uid"
+            }
+            GlassBanner(accent = sem.success) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    GlassPill(accent = sem.success) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            PulsingStatusDot(color = sem.success, pulsing = false, size = 6.dp)
                             Text(
-                                if (usb is UsbState.PermissionRequested) "Retry Grant USB" else "Grant USB",
+                                text = "Shizuku Ready · $uidLabel",
+                                style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
+                                color = sem.success,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                    is UsbState.Granted, is UsbState.OpenFailed ->
-                        GlassButton(onClick = broker::open, contentPadding = compact) {
-                            Text("Open", fontWeight = FontWeight.SemiBold)
-                        }
-                    is UsbState.Opened ->
-                        GlassOutlinedButton(onClick = broker::close, enabled = !engine.running, contentPadding = compact) {
-                            Text("Close")
-                        }
-                    else -> Unit
+                    }
+                    Text(
+                        text = "Zero-popup USB",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
-                GlassOutlinedButton(onClick = broker::userRescan, enabled = !engine.running, contentPadding = compact) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.size(4.dp))
-                    Text("Rescan")
-                }
-                if (usb.device != null && usb !is UsbState.Multiple) {
-                    GlassOutlinedButton(onClick = { showDetails = !showDetails }, contentPadding = compact) {
-                        Icon(Icons.Rounded.Info, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.size(4.dp))
-                        Text(if (showDetails) "Hide info" else "Info")
+            }
+        }
+        ShizukuState.PERMISSION_REQUIRED -> {
+            GlassBanner(accent = sem.info) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Shizuku is running — grant permission for zero-popup USB auto-grant.",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        GlassButton(
+                            onClick = onRequestShizukuPermission,
+                            enabled = !engineRunning,
+                            accent = sem.info,
+                            contentPadding = compactBtn,
+                        ) {
+                            Text("Grant Shizuku", fontWeight = FontWeight.SemiBold)
+                        }
+                        GlassOutlinedButton(
+                            onClick = onProbeShizuku,
+                            enabled = !engineRunning,
+                            contentPadding = compactBtn,
+                        ) {
+                            Text("Recheck")
+                        }
                     }
                 }
             }
-            GlassOutlinedButton(onClick = onOpenDiagnostics, contentPadding = compact) {
-                Icon(Icons.Rounded.Build, contentDescription = null, modifier = Modifier.size(15.dp))
-                Spacer(Modifier.size(4.dp))
-                Text("Diagnostics")
-            }
         }
-
-        if (!isRootMode) {
-            if (usb is UsbState.Multiple) {
-                usb.devices.forEach { DeviceDetails(it) }
-            } else {
-                GlassReveal(visible = showDetails) {
-                    usb.device?.let { DeviceDetails(it) }
+        ShizukuState.STOPPED,
+        ShizukuState.NOT_INSTALLED,
+        ShizukuState.UNAVAILABLE,
+        ShizukuState.UNKNOWN -> {
+            val notice = when (shizuku.state) {
+                ShizukuState.NOT_INSTALLED -> "Shizuku not installed — falls back to Android USB prompt"
+                ShizukuState.UNAVAILABLE -> shizuku.error?.takeIf { it.isNotBlank() }
+                    ?.let { "$it — falls back to Android USB prompt" }
+                    ?: "Shizuku unavailable — falls back to Android USB prompt"
+                else -> "Shizuku not running — falls back to Android USB prompt"
+            }
+            GlassBanner(accent = sem.warning) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = notice,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    GlassOutlinedButton(
+                        onClick = onProbeShizuku,
+                        enabled = !engineRunning,
+                        contentPadding = compactBtn,
+                    ) {
+                        Text("Recheck")
+                    }
                 }
             }
         }
+    }
+}
 
-        // Active Loader & expandable Core quick status strip
-        val customLoader = loaders.custom
-        val selectedPair = loaders.selected
-        val loaderLabel = when {
-            loaders.useCustom && customLoader != null -> "Custom: ${customLoader.label}"
-            selectedPair != null -> "${selectedPair.soc} · ${selectedPair.model}"
-            else -> "No loader selected"
+@Composable
+private fun headline(s: UsbState): Pair<String, Color> {
+    val sem = LocalSpdhostColors.current
+    return when (s) {
+        UsbState.NoDevice -> "Plug in 1782:4d00 or tap an action to arm." to MaterialTheme.colorScheme.onSurfaceVariant
+        is UsbState.Multiple -> "Refused: ${s.devices.size} Spreadtrum (1782) devices attached. Unplug all but one." to sem.danger
+        is UsbState.Unsupported -> "Spreadtrum device ${s.device.vidPid} is not in BROM mode (4d00). Not opened." to sem.warning
+        is UsbState.Found -> "Device found — grant USB permission" to sem.info
+        is UsbState.PermissionRequested -> "Permission requested — answer the dialog or retry Grant USB" to sem.info
+        is UsbState.Granted -> "Permission granted — ready to open" to sem.success
+        is UsbState.Denied -> "USB permission denied" to sem.danger
+        is UsbState.Opened -> "Connected ${s.device.vidPid} (fd ${s.fd})" to sem.success
+        is UsbState.OpenFailed -> "Open failed: ${s.reason}" to sem.danger
+        is UsbState.Detached -> "USB device detached" to sem.warning
+    }
+}
+
+/**
+ * Hero Hardware Status Card:
+ * - Expressive: olive/lime tonal container with subtle corner orb accent, display heading,
+ *   live 4-stage [BromPipelineStepper], full-pill primary CTA, and compact Rescan/Diagnostics pills.
+ * - Minimal Obsidian: flat hairline card with centered [MinimalStatusRing], bold heading,
+ *   monospace subtitle, and clean inline Rescan/Diagnostics controls.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun HeroHardwareCard(
+    usb: UsbState,
+    root: RootStatus,
+    broker: UsbBroker,
+    engine: EngineState,
+    dumps: DumpState,
+    lastSessionStopped: Boolean,
+    core: CoreProbe?,
+    options: SessionOptions,
+    onProbeRoot: () -> Unit,
+    onScanRootUsb: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
+    onStop: () -> Unit,
+    onClearRefusal: () -> Unit,
+    onPrimaryAction: () -> Unit,
+) {
+    val sem = LocalSpdhostColors.current
+    val exp = LocalExpressiveColors.current
+    val uiStyle = LocalUiStyle.current
+    val shapes = LocalGlassShapes.current
+    var showDetails by rememberSaveable { mutableStateOf(false) }
+
+    val isRootMode = options.transportMode == TransportMode.ROOT_DIRECT
+    val activeSlot = engine.view.activeSlot ?: dumps.activeSlot
+    val gate = EngineGate.refusal(core?.caps, BuildConfig.GIT_SHA)
+    val rootBromDev = root.devices.firstOrNull { it.isBrom }
+    val rootDiagDev = root.devices.firstOrNull { it.isDiag }
+    val rootHighlightDev = rootBromDev ?: rootDiagDev
+
+    val (usbText, _) = if (isRootMode) {
+        when (root.state) {
+            RootProbeState.AVAILABLE -> {
+                val prov = root.suProvider ?: "su"
+                val devHint = when {
+                    rootBromDev != null -> "BROM ${rootBromDev.vidPid} ready"
+                    rootDiagDev != null -> "Diag ${rootDiagDev.vidPid} detected"
+                    root.lastScanMs > 0L -> "${root.devices.size} USB device(s) on bus"
+                    else -> "direct /dev/bus/usb (--wait ${options.rootWaitSec}s)"
+                }
+                "$prov ready · $devHint" to sem.success
+            }
+            RootProbeState.PROBING -> "Probing su & SELinux core execution…" to sem.info
+            RootProbeState.UNAVAILABLE -> (root.error ?: "Root access denied or su unavailable") to sem.warning
+            RootProbeState.UNKNOWN -> "Root Direct USB selected — tap Probe Root" to MaterialTheme.colorScheme.onSurfaceVariant
         }
-        val loaderDot = when {
-            loaders.useCustom && customLoader != null -> sem.warning
-            selectedPair != null -> sem.success
-            else -> MaterialTheme.colorScheme.onSurfaceVariant
+    } else {
+        headline(usb)
+    }
+
+    val heroHeading = when {
+        engine.stopping -> "Stopping…"
+        engine.running -> "Running"
+        isRootMode && root.state == RootProbeState.AVAILABLE -> "Root Ready"
+        isRootMode && root.state == RootProbeState.PROBING -> "Probing Root"
+        isRootMode && root.state == RootProbeState.UNAVAILABLE -> "Root Unavailable"
+        isRootMode -> "Root Standby"
+        usb is UsbState.Opened -> "Connected"
+        usb is UsbState.Found || usb is UsbState.PermissionRequested || usb is UsbState.Granted -> "USB Detected"
+        usb is UsbState.Multiple || usb is UsbState.Denied || usb is UsbState.OpenFailed -> "USB Error"
+        else -> "Waiting for BROM"
+    }
+
+    val eyebrowTag = when {
+        engine.stopping -> "stopping"
+        engine.running -> "running"
+        isRootMode -> when (root.state) {
+            RootProbeState.AVAILABLE -> "root ready"
+            RootProbeState.PROBING -> "probing root"
+            RootProbeState.UNAVAILABLE -> "root denied"
+            RootProbeState.UNKNOWN -> "root standby"
         }
-        val coreVersion = core?.caps?.version
-        val coreLabel = when {
-            gate != null -> "Core ERR"
-            coreVersion != null -> "Core v$coreVersion"
-            core == null -> "Core…"
-            else -> "Core ?"
+        usb is UsbState.Opened -> "brom online"
+        usb is UsbState.Multiple || usb is UsbState.Denied || usb is UsbState.OpenFailed -> "usb error"
+        usb is UsbState.Found || usb is UsbState.PermissionRequested || usb is UsbState.Granted -> "usb handshake"
+        usb is UsbState.Unsupported || usb is UsbState.Detached -> "usb warning"
+        else -> "standby"
+    }
+
+    val okCount = engine.view.files.count { it.state == "ok" }
+    val wasStopped = lastSessionStopped && engine.lastRc != 0
+    val hasSessionSummary = engine.running || engine.stopping ||
+        (engine.refusal != null && engine.lastRc == null) ||
+        engine.lastRc != null || wasStopped || gate != null
+
+    val sessionSummaryText = when {
+        engine.stopping -> "Stopping session…"
+        engine.running -> engine.view.notificationText()
+        engine.refusal != null && engine.lastRc == null -> engine.refusal
+        engine.lastRc != null || wasStopped -> UserMessages.sessionSummary(
+            engine.lastRc,
+            stopped = wasStopped,
+            logTail = engine.log,
+            okFiles = okCount,
+        )
+        gate != null -> "Core check failed: $gate"
+        else -> null
+    }
+
+    val heroSubtitle = when {
+        engine.running || engine.stopping -> engine.view.notificationText()
+        !isRootMode && usb is UsbState.NoDevice ->
+            if (uiStyle == UiStyle.MINIMAL_OBSIDIAN) {
+                "plug 1782:4d00 or tap an action to arm"
+            } else {
+                "Plug in 1782:4d00 or tap an action to arm."
+            }
+        else -> usbText
+    }
+
+    val (pipelineStage, pipelineError) = computeBromPipelineStage(
+        usb = usb,
+        isRootMode = isRootMode,
+        root = root,
+        engine = engine,
+        lastSessionStopped = lastSessionStopped,
+    )
+
+    val canRunPrimary = gate == null && !engine.stopping
+    val primaryLabel: String
+    val primaryAction: () -> Unit
+    val primaryEnabled: Boolean
+    val primaryIsStop = engine.running
+
+    when {
+        engine.running -> {
+            primaryLabel = if (engine.stopping) "Stopping…" else "Stop"
+            primaryAction = onStop
+            primaryEnabled = !engine.stopping
         }
-        val coreAccent = when {
-            gate != null -> sem.danger
-            core?.caps != null -> sem.success
-            else -> null
+        !isRootMode && (usb is UsbState.Found || usb is UsbState.Denied || usb is UsbState.PermissionRequested) -> {
+            primaryLabel = if (usb is UsbState.PermissionRequested) "Retry Grant USB" else "Grant USB"
+            primaryAction = broker::requestPermission
+            primaryEnabled = true
         }
-        val stripBg = when {
-            glass && isDark -> Color.White.copy(alpha = 0.055f)
-            glass -> Color.White.copy(alpha = 0.64f)
-            else -> MaterialTheme.colorScheme.surfaceContainerHigh
+        !isRootMode && (usb is UsbState.Granted || usb is UsbState.OpenFailed) -> {
+            primaryLabel = "Open USB"
+            primaryAction = broker::open
+            primaryEnabled = true
         }
+        isRootMode && root.state != RootProbeState.AVAILABLE -> {
+            primaryLabel = if (root.state == RootProbeState.PROBING) "Probing…" else "Probe Root"
+            primaryAction = onProbeRoot
+            primaryEnabled = root.state != RootProbeState.PROBING
+        }
+        isRootMode || usb is UsbState.Opened -> {
+            primaryLabel = "Run"
+            primaryAction = onPrimaryAction
+            primaryEnabled = canRunPrimary
+        }
+        else -> {
+            primaryLabel = "Arm & wait"
+            primaryAction = onPrimaryAction
+            primaryEnabled = canRunPrimary
+        }
+    }
+
+    val v = engine.view
+    val fileTotal = v.preflight?.files
+    val liveLines = buildList {
+        v.hello?.let { add(it) }
+        v.preflight?.let { add(it.text()) }
+        v.files.takeLast(8).forEach { f ->
+            add("%-10s %-14s %s".format(Locale.US, f.state, f.name, formatBytes(f.bytes)))
+        }
+        v.dumpResult?.let { add(it) }
+        v.otherOp?.let { add("op: $it") }
+    }
+
+    if (uiStyle == UiStyle.EXPRESSIVE) {
+        // ==================== EXPRESSIVE HERO CARD ====================
         Surface(
-            color = stripBg,
-            shape = shapes.inner,
-            border = glassSpecularBorder(),
+            shape = RoundedCornerShape(28.dp),
+            color = exp.hero,
+            contentColor = exp.onHero,
             modifier = Modifier.fillMaxWidth(),
+        ) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                // Subtle corner orb accent matching Auto · Device.png & Expressive · Device.png
+                Canvas(modifier = Modifier.matchParentSize()) {
+                    val radius = size.minDimension * 0.42f
+                    drawCircle(
+                        color = exp.heroOrb,
+                        radius = radius,
+                        center = Offset(size.width - radius * 0.35f, radius * 0.25f),
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    // Eyebrow + live device / slot pills
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = eyebrowTag,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = FontFamily.Monospace,
+                            color = exp.onHero.copy(alpha = 0.84f),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        val vidPid = if (isRootMode) rootHighlightDev?.vidPid else usb.device?.vidPid
+                        if (vidPid != null) {
+                            Surface(
+                                shape = CircleShape,
+                                color = exp.heroSecondaryPill,
+                            ) {
+                                Text(
+                                    text = vidPid,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = exp.onHeroSecondaryPill,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        if (activeSlot != null) {
+                            Surface(
+                                shape = CircleShape,
+                                color = exp.heroSecondaryPill,
+                            ) {
+                                Text(
+                                    text = "slot ${activeSlot.uppercase(Locale.US)}",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = exp.onHeroSecondaryPill,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        if (fileTotal != null && fileTotal > 0) {
+                            Surface(
+                                shape = CircleShape,
+                                color = exp.heroSecondaryPill,
+                            ) {
+                                Text(
+                                    text = "${v.files.size}/$fileTotal files",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = exp.onHeroSecondaryPill,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    // Bold display heading + concise subtitle
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = heroHeading,
+                            style = MaterialTheme.typography.displaySmall,
+                            color = exp.onHero,
+                        )
+                        Text(
+                            text = heroSubtitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = exp.onHero.copy(alpha = 0.86f),
+                        )
+                    }
+
+                    // Live 4-stage BROM pipeline stepper (BROM -> FDL1 -> FDL2 -> READY)
+                    BromPipelineStepper(
+                        activeStage = pipelineStage,
+                        isError = pipelineError,
+                        activeColor = exp.heroPrimaryPill,
+                        inactiveColor = exp.onHero.copy(alpha = 0.22f),
+                        labelColor = exp.onHero,
+                    )
+
+                    // Live progress bar & throughput metrics when running
+                    if (engine.running) {
+                        val ps = v.progressState
+                        val frac = ps?.fraction
+                        val barMod = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(CircleShape)
+                        if (frac != null) {
+                            LinearProgressIndicator(
+                                progress = { frac },
+                                modifier = barMod,
+                                color = exp.heroPrimaryPill,
+                                trackColor = exp.onHero.copy(alpha = 0.22f),
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = barMod,
+                                color = exp.heroPrimaryPill,
+                                trackColor = exp.onHero.copy(alpha = 0.22f),
+                            )
+                        }
+                        if (ps != null && (ps.speedMbps != null || ps.etaSec != null)) {
+                            val metrics = buildList {
+                                ps.speedMbps?.let { add(String.format(Locale.US, "%.1f MB/s", it)) }
+                                ps.etaSec?.let { add("ETA ${formatEta(it)}") }
+                            }.joinToString(" · ")
+                            if (metrics.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "${ps.op} ${ps.name}".trim(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = exp.onHero.copy(alpha = 0.85f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Spacer(Modifier.size(8.dp))
+                                    Text(
+                                        text = metrics,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                        color = exp.onHero,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Full-pill primary CTA (Arm & wait / Stop / Run / Grant USB / Open USB)
+                    GlassButton(
+                        onClick = primaryAction,
+                        enabled = primaryEnabled,
+                        accent = if (primaryIsStop) exp.crimson else exp.heroPrimaryPill,
+                        contentColor = if (primaryIsStop) Color.White else exp.onHeroPrimaryPill,
+                        shape = CircleShape,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        if (primaryIsStop) {
+                            Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.size(6.dp))
+                        }
+                        Text(
+                            text = primaryLabel,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+
+                    // Compact secondary pills row: Rescan / Scan USB + Diagnostics + contextual Close/Info
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val secPad = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                        if (isRootMode) {
+                            if (root.state == RootProbeState.AVAILABLE) {
+                                GlassButton(
+                                    onClick = onScanRootUsb,
+                                    enabled = !root.scanningUsb && !engine.running,
+                                    accent = exp.heroSecondaryPill,
+                                    contentColor = exp.onHeroSecondaryPill,
+                                    shape = CircleShape,
+                                    contentPadding = secPad,
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.size(5.dp))
+                                    Text(if (root.scanningUsb) "Scanning…" else "Scan USB", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        } else {
+                            GlassButton(
+                                onClick = broker::userRescan,
+                                enabled = !engine.running,
+                                accent = exp.heroSecondaryPill,
+                                contentColor = exp.onHeroSecondaryPill,
+                                shape = CircleShape,
+                                contentPadding = secPad,
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.size(5.dp))
+                                Text("Rescan", fontWeight = FontWeight.SemiBold)
+                            }
+                            if (usb is UsbState.Opened) {
+                                GlassButton(
+                                    onClick = broker::close,
+                                    enabled = !engine.running,
+                                    accent = exp.heroSecondaryPill,
+                                    contentColor = exp.onHeroSecondaryPill,
+                                    shape = CircleShape,
+                                    contentPadding = secPad,
+                                ) {
+                                    Text("Close", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            if (usb.device != null && usb !is UsbState.Multiple) {
+                                GlassButton(
+                                    onClick = { showDetails = !showDetails },
+                                    accent = exp.heroSecondaryPill,
+                                    contentColor = exp.onHeroSecondaryPill,
+                                    shape = CircleShape,
+                                    contentPadding = secPad,
+                                ) {
+                                    Icon(Icons.Rounded.Info, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.size(5.dp))
+                                    Text(if (showDetails) "Hide info" else "Info", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                        GlassButton(
+                            onClick = onOpenDiagnostics,
+                            accent = exp.heroSecondaryPill,
+                            contentColor = exp.onHeroSecondaryPill,
+                            shape = CircleShape,
+                            contentPadding = secPad,
+                        ) {
+                            Icon(Icons.Rounded.Build, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.size(5.dp))
+                            Text("Diagnostics", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    // Post-session summary / refusal callout
+                    if (hasSessionSummary && !engine.running && sessionSummaryText != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = sessionSummaryText,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = exp.onHero,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (engine.refusal != null && engine.lastRc == null) {
+                                IconButton(onClick = onClearRefusal, modifier = Modifier.size(24.dp)) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = "Dismiss error",
+                                        tint = exp.onHero,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (!isRootMode) {
+                        if (usb is UsbState.Multiple) {
+                            usb.devices.forEach { DeviceDetails(it) }
+                        } else {
+                            GlassReveal(visible = showDetails) {
+                                usb.device?.let { DeviceDetails(it) }
+                            }
+                        }
+                    }
+
+                    if (liveLines.isNotEmpty()) {
+                        Mono(liveLines.joinToString("\n"))
+                    }
+                }
+            }
+        }
+    } else {
+        // ==================== MINIMAL OBSIDIAN HERO CARD ====================
+        val ringActive = (isRootMode && root.state == RootProbeState.AVAILABLE) ||
+            (!isRootMode && usb is UsbState.Opened)
+        val ringBusy = engine.running ||
+            (isRootMode && root.state == RootProbeState.PROBING) ||
+            (!isRootMode && (usb is UsbState.PermissionRequested || usb is UsbState.Found || usb is UsbState.Granted))
+        val ringAccent = when {
+            pipelineError -> exp.crimson
+            engine.running -> sem.info
+            else -> exp.emerald
+        }
+
+        Surface(
+            shape = shapes.card,
+            color = exp.surface,
+            contentColor = exp.onHero,
+            border = BorderStroke(1.dp, if (pipelineError) exp.crimson.copy(alpha = 0.45f) else exp.surfaceBorder),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                MinimalStatusRing(
+                    active = ringActive,
+                    busy = ringBusy,
+                    accent = ringAccent,
+                )
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = heroHeading,
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = exp.onHero,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        text = heroSubtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+
+                // Active USB / slot metadata badges when present
+                val vidPid = if (isRootMode) rootHighlightDev?.vidPid else usb.device?.vidPid
+                if (vidPid != null || activeSlot != null || (fileTotal != null && fileTotal > 0)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (vidPid != null) {
+                            GlassPill(accent = exp.emerald) {
+                                Text(
+                                    text = vidPid,
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                        }
+                        if (activeSlot != null) {
+                            GlassPill(accent = exp.emerald) {
+                                Text(
+                                    text = "slot ${activeSlot.uppercase(Locale.US)}",
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                        }
+                        if (fileTotal != null && fileTotal > 0) {
+                            GlassPill(accent = sem.info) {
+                                Text(
+                                    text = "${v.files.size}/$fileTotal files",
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Inline controls (contextual primary when needed + clean Rescan & Diagnostics)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val compactPad = PaddingValues(horizontal = 13.dp, vertical = 7.dp)
+                    val needsExplicitPrimary = engine.running ||
+                        (!isRootMode && (usb is UsbState.Found || usb is UsbState.Denied ||
+                            usb is UsbState.PermissionRequested || usb is UsbState.Granted || usb is UsbState.OpenFailed)) ||
+                        (isRootMode && root.state != RootProbeState.AVAILABLE)
+
+                    if (needsExplicitPrimary) {
+                        GlassButton(
+                            onClick = primaryAction,
+                            enabled = primaryEnabled,
+                            accent = if (primaryIsStop) exp.crimson else exp.heroPrimaryPill,
+                            contentColor = if (primaryIsStop) Color.White else exp.onHeroPrimaryPill,
+                            contentPadding = compactPad,
+                        ) {
+                            if (primaryIsStop) {
+                                Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.size(4.dp))
+                            }
+                            Text(primaryLabel, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    if (isRootMode) {
+                        if (root.state == RootProbeState.AVAILABLE) {
+                            GlassOutlinedButton(
+                                onClick = onScanRootUsb,
+                                enabled = !root.scanningUsb && !engine.running,
+                                contentPadding = compactPad,
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.size(4.dp))
+                                Text(if (root.scanningUsb) "Scanning…" else "Scan USB")
+                            }
+                        }
+                    } else {
+                        GlassOutlinedButton(
+                            onClick = broker::userRescan,
+                            enabled = !engine.running,
+                            contentPadding = compactPad,
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.size(4.dp))
+                            Text("Rescan")
+                        }
+                        if (usb is UsbState.Opened) {
+                            GlassOutlinedButton(
+                                onClick = broker::close,
+                                enabled = !engine.running,
+                                contentPadding = compactPad,
+                            ) { Text("Close") }
+                        }
+                        if (usb.device != null && usb !is UsbState.Multiple) {
+                            GlassOutlinedButton(
+                                onClick = { showDetails = !showDetails },
+                                contentPadding = compactPad,
+                            ) {
+                                Text(if (showDetails) "Hide info" else "Info")
+                            }
+                        }
+                    }
+
+                    GlassOutlinedButton(
+                        onClick = onOpenDiagnostics,
+                        contentPadding = compactPad,
+                    ) {
+                        Icon(Icons.Rounded.Build, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.size(4.dp))
+                        Text("Diagnostics")
+                    }
+                }
+
+                // Live progress bar & throughput metrics
+                if (engine.running) {
+                    val ps = v.progressState
+                    val frac = ps?.fraction
+                    val barMod = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(CircleShape)
+                    if (frac != null) {
+                        LinearProgressIndicator(
+                            progress = { frac },
+                            modifier = barMod,
+                            color = exp.emerald,
+                            trackColor = exp.surfaceBorder,
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = barMod,
+                            color = exp.emerald,
+                            trackColor = exp.surfaceBorder,
+                        )
+                    }
+                    if (ps != null && (ps.speedMbps != null || ps.etaSec != null)) {
+                        val metrics = buildList {
+                            ps.speedMbps?.let { add(String.format(Locale.US, "%.1f MB/s", it)) }
+                            ps.etaSec?.let { add("ETA ${formatEta(it)}") }
+                        }.joinToString(" · ")
+                        if (metrics.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "${ps.op} ${ps.name}".trim(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(Modifier.size(8.dp))
+                                Text(
+                                    text = metrics,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = exp.emerald,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Session summary / refusal row
+                if (hasSessionSummary && !engine.running && sessionSummaryText != null) {
+                    val summaryColor = when {
+                        wasStopped -> sem.warning
+                        engine.refusal != null && engine.lastRc == null -> sem.danger
+                        engine.lastRc == 0 -> exp.emerald
+                        engine.lastRc != null || gate != null -> sem.danger
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = sessionSummaryText,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = summaryColor,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (engine.refusal != null && engine.lastRc == null) {
+                            IconButton(onClick = onClearRefusal, modifier = Modifier.size(24.dp)) {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "Dismiss error",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (!isRootMode) {
+                    if (usb is UsbState.Multiple) {
+                        usb.devices.forEach { DeviceDetails(it) }
+                    } else {
+                        GlassReveal(visible = showDetails) {
+                            usb.device?.let { DeviceDetails(it) }
+                        }
+                    }
+                }
+
+                if (liveLines.isNotEmpty()) {
+                    Mono(liveLines.joinToString("\n"))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Single-row Active Loader Strip (`ACTIVE LOADER` / `<soc> · <variant>` + monospace `core <ver>` pill).
+ * Tapping the loader opens the loader selector; tapping the core pill toggles CoreDetails.
+ */
+@Composable
+private fun ActiveLoaderStrip(
+    loaders: LoaderState,
+    core: CoreProbe?,
+    options: SessionOptions,
+    onOpenLoaderPicker: () -> Unit,
+    onRetryCore: () -> Unit,
+    onOpenOptions: () -> Unit,
+) {
+    val sem = LocalSpdhostColors.current
+    val exp = LocalExpressiveColors.current
+    val uiStyle = LocalUiStyle.current
+    val shapes = LocalGlassShapes.current
+    var showCoreDetails by rememberSaveable { mutableStateOf(false) }
+
+    val gate = EngineGate.refusal(core?.caps, BuildConfig.GIT_SHA)
+    val customLoader = loaders.custom
+    val selectedPair = loaders.selected
+    val loaderLabel = when {
+        loaders.useCustom && customLoader != null -> "custom · ${customLoader.label}"
+        selectedPair != null -> "${selectedPair.soc} · ${selectedPair.model}"
+        else -> "Select loader…"
+    }
+    val coreVersion = core?.caps?.version
+    val coreLabel = when {
+        gate != null -> "core err"
+        coreVersion != null -> "core $coreVersion"
+        core == null -> "core …"
+        else -> "core ?"
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Surface(
+            shape = if (uiStyle == UiStyle.EXPRESSIVE) RoundedCornerShape(22.dp) else shapes.bento,
+            color = exp.surface,
+            border = if (uiStyle == UiStyle.MINIMAL_OBSIDIAN) {
+                BorderStroke(1.dp, exp.surfaceBorder)
+            } else {
+                null
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(if (uiStyle == UiStyle.EXPRESSIVE) RoundedCornerShape(22.dp) else shapes.bento)
+                .clickable(role = Role.Button, onClick = onOpenLoaderPicker),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    GlassSectionLabel("Active loader")
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        PulsingStatusDot(color = loaderDot, pulsing = false, size = 6.dp)
-                        Text(
-                            text = loaderLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (loaders.hasActiveLoader) {
-                                MaterialTheme.colorScheme.onSurface
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    Text(
+                        text = if (uiStyle == UiStyle.MINIMAL_OBSIDIAN) "ACTIVE LOADER" else "active loader",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        letterSpacing = if (uiStyle == UiStyle.MINIMAL_OBSIDIAN) 0.9.sp else 0.2.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = loaderLabel,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (loaders.hasActiveLoader) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-                GlassPill(
-                    accent = coreAccent,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button) { showCoreDetails = !showCoreDetails },
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+
+                Spacer(Modifier.size(10.dp))
+
+                if (uiStyle == UiStyle.EXPRESSIVE) {
+                    val pillBg = if (gate != null) exp.dangerHero else exp.hero
+                    val pillFg = if (gate != null) exp.onDangerHero else exp.onHero
+                    Surface(
+                        shape = CircleShape,
+                        color = pillBg,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button) { showCoreDetails = !showCoreDetails },
                     ) {
                         Text(
                             text = coreLabel,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = coreAccent ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            color = pillFg,
                             maxLines = 1,
                             softWrap = false,
-                        )
-                        Icon(
-                            imageVector = if (showCoreDetails) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            contentDescription = "Toggle core details",
-                            tint = coreAccent ?: MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(14.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                         )
                     }
+                } else {
+                    Text(
+                        text = coreLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (gate != null) exp.crimson else exp.emerald,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button) { showCoreDetails = !showCoreDetails }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    )
                 }
             }
         }
 
         GlassReveal(visible = showCoreDetails && core != null) {
-            core?.let { CoreDetails(it, onRetry = onRetryCore) }
+            GlassCard {
+                core?.let { CoreDetails(it, onRetry = onRetryCore) }
+            }
         }
 
-        // Active SessionOptions overrides callout
         options.activeOverridesSummary()?.let { summary ->
             GlassBanner(accent = sem.warning, onClick = onOpenOptions) {
                 Text(
@@ -1617,150 +2256,166 @@ private fun HeroHardwareCard(
                 )
             }
         }
-
-        // Live session status, progress bar, files counter, Stop button & concise output
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-
-        val okCount = engine.view.files.count { it.state == "ok" }
-        val wasStopped = lastSessionStopped && engine.lastRc != 0
-        val (sessionText, sessionColor) = when {
-            engine.stopping -> "Stopping session…" to sem.warning
-            engine.running -> engine.view.notificationText() to sem.info
-            engine.refusal != null && engine.lastRc == null -> engine.refusal to sem.danger
-            engine.lastRc != null || wasStopped -> UserMessages.sessionSummary(
-                engine.lastRc,
-                stopped = wasStopped,
-                logTail = engine.log,
-                okFiles = okCount,
-            ) to when {
-                wasStopped -> sem.warning
-                engine.lastRc == 0 -> sem.success
-                else -> sem.danger
-            }
-            gate != null -> "Core check failed: $gate" to sem.danger
-            isRootMode && root.state == RootProbeState.AVAILABLE ->
-                "Root USB ready — tap any action to wait ${options.rootWaitSec}s for BROM" to sem.success
-            isRootMode && root.state == RootProbeState.PROBING ->
-                "Probing root access…" to sem.info
-            isRootMode ->
-                "Probe Root above to run actions directly over /dev/bus/usb" to sem.warning
-            usb !is UsbState.Opened -> "Unplugged — tap any action below to Arm & Wait" to MaterialTheme.colorScheme.onSurfaceVariant
-            else -> "Connected & ready" to sem.success
-        }
-
-        val v = engine.view
-        val fileTotal = v.preflight?.files
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = sessionText,
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.SemiBold,
-                color = sessionColor,
-                modifier = Modifier.weight(1f),
-            )
-            if (engine.refusal != null && engine.lastRc == null && !engine.running) {
-                IconButton(onClick = onClearRefusal, modifier = Modifier.size(24.dp)) {
-                    Icon(
-                        Icons.Rounded.Close,
-                        contentDescription = "Dismiss error",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
-            if (fileTotal != null && fileTotal > 0) {
-                GlassPill(accent = sem.info) {
-                    Text(
-                        text = "Files ${v.files.size}/$fileTotal",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = sem.info,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-            }
-            if (engine.running) {
-                GlassOutlinedButton(
-                    onClick = onStop,
-                    enabled = !engine.stopping,
-                    accent = sem.danger,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                ) {
-                    Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.size(4.dp))
-                    Text("Stop", fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-
-        if (engine.running) {
-            val ps = v.progressState
-            val frac = ps?.fraction
-            val barMod = Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(CircleShape)
-            if (frac != null) {
-                LinearProgressIndicator(progress = { frac }, modifier = barMod)
-            } else {
-                LinearProgressIndicator(modifier = barMod)
-            }
-            if (ps != null && (ps.speedMbps != null || ps.etaSec != null)) {
-                val metrics = buildList {
-                    ps.speedMbps?.let { add(String.format(Locale.US, "%.1f MB/s", it)) }
-                    ps.etaSec?.let { add("ETA ${formatEta(it)}") }
-                }.joinToString(" · ")
-                if (metrics.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "${ps.op} ${ps.name}".trim(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(Modifier.size(8.dp))
-                        Text(
-                            text = metrics,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = sem.info,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                }
-            }
-        }
-
-        val lines = buildList {
-            v.hello?.let { add(it) }
-            v.preflight?.let { add(it.text()) }
-            v.files.takeLast(8).forEach { f ->
-                add("%-10s %-14s %s".format(Locale.US, f.state, f.name, formatBytes(f.bytes)))
-            }
-            v.dumpResult?.let { add(it) }
-            v.otherOp?.let { add("op: $it") }
-        }
-        if (lines.isNotEmpty()) Mono(lines.joinToString("\n"))
     }
 }
 
-/** 2x2 Bento Quick-Action Grid; launches directly in Root mode or Arm-and-Waits when unplugged in No-Root. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun QuickLoaderPickerDialog(
+    s: LoaderState,
+    updates: UpdateState,
+    onPick: (LoaderPair) -> Unit,
+    onSelectCustom: (Boolean) -> Unit,
+    onImport: () -> Unit,
+    onDownloadOnline: () -> Unit,
+    onOpenCustom: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val focusManager = LocalFocusManager.current
+    var socFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var modelQuery by rememberSaveable { mutableStateOf("") }
+    val ix = s.index
+
+    GlassModalDialog(onDismissRequest = onDismiss) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Select Loader",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+
+        if (s.custom != null && ix != null) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                GlassChip(
+                    selected = !s.useCustom,
+                    onClick = { onSelectCustom(false) },
+                    label = if (s.packSource == PackSource.ONLINE_RELEASE) "Online pack" else "Pinned pack",
+                )
+                GlassChip(
+                    selected = s.useCustom,
+                    onClick = { onSelectCustom(true) },
+                    label = "Custom (${s.custom.label})",
+                )
+            }
+        }
+
+        if (ix == null) {
+            Text(
+                text = "No FDL pack installed yet. Download the verified online pack, import an offline ZIP, or configure Custom (BYO) loaders.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (updates.isOnline) {
+                    GlassButton(onClick = onDownloadOnline, modifier = Modifier.fillMaxWidth()) {
+                        Text("Download Online FDL Pack", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                GlassOutlinedButton(onClick = onImport, modifier = Modifier.fillMaxWidth()) {
+                    Text("Import Offline ZIP (SAF)")
+                }
+                GlassOutlinedButton(onClick = onOpenCustom, modifier = Modifier.fillMaxWidth()) {
+                    Text("Custom Loaders (BYO)")
+                }
+            }
+        } else {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                GlassChip(
+                    selected = socFilter == null,
+                    onClick = { socFilter = null },
+                    label = "All (${ix.pairs.size})",
+                )
+                ix.socs.keys.forEach { soc ->
+                    val count = ix.pairs.count { it.soc == soc }
+                    GlassChip(
+                        selected = socFilter == soc,
+                        onClick = { socFilter = if (socFilter == soc) null else soc },
+                        label = "$soc ($count)",
+                    )
+                }
+            }
+
+            GlassTextField(
+                value = modelQuery,
+                onValueChange = { modelQuery = it },
+                label = "Search brand or model",
+                keyboardOptions = KeyboardOptions(
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Search,
+                ),
+                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                trailingIcon = if (modelQuery.isNotEmpty()) {
+                    { TextButton(onClick = { modelQuery = "" }) { Text("Clear") } }
+                } else null,
+            )
+
+            val filtered = ix.pairs.filter { p ->
+                (socFilter == null || p.soc == socFilter) &&
+                    (modelQuery.isBlank() || p.id.contains(modelQuery, ignoreCase = true))
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 280.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (filtered.isEmpty()) {
+                    Text(
+                        text = "No matching models. Use Custom (BYO) for unlisted chips.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    filtered.forEach { p ->
+                        val sel = !s.useCustom && s.selected == p
+                        val label = (if (sel) "✓ " else "") + "${p.soc} · ${p.model}"
+                        if (sel) {
+                            GlassButton(
+                                onClick = { onPick(p) },
+                                enabled = !s.busy,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text(label, fontWeight = FontWeight.SemiBold) }
+                        } else {
+                            GlassOutlinedButton(
+                                onClick = { onPick(p) },
+                                enabled = !s.busy,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text(label) }
+                        }
+                    }
+                }
+            }
+
+            GlassOutlinedButton(onClick = onOpenCustom, modifier = Modifier.fillMaxWidth()) {
+                Text(if (s.custom != null) "Edit Custom (BYO)" else "Custom Loaders (BYO)")
+            }
+        }
+    }
+}
+
+/**
+ * Quick Actions:
+ * - Expressive: Asymmetric Bento (tall left `Read table` + stacked right `BootROM ping` & `Smoke test`
+ *   + full-width bottom pill `Chip UID` with trailing `read only`).
+ * - Minimal Obsidian: Crisp 2x2 flat text-only card grid matching `Device.png`.
+ */
 @Composable
 private fun QuickActionsBentoGrid(
-    usb: UsbState,
     core: CoreProbe?,
     engine: EngineState,
     loaders: LoaderState,
@@ -1769,94 +2424,157 @@ private fun QuickActionsBentoGrid(
     onRunOrArm: (String, (List<String>, String) -> List<String>) -> Unit,
     onRunDirect: (String, List<String>) -> Unit,
 ) {
-    val sem = LocalSpdhostColors.current
+    val exp = LocalExpressiveColors.current
+    val uiStyle = LocalUiStyle.current
     val gate = EngineGate.refusal(core?.caps, BuildConfig.GIT_SHA)
     val caps = core?.caps?.caps.orEmpty()
     val canTrigger = !engine.running && gate == null
     val canWithLoader = canTrigger && loaders.hasActiveLoader
     val canReadTable = canWithLoader && "ops-dump" in caps
-    val isRootMode = options.transportMode == TransportMode.ROOT_DIRECT
-    val isDirect = isRootMode || usb is UsbState.Opened
-    val armBadge = if (isDirect) null else "Arm"
 
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        GlassSectionLabel("Quick actions", modifier = Modifier.padding(start = 4.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(IntrinsicSize.Max),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            BentoActionTile(
-                title = "Read Table",
-                subtitle = if (isDirect) "Scan partition table" else "Arm: partition table",
-                icon = Icons.Rounded.TableRows,
-                accent = sem.success,
-                enabled = canReadTable,
-                badge = dumps.table?.let { "${it.rows.size}" } ?: armBadge,
-                onClick = {
-                    onRunOrArm("Read partition table") { l, dir ->
-                        SessionArgs.parts(l, dir, options.ending, options)
-                    }
-                },
+    val onReadTable: () -> Unit = {
+        onRunOrArm("Read partition table") { l, dir ->
+            SessionArgs.parts(l, dir, options.ending, options)
+        }
+    }
+    val onBootRomPing: () -> Unit = {
+        val cmds = SessionArgs.hello(options)
+        onRunDirect("BootROM Hello (ping)", cmds)
+    }
+    val onSmokeTest: () -> Unit = {
+        onRunOrArm("Smoke Test (parts + chip-uid)") { l, dir ->
+            SessionArgs.smokeTest(l, dir, options.ending, options)
+        }
+    }
+    val onChipUid: () -> Unit = {
+        onRunOrArm("Read Chip UID") { l, _ ->
+            SessionArgs.chipUid(l, options.ending, options)
+        }
+    }
+
+    if (uiStyle == UiStyle.EXPRESSIVE) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
-            )
-            BentoActionTile(
-                title = "BootROM Ping",
-                subtitle = if (isDirect) "Send BROM hello" else "Arm: BROM hello",
-                icon = Icons.Rounded.PlayArrow,
-                accent = sem.info,
-                enabled = canTrigger,
-                badge = armBadge,
-                onClick = {
-                    val cmds = SessionArgs.hello(options)
-                    onRunDirect("BootROM Hello (ping)", cmds)
-                },
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Max),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                BentoActionCard(
+                    title = "Read\ntable",
+                    containerColor = exp.bentoRead,
+                    contentColor = exp.onBentoRead,
+                    icon = Icons.Rounded.TableRows,
+                    trailingTag = dumps.table?.let { "${it.rows.size}" },
+                    tall = true,
+                    enabled = canReadTable,
+                    onClick = onReadTable,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    BentoActionCard(
+                        title = "BootROM ping",
+                        containerColor = exp.bentoPing,
+                        contentColor = exp.onBentoPing,
+                        tall = false,
+                        enabled = canTrigger,
+                        onClick = onBootRomPing,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    )
+                    BentoActionCard(
+                        title = "Smoke test",
+                        containerColor = exp.bentoSmoke,
+                        contentColor = exp.onBentoSmoke,
+                        tall = false,
+                        enabled = canWithLoader,
+                        onClick = onSmokeTest,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    )
+                }
+            }
+
+            BentoActionCard(
+                title = "Chip UID",
+                containerColor = exp.bentoUid,
+                contentColor = exp.onBentoUid,
+                trailingTag = "read only",
+                tall = false,
+                enabled = canWithLoader,
+                onClick = onChipUid,
             )
         }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(IntrinsicSize.Max),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            BentoActionTile(
-                title = "Smoke Test",
-                subtitle = if (isDirect) "Parts + chip UID" else "Arm: parts + chip UID",
-                icon = Icons.Rounded.HealthAndSafety,
-                accent = MaterialTheme.colorScheme.primary,
-                enabled = canWithLoader,
-                badge = armBadge,
-                onClick = {
-                    onRunOrArm("Smoke Test (parts + chip-uid)") { l, dir ->
-                        SessionArgs.smokeTest(l, dir, options.ending, options)
-                    }
-                },
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            GlassSectionLabel("Quick actions", modifier = Modifier.padding(start = 2.dp))
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
-            )
-            BentoActionTile(
-                title = "Chip UID",
-                subtitle = if (isDirect) "Read silicon ID" else "Arm: read chip UID",
-                icon = Icons.Rounded.Fingerprint,
-                accent = sem.warning,
-                enabled = canWithLoader,
-                badge = armBadge,
-                onClick = {
-                    onRunOrArm("Read Chip UID") { l, _ ->
-                        SessionArgs.chipUid(l, options.ending, options)
-                    }
-                },
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Max),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                BentoActionCard(
+                    title = "Read table",
+                    subtitle = dumps.table?.let { "${it.rows.size} partitions" } ?: "partition list",
+                    containerColor = exp.surface,
+                    contentColor = exp.onHero,
+                    enabled = canReadTable,
+                    onClick = onReadTable,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                )
+                BentoActionCard(
+                    title = "BootROM ping",
+                    subtitle = "hello",
+                    containerColor = exp.surface,
+                    contentColor = exp.onHero,
+                    enabled = canTrigger,
+                    onClick = onBootRomPing,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                )
+            }
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
-            )
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Max),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                BentoActionCard(
+                    title = "Smoke test",
+                    subtitle = "parts + uid",
+                    containerColor = exp.surface,
+                    contentColor = exp.onHero,
+                    enabled = canWithLoader,
+                    onClick = onSmokeTest,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                )
+                BentoActionCard(
+                    title = "Chip UID",
+                    subtitle = "read only",
+                    containerColor = exp.surface,
+                    contentColor = exp.onHero,
+                    enabled = canWithLoader,
+                    onClick = onChipUid,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                )
+            }
         }
     }
 }
@@ -2216,8 +2934,8 @@ private fun DumpCard(
     onRunOrArm: (String, (List<String>, String) -> List<String>) -> Unit,
 ) {
     val sem = LocalSpdhostColors.current
-    val isDark = LocalIsDarkTheme.current
-    val glass = LocalLiquidGlass.current
+    val exp = LocalExpressiveColors.current
+    val uiStyle = LocalUiStyle.current
     val shapes = LocalGlassShapes.current
     val motion = LocalMotionConfig.current
     val focusManager = LocalFocusManager.current
@@ -2307,16 +3025,18 @@ private fun DumpCard(
                     }
 
                     // Highlighted full-width All Lite hero card
-                    val primaryAccent = MaterialTheme.colorScheme.primary
-                    val heroBg = when {
-                        glass && isDark -> primaryAccent.copy(alpha = 0.14f)
-                        glass -> primaryAccent.copy(alpha = 0.10f)
-                        else -> primaryAccent.copy(alpha = if (isDark) 0.12f else 0.09f)
+                    val heroBg = if (uiStyle == UiStyle.EXPRESSIVE) exp.hero else exp.surface
+                    val heroFg = exp.onHero
+                    val heroBorder = if (uiStyle == UiStyle.MINIMAL_OBSIDIAN) {
+                        BorderStroke(1.dp, exp.emerald.copy(alpha = 0.45f))
+                    } else {
+                        null
                     }
                     Surface(
                         color = heroBg,
+                        contentColor = heroFg,
                         shape = shapes.inner,
-                        border = glassSpecularBorder(accent = primaryAccent, strong = true),
+                        border = heroBorder,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
@@ -2332,7 +3052,7 @@ private fun DumpCard(
                             ) {
                                 GlassIconTile(
                                     icon = HERO_DUMP_PRESET.icon,
-                                    accent = primaryAccent,
+                                    accent = if (uiStyle == UiStyle.EXPRESSIVE) exp.heroPrimaryPill else exp.emerald,
                                     size = 40.dp,
                                     iconSize = 20.dp,
                                 )
@@ -2345,23 +3065,27 @@ private fun DumpCard(
                                             text = HERO_DUMP_PRESET.title,
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurface,
+                                            color = heroFg,
                                         )
-                                        GlassPill(accent = primaryAccent) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (uiStyle == UiStyle.EXPRESSIVE) exp.heroSecondaryPill else exp.navActivePill,
+                                        ) {
                                             Text(
                                                 text = "Recommended",
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.SemiBold,
-                                                color = primaryAccent,
+                                                color = if (uiStyle == UiStyle.EXPRESSIVE) exp.onHeroSecondaryPill else exp.navActiveText,
                                                 maxLines = 1,
                                                 softWrap = false,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                             )
                                         }
                                     }
                                     Text(
                                         text = HERO_DUMP_PRESET.subtitle,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = heroFg.copy(alpha = 0.78f),
                                     )
                                 }
                             }
@@ -2372,9 +3096,11 @@ private fun DumpCard(
                                     }
                                 },
                                 enabled = why == null,
+                                accent = exp.heroPrimaryPill,
+                                contentColor = exp.onHeroPrimaryPill,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("${prefix}Dump All Lite", fontWeight = FontWeight.SemiBold)
+                                Text("${prefix}Dump All Lite", fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -2745,16 +3471,12 @@ internal fun Section(
 @Composable
 internal fun Mono(text: String) {
     val sem = LocalSpdhostColors.current
-    val glass = LocalLiquidGlass.current
-    val isDark = LocalIsDarkTheme.current
+    val exp = LocalExpressiveColors.current
     val shapes = LocalGlassShapes.current
     Surface(
-        color = if (glass && isDark) sem.monoSurface.copy(alpha = 0.78f) else sem.monoSurface,
+        color = sem.monoSurface,
         shape = shapes.inner,
-        border = BorderStroke(
-            1.dp,
-            if (glass && isDark) MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f) else sem.monoBorder,
-        ),
+        border = BorderStroke(1.dp, exp.surfaceBorder),
         modifier = Modifier.fillMaxWidth(),
     ) {
         SelectionContainer {

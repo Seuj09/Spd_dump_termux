@@ -1,45 +1,38 @@
-spdhost for Android — Legal Notices & Attribution
-=================================================
+spdhost / Spd_dump_termux — Attribution & Origin Notice
+=======================================================
 
 Copyright (c) 2026 Seuj09
 Official Repository: https://github.com/Seuj09/Spd_dump_termux
 License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
 
-Official Android release APKs are signed exclusively with Seuj09's release
-certificate (SHA-256):
-  60:60:14:D7:4E:EB:11:A5:DE:CF:2E:0E:2B:81:D7:66:4E:1B:E1:7F:77:70:26:51:46:D2:F5:03:52:76:76:FE
+GPLv3 Section 7 Additional Terms (Attribution & Origin Preservation)
+--------------------------------------------------------------------
+Pursuant to Section 7(b), 7(c), and 7(e) of the GNU General Public License v3.0:
 
-Under GPLv3 Section 7(b), 7(c), and 7(e):
-  - Redistributions and modified forks must preserve copyright and origin
-    attribution pointing to https://github.com/Seuj09/Spd_dump_termux and
-    publish their corresponding source code under GPL-3.0-or-later.
-  - Redistributed forks must use a distinct app name, icon, and Android
-    applicationId (not io.github.seuj09.spdhost) per TRADEMARK.md.
+1. Preservation of Attribution (Section 7(b)):
+   Redistributions of source code or binaries (including modified forks,
+   repackaged APKs, and bundled CLI archives) must preserve the copyright
+   notice ("Copyright (c) 2026 Seuj09"), this NOTICE file, and user-facing
+   attribution linking back to https://github.com/Seuj09/Spd_dump_termux.
 
-The full GNU GPL v3.0 license text is published in LICENSE at:
-  https://github.com/Seuj09/Spd_dump_termux/blob/main/LICENSE
-  https://www.gnu.org/licenses/gpl-3.0.txt
+2. No Misrepresentation of Origin (Section 7(c)):
+   Modified versions must be clearly marked as changed so they are not
+   misrepresented as official Seuj09 releases. Redistributed forks must also
+   comply with TRADEMARK.md (distinct app name, icon, and Android package ID).
 
-Core Binary & Third-Party Components
-------------------------------------
-The native core binary shipped inside this APK (lib/<abi>/libspdhost.so) is a
-static executable built with zig cc against musl libc and libusb:
+3. Trademarks & Official Signing (Section 7(e)):
+   The license grants no rights to use the "spdhost" name, logo, or official
+   Android applicationId ("io.github.seuj09.spdhost") on redistributed forks.
+   Official Android release APKs are signed exclusively with Seuj09's release
+   certificate (SHA-256):
+   60:60:14:D7:4E:EB:11:A5:DE:CF:2E:0E:2B:81:D7:66:4E:1B:E1:7F:77:70:26:51:46:D2:F5:03:52:76:76:FE
 
-  * libusb 1.0 (v1.0.27, https://github.com/libusb/libusb)
-    GNU Lesser General Public License v2.1 or later (LGPL-2.1-or-later).
-    libusb is statically linked into libspdhost.so. Complete spdhost source,
-    exact libusb tag, and cross-build scripts (no-root/Makefile,
-    no-root/scripts/cross-arm32.sh) are published at
-    https://github.com/Seuj09/Spd_dump_termux so you can rebuild and relink
-    with a modified libusb.
-    LGPL-2.1 text: https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt
-
-  * musl libc (https://musl.libc.org) — MIT License.
-
-  * AndroidX (core, activity, lifecycle) & Jetpack Compose (ui, material3) —
-    Apache License 2.0: https://www.apache.org/licenses/LICENSE-2.0
-
-  * Upstream protocol reference: TomKing062 / ilyakurdyukov spreadtrum_flash
-    (https://github.com/TomKing062/spreadtrum_flash).
-
-FDL loaders, stub binaries, and firmware images are NOT shipped in this APK.
+Upstream & Third-Party Credits
+------------------------------
+- TomKing062 / ilyakurdyukov — spreadtrum_flash (spd_dump), vendored in
+  no-root/spd_dump/ (see no-root/spd_dump/NOTICE).
+- libusb 1.0 (https://github.com/libusb/libusb) — LGPL-2.1-or-later.
+- musl libc (https://musl.libc.org) — MIT License.
+- AndroidX & Jetpack Compose — Apache License 2.0.
+- Plus Jakarta Sans (https://github.com/tokotype/PlusJakartaSans) — SIL Open
+  Font License 1.1 (OFL-1.1), bundled in android/app/src/main/res/font/.

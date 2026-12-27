@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,7 +20,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -53,7 +53,14 @@ fun OptionsSheet(
     onShizukuSelected: () -> Unit = {},
 ) {
     val sem = LocalSpdhostColors.current
+    val style = LocalUiStyle.current
+    val exp = LocalExpressiveColors.current
     val shapes = LocalGlassShapes.current
+    val dividerColor = if (style == UiStyle.MINIMAL_OBSIDIAN) {
+        exp.surfaceBorder
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+    }
     val focusManager = LocalFocusManager.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var timeoutText by rememberSaveable { mutableStateOf(options.timeoutMs.toString()) }
@@ -69,6 +76,7 @@ fun OptionsSheet(
         sheetState = sheetState,
         shape = shapes.sheet,
         containerColor = glassSheetContainerColor(),
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Column(
             modifier = Modifier
@@ -84,8 +92,17 @@ fun OptionsSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Session Options", style = MaterialTheme.typography.titleLarge)
-                TextButton(onClick = onDismiss) { Text("Done") }
+                Text(
+                    text = "Session Options",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                GlassOutlinedButton(
+                    onClick = onDismiss,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+                ) {
+                    Text("Done", style = MaterialTheme.typography.labelLarge)
+                }
             }
 
             Text(
@@ -120,7 +137,11 @@ fun OptionsSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (options.transportMode == TransportMode.ROOT_DIRECT) {
-                Text("Root Wait Timeout (--wait)", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    "Root Wait Timeout (--wait)",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     ROOT_WAIT_PRESETS.forEach { sec ->
                         GlassChip(
@@ -132,11 +153,11 @@ fun OptionsSheet(
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+            HorizontalDivider(color = dividerColor)
 
             // 2. Connection Recovery
             GlassSectionLabel("Connection Recovery")
-            Text("Diag Auto-Kick", style = MaterialTheme.typography.labelLarge)
+            Text("Diag Auto-Kick", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 KickMode.entries.forEach { mode ->
                     GlassChip(
@@ -197,7 +218,7 @@ fun OptionsSheet(
                 }
             }
 
-            Text("Reconnect Stage (--stage)", style = MaterialTheme.typography.labelLarge)
+            Text("Reconnect Stage (--stage)", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 ReconnectStage.entries.forEach { st ->
                     GlassChip(
@@ -208,11 +229,11 @@ fun OptionsSheet(
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+            HorizontalDivider(color = dividerColor)
 
             // 3. Fast Flash (Opt-in)
             GlassSectionLabel("Fast Flash (Opt-in)")
-            Text("Rawdata Write", style = MaterialTheme.typography.labelLarge)
+            Text("Rawdata Write", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 RAWDATA_PRESETS.forEach { (mode, label) ->
                     GlassChip(
@@ -228,10 +249,11 @@ fun OptionsSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+            HorizontalDivider(color = dividerColor)
 
             // 4. Hex stub mode
-            Text("No-Verify Stub (exec_addr)", style = MaterialTheme.typography.labelLarge)
+            GlassSectionLabel("Loader & Stubs")
+            Text("No-Verify Stub (exec_addr)", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 HexMode.entries.forEach { mode ->
                     GlassChip(
@@ -247,7 +269,7 @@ fun OptionsSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+            HorizontalDivider(color = dividerColor)
 
             // 2. Boolean toggles
             GlassSwitchRow(
@@ -270,10 +292,11 @@ fun OptionsSheet(
                 onCheckedChange = { v -> onUpdate { it.copy(keepCharge = v) } },
             )
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+            HorizontalDivider(color = dividerColor)
 
             // 3. Timeout
-            Text("USB Timeout (--timeout ms)", style = MaterialTheme.typography.labelLarge)
+            GlassSectionLabel("Transfer & Timing")
+            Text("USB Timeout (--timeout ms)", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 SessionOptions.TIMEOUT_PRESETS.forEach { ms ->
                     GlassChip(
@@ -307,10 +330,10 @@ fun OptionsSheet(
                 keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
             )
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+            HorizontalDivider(color = dividerColor)
 
             // 4. Step size
-            Text("Transfer Step Size (--step)", style = MaterialTheme.typography.labelLarge)
+            Text("Transfer Step Size (--step)", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 SessionOptions.STEP_PRESETS.forEach { bytes ->
                     val label = when (bytes) {
@@ -326,10 +349,15 @@ fun OptionsSheet(
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+            HorizontalDivider(color = dividerColor)
 
             // 5. Default read-only ending (strictly Reset / Power Off)
-            Text("Default Post-Session Ending (Read-Only)", style = MaterialTheme.typography.labelLarge)
+            GlassSectionLabel("Post-Session Ending")
+            Text(
+                "Default Post-Session Ending (Read-Only)",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 SessionArgs.Ending.entries.filterNot { it.writeOnly }.forEach { en ->
                     GlassChip(

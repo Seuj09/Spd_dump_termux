@@ -1,8 +1,10 @@
 package io.github.seuj09.spdhost.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -39,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -70,6 +73,9 @@ fun PartitionTableSheet(
     onDismiss: () -> Unit,
 ) {
     val sem = LocalSpdhostColors.current
+    val style = LocalUiStyle.current
+    val exp = LocalExpressiveColors.current
+    val isDark = LocalIsDarkTheme.current
     val shapes = LocalGlassShapes.current
     val focusManager = LocalFocusManager.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -98,6 +104,7 @@ fun PartitionTableSheet(
         sheetState = sheetState,
         shape = shapes.sheet,
         containerColor = glassSheetContainerColor(),
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Column(
             modifier = Modifier
@@ -112,8 +119,12 @@ fun PartitionTableSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Partition Table (${table.rows.size})", style = MaterialTheme.typography.titleLarge)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Partition Table (${table.rows.size})",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
                     val meta = buildString {
                         append(if (table.verified) "Verified sizes" else "Estimated sizes")
                         if (table.isAb) append(" · A/B device")
@@ -125,7 +136,12 @@ fun PartitionTableSheet(
                         color = if (table.verified) sem.success else sem.warning,
                     )
                 }
-                TextButton(onClick = onDismiss) { Text("Done") }
+                GlassOutlinedButton(
+                    onClick = onDismiss,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+                ) {
+                    Text("Done", style = MaterialTheme.typography.labelLarge)
+                }
             }
 
             GlassTextField(
@@ -174,14 +190,26 @@ fun PartitionTableSheet(
                         row.index == 0 -> "FIXED"
                         else -> null
                     }
+                    val rowBg = when {
+                        style == UiStyle.MINIMAL_OBSIDIAN && selected -> exp.navActivePill
+                        style == UiStyle.MINIMAL_OBSIDIAN -> exp.canvas
+                        selected -> lerp(exp.surface, MaterialTheme.colorScheme.primary, if (isDark) 0.22f else 0.16f)
+                        else -> sem.monoSurface
+                    }
+                    val rowBorder = when {
+                        style == UiStyle.MINIMAL_OBSIDIAN && selected ->
+                            BorderStroke(1.dp, exp.navActiveText.copy(alpha = 0.50f))
+                        style == UiStyle.MINIMAL_OBSIDIAN ->
+                            BorderStroke(1.dp, exp.surfaceBorder)
+                        selected ->
+                            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.40f))
+                        else -> null
+                    }
                     Surface(
                         shape = shapes.inner,
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                        } else {
-                            sem.monoSurface.copy(alpha = 0.72f)
-                        },
-                        border = glassSpecularBorder(accent = if (selected) MaterialTheme.colorScheme.primary else null),
+                        color = rowBg,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        border = rowBorder,
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(shapes.inner)
@@ -255,7 +283,9 @@ fun PartitionTableSheet(
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            HorizontalDivider(
+                color = if (style == UiStyle.MINIMAL_OBSIDIAN) exp.surfaceBorder else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

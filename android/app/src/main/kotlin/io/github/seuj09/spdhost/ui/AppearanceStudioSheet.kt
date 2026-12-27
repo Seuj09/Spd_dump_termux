@@ -12,15 +12,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -55,6 +56,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -62,8 +64,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 private val QuickHueSwatches = listOf(
-    "#4ADE80",
-    "#14B8A6",
+    "#C6F378",
+    "#3CE582",
     "#22D3EE",
     "#3B82F6",
     "#8B5CF6",
@@ -89,7 +91,6 @@ fun AppearanceStudioSheet(
 
     var sectionIdx by rememberSaveable { mutableIntStateOf(0) }
     var hexText by rememberSaveable { mutableStateOf(appearance.customAccentHex) }
-    var previewToggled by remember { mutableStateOf(true) }
 
     LaunchedEffect(appearance.customAccentHex) {
         if (UiAppearance.normalizeHex(hexText) != appearance.customAccentHex) {
@@ -128,14 +129,10 @@ fun AppearanceStudioSheet(
                         style = MaterialTheme.typography.titleLarge,
                         color = cs.onSurface,
                     )
-                    val accentLabel = when (appearance.accentMode) {
-                        AccentMode.PRESET -> appearance.accentPreset.label
-                        AccentMode.CUSTOM_HEX -> appearance.customAccentHex
-                        AccentMode.MATERIAL_YOU -> AccentMode.MATERIAL_YOU.label
-                    }
                     Text(
-                        text = "${appearance.canvas.label} · $accentLabel · ${appearance.glassIntensity.label}",
+                        text = appearance.summaryText(),
                         style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
                         color = cs.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -150,16 +147,12 @@ fun AppearanceStudioSheet(
                 }
             }
 
-            // Sticky live mini-preview card
-            LiveAppearancePreview(
-                appearance = appearance,
-                chipSelected = previewToggled,
-                onToggleChip = { previewToggled = !previewToggled },
-            )
+            // Live mini-preview reflecting active style & palette
+            LiveAppearancePreview(appearance = appearance)
 
-            // Section selector
+            // 3 streamlined sections
             GlassSegmentedControl(
-                items = listOf("Theme", "Glass", "Motion"),
+                items = listOf("Style & Theme", "Color", "Motion"),
                 selectedIndex = sectionIdx,
                 onSelect = { sectionIdx = it },
             )
@@ -173,7 +166,11 @@ fun AppearanceStudioSheet(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 when (sectionIdx) {
-                    0 -> ThemePanel(
+                    0 -> StyleAndThemePanel(
+                        appearance = appearance,
+                        onUpdate = onUpdate,
+                    )
+                    1 -> ColorPanel(
                         appearance = appearance,
                         dynamicSupported = dynamicSupported,
                         hexText = hexText,
@@ -193,11 +190,7 @@ fun AppearanceStudioSheet(
                         onDoneHex = { focusManager.clearFocus() },
                         onUpdate = onUpdate,
                     )
-                    1 -> GlassPanel(
-                        appearance = appearance,
-                        onUpdate = onUpdate,
-                    )
-                    else -> MotionPanel(
+                    else -> MotionAndDensityPanel(
                         appearance = appearance,
                         onUpdate = onUpdate,
                     )
@@ -218,7 +211,7 @@ fun AppearanceStudioSheet(
                     modifier = Modifier.weight(1f),
                 ) {
                     Text(
-                        text = "Reset defaults",
+                        text = "Reset",
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
@@ -241,81 +234,190 @@ fun AppearanceStudioSheet(
 }
 
 @Composable
-private fun LiveAppearancePreview(
-    appearance: UiAppearance,
-    chipSelected: Boolean,
-    onToggleChip: () -> Unit,
-) {
+private fun LiveAppearancePreview(appearance: UiAppearance) {
+    val exp = LocalExpressiveColors.current
     val cs = MaterialTheme.colorScheme
-    GlassCard(accent = cs.primary) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+    val isObsidian = appearance.uiStyle == UiStyle.MINIMAL_OBSIDIAN
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(if (isObsidian) 18.dp else 22.dp),
+        color = exp.canvas,
+        border = BorderStroke(1.dp, exp.surfaceBorder),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (isObsidian) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = exp.surface,
+                    border = BorderStroke(1.dp, exp.surfaceBorder),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Waiting for BROM",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = cs.onSurface,
+                            )
+                            Text(
+                                text = "1782:4d00 · standby",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = exp.navActivePill,
+                        ) {
+                            Text(
+                                text = "Obsidian",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = exp.navActiveText,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+            } else {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = exp.hero,
+                    contentColor = exp.onHero,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Waiting for BROM",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontFamily = DisplayFontFamily,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = exp.onHero,
+                            )
+                            Text(
+                                text = "Expressive tonal palette",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = exp.onHero.copy(alpha = 0.80f),
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = exp.heroPrimaryPill,
+                            contentColor = exp.onHeroPrimaryPill,
+                        ) {
+                            Text(
+                                text = "Arm",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = exp.onHeroPrimaryPill,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Mini tonal swatch strip / dock bar preview
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                BrandLogo(size = 28.dp)
-                Text(
-                    text = "spdhost",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = cs.onSurface,
-                )
-                PulsingStatusDot(color = cs.primary, pulsing = true)
+                if (!isObsidian) {
+                    listOf(exp.bentoRead, exp.bentoPing, exp.bentoSmoke, exp.bentoUid).forEach { swatch ->
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(10.dp)
+                                .clip(CircleShape)
+                                .background(swatch),
+                        )
+                    }
+                } else {
+                    listOf(exp.emerald, exp.amber, exp.crimson).forEach { swatch ->
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(6.dp)
+                                .clip(CircleShape)
+                                .background(swatch.copy(alpha = 0.85f)),
+                        )
+                    }
+                }
             }
-            GlassPill(accent = cs.primary) {
-                Text(
-                    text = "${appearance.cornerStyle.label} · ${appearance.density.label}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = cs.primary,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            GlassButton(
-                onClick = onToggleChip,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
-            ) {
-                Text(
-                    text = "Action",
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-            GlassOutlinedButton(
-                onClick = onToggleChip,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
-            ) {
-                Text(
-                    text = "Secondary",
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-            GlassChip(
-                selected = chipSelected,
-                onClick = onToggleChip,
-                label = appearance.motionPreset.label,
-            )
         }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ThemePanel(
+private fun StyleAndThemePanel(
+    appearance: UiAppearance,
+    onUpdate: (UiAppearance) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val normalizedCanvas = appearance.canvas.normalizedForUi()
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        GlassSectionLabel("Visual style")
+        GlassSegmentedControl(
+            items = UiStyle.entries.map { it.label },
+            selectedIndex = appearance.uiStyle.ordinal,
+            onSelect = { idx ->
+                onUpdate(appearance.copy(uiStyle = UiStyle.entries[idx]))
+            },
+        )
+        Text(
+            text = when (appearance.uiStyle) {
+                UiStyle.EXPRESSIVE -> "Material 3 Expressive with bold display headers, tonal hero cards, and asymmetric bento actions."
+                UiStyle.MINIMAL_OBSIDIAN -> "Precision dark workspace with hairline borders, status ring, and compact monospace metadata."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = cs.onSurfaceVariant,
+        )
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        GlassSectionLabel("Theme")
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ThemeCanvas.uiChoices.forEach { canvas ->
+                CanvasSwatchChip(
+                    canvas = canvas,
+                    selected = normalizedCanvas == canvas,
+                    onClick = { onUpdate(appearance.copy(canvas = canvas)) },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ColorPanel(
     appearance: UiAppearance,
     dynamicSupported: Boolean,
     hexText: String,
@@ -324,206 +426,133 @@ private fun ThemePanel(
     onUpdate: (UiAppearance) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
+    val isMaterialYou = appearance.accentMode == AccentMode.MATERIAL_YOU && dynamicSupported
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        GlassSectionLabel("Canvas")
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            ThemeCanvas.entries.forEach { canvas ->
-                CanvasSwatchChip(
-                    canvas = canvas,
-                    selected = appearance.canvas == canvas,
-                    onClick = { onUpdate(appearance.copy(canvas = canvas)) },
+    GlassSwitchRow(
+        title = "Material You (Android 12+)",
+        subtitle = if (dynamicSupported) {
+            "Adapt tonal hero, bento, and navigation colors from your wallpaper."
+        } else {
+            "Requires Android 12 or newer."
+        },
+        checked = isMaterialYou,
+        enabled = dynamicSupported,
+        onCheckedChange = { enabled ->
+            onUpdate(
+                appearance.copy(
+                    accentMode = if (enabled) AccentMode.MATERIAL_YOU else AccentMode.PRESET,
                 )
-            }
-        }
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        GlassSectionLabel("Accent mode")
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            AccentMode.entries.forEach { mode ->
-                val enabled = mode != AccentMode.MATERIAL_YOU || dynamicSupported
-                GlassChip(
-                    selected = appearance.accentMode == mode,
-                    enabled = enabled,
-                    onClick = { onUpdate(appearance.copy(accentMode = mode)) },
-                    label = mode.label,
-                )
-            }
-        }
-        if (!dynamicSupported) {
-            Text(
-                text = "Wallpaper colors require Android 12 or newer.",
-                style = MaterialTheme.typography.bodySmall,
-                color = cs.onSurfaceVariant,
             )
-        }
-    }
+        },
+    )
 
-    when (appearance.accentMode) {
-        AccentMode.PRESET -> {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                GlassSectionLabel("Preset swatches")
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    AccentPreset.entries.forEach { preset ->
-                        AccentSwatchChip(
-                            label = preset.label,
-                            color = UiAppearance.parseColor(preset.hex) ?: cs.primary,
-                            selected = appearance.accentPreset == preset,
-                            onClick = {
-                                onUpdate(
-                                    appearance.copy(
-                                        accentMode = AccentMode.PRESET,
-                                        accentPreset = preset,
+    if (!isMaterialYou) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            GlassSectionLabel("Color source")
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                GlassChip(
+                    selected = appearance.accentMode == AccentMode.PRESET,
+                    onClick = { onUpdate(appearance.copy(accentMode = AccentMode.PRESET)) },
+                    label = "Curated & Presets",
+                )
+                GlassChip(
+                    selected = appearance.accentMode == AccentMode.CUSTOM_HEX,
+                    onClick = { onUpdate(appearance.copy(accentMode = AccentMode.CUSTOM_HEX)) },
+                    label = "Custom HEX",
+                )
+            }
+        }
+
+        when (appearance.accentMode) {
+            AccentMode.PRESET, AccentMode.MATERIAL_YOU -> {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GlassSectionLabel("Palette")
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AccentPreset.entries.forEach { preset ->
+                            val label = if (preset == AccentPreset.LIME) {
+                                if (appearance.uiStyle == UiStyle.MINIMAL_OBSIDIAN) "Obsidian Default" else "Expressive Default"
+                            } else {
+                                preset.label
+                            }
+                            val swatchHex = if (preset == AccentPreset.LIME && appearance.uiStyle == UiStyle.MINIMAL_OBSIDIAN) {
+                                "#3CE582"
+                            } else {
+                                preset.hex
+                            }
+                            AccentSwatchChip(
+                                label = label,
+                                color = UiAppearance.parseColor(swatchHex) ?: cs.primary,
+                                selected = appearance.accentPreset == preset,
+                                onClick = {
+                                    onUpdate(
+                                        appearance.copy(
+                                            accentMode = AccentMode.PRESET,
+                                            accentPreset = preset,
+                                        )
                                     )
-                                )
-                            },
-                        )
+                                },
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        AccentMode.CUSTOM_HEX -> {
-            val parsed = UiAppearance.parseColor(hexText)
-            val isError = hexText.isNotBlank() && parsed == null
-            val swatchColor = parsed ?: UiAppearance.parseColor(appearance.customAccentHex) ?: cs.primary
+            AccentMode.CUSTOM_HEX -> {
+                val parsed = UiAppearance.parseColor(hexText)
+                val isError = hexText.isNotBlank() && parsed == null
+                val swatchColor = parsed ?: UiAppearance.parseColor(appearance.customAccentHex) ?: cs.primary
 
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                GlassSectionLabel("Custom HEX")
-                GlassTextField(
-                    value = hexText,
-                    onValueChange = onHexTextChange,
-                    label = "Accent HEX",
-                    placeholder = "#4ADE80",
-                    isError = isError,
-                    supportingText = if (isError) {
-                        "Use #RRGGBB (example: #22D3EE)"
-                    } else {
-                        "Contrast adjusts automatically for light and dark canvases."
-                    },
-                    leadingIcon = {
-                        Box(
-                            modifier = Modifier
-                                .size(20.dp)
-                                .clip(CircleShape)
-                                .background(swatchColor)
-                                .border(1.dp, cs.outline, CircleShape),
-                        )
-                    },
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.Characters,
-                        autoCorrectEnabled = false,
-                        imeAction = ImeAction.Done,
-                    ),
-                    keyboardActions = KeyboardActions(onDone = { onDoneHex() }),
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    QuickHueSwatches.forEach { hex ->
-                        val color = UiAppearance.parseColor(hex) ?: cs.primary
-                        val selected = appearance.customAccentHex.equals(hex, ignoreCase = true)
-                        QuickHueDot(
-                            hex = hex,
-                            color = color,
-                            selected = selected,
-                            onClick = {
-                                onHexTextChange(hex)
-                            },
-                        )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GlassSectionLabel("Custom HEX")
+                    GlassTextField(
+                        value = hexText,
+                        onValueChange = onHexTextChange,
+                        label = "Accent HEX",
+                        placeholder = "#C6F378",
+                        isError = isError,
+                        supportingText = if (isError) {
+                            "Use #RRGGBB (example: #3CE582)"
+                        } else {
+                            "Contrast adjusts automatically for light and dark canvases."
+                        },
+                        leadingIcon = {
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(swatchColor)
+                                    .border(1.dp, cs.outline, CircleShape),
+                            )
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Characters,
+                            autoCorrectEnabled = false,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { onDoneHex() }),
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        QuickHueSwatches.forEach { hex ->
+                            val color = UiAppearance.parseColor(hex) ?: cs.primary
+                            val selected = appearance.customAccentHex.equals(hex, ignoreCase = true)
+                            QuickHueDot(
+                                hex = hex,
+                                color = color,
+                                selected = selected,
+                                onClick = { onHexTextChange(hex) },
+                            )
+                        }
                     }
                 }
-            }
-        }
-
-        AccentMode.MATERIAL_YOU -> {
-            Text(
-                text = if (dynamicSupported) {
-                    "Uses your Android wallpaper accent on the selected canvas."
-                } else {
-                    "Wallpaper colors require Android 12 or newer."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = cs.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun GlassPanel(
-    appearance: UiAppearance,
-    onUpdate: (UiAppearance) -> Unit,
-) {
-    val cs = MaterialTheme.colorScheme
-
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        GlassSectionLabel("Glass intensity")
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            GlassIntensity.entries.forEach { level ->
-                GlassChip(
-                    selected = appearance.glassIntensity == level,
-                    onClick = { onUpdate(appearance.copy(glassIntensity = level)) },
-                    label = level.label,
-                )
-            }
-        }
-        val description = when (appearance.glassIntensity) {
-            GlassIntensity.OFF -> "Flat canvas with no blur or backdrop glow."
-            GlassIntensity.SUBTLE -> "Light frost with low backdrop tint."
-            GlassIntensity.BALANCED -> "Standard frosted surfaces and backdrop glow."
-            GlassIntensity.FROSTED -> "Stronger frost and deeper modal blur."
-        }
-        Text(
-            text = description,
-            style = MaterialTheme.typography.bodySmall,
-            color = cs.onSurfaceVariant,
-        )
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        GlassSectionLabel("Corner style")
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            CornerStyle.entries.forEach { style ->
-                GlassChip(
-                    selected = appearance.cornerStyle == style,
-                    onClick = { onUpdate(appearance.copy(cornerStyle = style)) },
-                    label = style.label,
-                )
-            }
-        }
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        GlassSectionLabel("Layout density")
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            UiDensity.entries.forEach { density ->
-                GlassChip(
-                    selected = appearance.density == density,
-                    onClick = { onUpdate(appearance.copy(density = density)) },
-                    label = density.label,
-                )
             }
         }
     }
@@ -531,7 +560,7 @@ private fun GlassPanel(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MotionPanel(
+private fun MotionAndDensityPanel(
     appearance: UiAppearance,
     onUpdate: (UiAppearance) -> Unit,
 ) {
@@ -583,6 +612,22 @@ private fun MotionPanel(
         }
     }
 
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        GlassSectionLabel("Layout density")
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            UiDensity.entries.forEach { density ->
+                GlassChip(
+                    selected = appearance.density == density,
+                    onClick = { onUpdate(appearance.copy(density = density)) },
+                    label = density.label,
+                )
+            }
+        }
+    }
+
     GlassSwitchRow(
         title = "Haptic feedback",
         subtitle = "Subtle tap feedback on buttons and toggles",
@@ -597,29 +642,39 @@ private fun CanvasSwatchChip(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
+    val exp = LocalExpressiveColors.current
+    val style = LocalUiStyle.current
     val shapes = LocalGlassShapes.current
     val motion = LocalMotionConfig.current
     val density = LocalUiDensity.current
     val haptic = rememberGlassHaptic()
-    val isDark = LocalIsDarkTheme.current
     val cs = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
 
     val bg = when {
-        selected -> cs.primary.copy(alpha = 0.24f)
-        isDark -> Color.White.copy(alpha = 0.08f)
-        else -> cs.surfaceContainerHigh
+        style == UiStyle.MINIMAL_OBSIDIAN && selected -> exp.navActivePill
+        style == UiStyle.MINIMAL_OBSIDIAN -> exp.surface
+        selected -> cs.primary
+        else -> exp.surface
     }
-    val rim = if (selected) cs.primary.copy(alpha = 0.65f) else cs.outlineVariant
-    val fg = if (selected && !isDark) cs.primary else cs.onSurface
+    val rim = when {
+        style == UiStyle.MINIMAL_OBSIDIAN && selected -> exp.navActiveText.copy(alpha = 0.55f)
+        style == UiStyle.MINIMAL_OBSIDIAN -> exp.surfaceBorder
+        selected -> Color.Transparent
+        else -> exp.surfaceBorder.copy(alpha = 0.55f)
+    }
+    val fg = when {
+        style == UiStyle.MINIMAL_OBSIDIAN && selected -> exp.navActiveText
+        style == UiStyle.MINIMAL_OBSIDIAN -> cs.onSurface
+        selected -> UiAppearance.deriveOnColor(cs.primary)
+        else -> cs.onSurface
+    }
 
-    val swatchBrush = when (canvas) {
-        ThemeCanvas.AMOLED -> Brush.linearGradient(listOf(Color(0xFF000000), Color(0xFF14181D)))
-        ThemeCanvas.MIDNIGHT_NAVY -> Brush.linearGradient(listOf(Color(0xFF070D1A), Color(0xFF18243E)))
-        ThemeCanvas.SLATE_DARK -> Brush.linearGradient(listOf(Color(0xFF111418), Color(0xFF2C333C)))
-        ThemeCanvas.WARM_PAPER -> Brush.linearGradient(listOf(Color(0xFFF7F3EC), Color(0xFFE2DBCE)))
-        ThemeCanvas.LIGHT -> Brush.linearGradient(listOf(Color(0xFFFFFFFF), Color(0xFFE2E9E6)))
-        ThemeCanvas.SYSTEM -> Brush.horizontalGradient(listOf(Color(0xFF111418), Color(0xFFF8FAF9)))
+    val swatchBrush = when (canvas.normalizedForUi()) {
+        ThemeCanvas.AMOLED -> Brush.linearGradient(listOf(Color(0xFF000000), Color(0xFF141814)))
+        ThemeCanvas.SLATE_DARK -> Brush.linearGradient(listOf(Color(0xFF0D110E), Color(0xFF2E530B)))
+        ThemeCanvas.LIGHT -> Brush.linearGradient(listOf(Color(0xFFF7F9F4), Color(0xFFB6F462)))
+        else -> Brush.horizontalGradient(listOf(Color(0xFF0D110E), Color(0xFFF7F9F4)))
     }
 
     Surface(
@@ -638,7 +693,8 @@ private fun CanvasSwatchChip(
             ),
         shape = shapes.chipShape,
         color = bg,
-        border = BorderStroke(1.dp, rim),
+        contentColor = fg,
+        border = if (rim.alpha > 0.01f) BorderStroke(1.dp, rim) else null,
     ) {
         Row(
             modifier = Modifier.padding(
@@ -656,10 +712,10 @@ private fun CanvasSwatchChip(
                     .border(1.dp, cs.outline, CircleShape),
             )
             Text(
-                text = canvas.label,
+                text = canvas.normalizedForUi().label,
                 color = fg,
                 style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1,
                 softWrap = false,
             )
@@ -674,6 +730,8 @@ private fun AccentSwatchChip(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
+    val exp = LocalExpressiveColors.current
+    val style = LocalUiStyle.current
     val shapes = LocalGlassShapes.current
     val motion = LocalMotionConfig.current
     val density = LocalUiDensity.current
@@ -683,11 +741,14 @@ private fun AccentSwatchChip(
     val interaction = remember { MutableInteractionSource() }
 
     val bg = when {
-        selected -> color.copy(alpha = if (isDark) 0.24f else 0.16f)
-        isDark -> Color.White.copy(alpha = 0.08f)
-        else -> cs.surfaceContainerHigh
+        selected -> color.copy(alpha = if (isDark) 0.24f else 0.18f)
+        else -> exp.surface
     }
-    val rim = if (selected) color.copy(alpha = 0.72f) else cs.outlineVariant
+    val rim = when {
+        selected -> color.copy(alpha = 0.72f)
+        style == UiStyle.MINIMAL_OBSIDIAN -> exp.surfaceBorder
+        else -> exp.surfaceBorder.copy(alpha = 0.55f)
+    }
     val checkTint = UiAppearance.deriveOnColor(color)
 
     Surface(
@@ -706,6 +767,7 @@ private fun AccentSwatchChip(
             ),
         shape = shapes.chipShape,
         color = bg,
+        contentColor = cs.onSurface,
         border = BorderStroke(1.dp, rim),
     ) {
         Row(
@@ -737,7 +799,7 @@ private fun AccentSwatchChip(
                 text = label,
                 color = cs.onSurface,
                 style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1,
                 softWrap = false,
             )

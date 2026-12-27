@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -87,6 +88,8 @@ fun UnlockWizardSheet(
     onDismiss: () -> Unit,
 ) {
     val sem = LocalSpdhostColors.current
+    val style = LocalUiStyle.current
+    val exp = LocalExpressiveColors.current
     val shapes = LocalGlassShapes.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val cbootPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -127,6 +130,7 @@ fun UnlockWizardSheet(
         sheetState = sheetState,
         shape = shapes.sheet,
         containerColor = glassSheetContainerColor(),
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Column(
             modifier = Modifier
@@ -144,12 +148,25 @@ fun UnlockWizardSheet(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f),
                 ) {
-                    Icon(Icons.Rounded.LockOpen, contentDescription = null, tint = sem.danger, modifier = Modifier.size(22.dp))
-                    Text("Bootloader Unlock", style = MaterialTheme.typography.titleLarge)
+                    GlassIconTile(
+                        icon = Icons.Rounded.LockOpen,
+                        accent = sem.danger,
+                    )
+                    Text(
+                        text = "Bootloader Unlock",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
                 }
-                TextButton(onClick = onDismiss) { Text("Close") }
+                GlassOutlinedButton(
+                    onClick = onDismiss,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+                ) {
+                    Text("Close", style = MaterialTheme.typography.labelLarge)
+                }
             }
 
             if (unlock.busy) {
@@ -173,6 +190,7 @@ fun UnlockWizardSheet(
                         Text(
                             "splloader was erased in Step 3. Your backup is saved in ${unlock.workDir?.name ?: "unlock-work"}. Finish Step 5 or run Step 6 Restore below.",
                             style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
                         )
                     }
                 }
@@ -189,7 +207,7 @@ fun UnlockWizardSheet(
 
             unlock.message?.let { msg ->
                 GlassBanner(accent = sem.info) {
-                    Text(msg, style = MaterialTheme.typography.bodySmall)
+                    Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                 }
             }
 
@@ -200,7 +218,11 @@ fun UnlockWizardSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Preflight & cboot", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Preflight & cboot",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
                     GlassPill(accent = if (preflight.ok && hasLoader) sem.success else sem.warning) {
                         Text(
                             text = if (preflight.ok && hasLoader) "Ready" else "Action needed",
@@ -307,7 +329,11 @@ fun UnlockWizardSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Lock Status (read-only)", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Lock Status (read-only)",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
                     unlock.lockStatus?.let { st ->
                         GlassPill(accent = if (st.unlocked) sem.success else sem.warning) {
                             Text(
@@ -342,9 +368,15 @@ fun UnlockWizardSheet(
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            HorizontalDivider(
+                color = if (style == UiStyle.MINIMAL_OBSIDIAN) exp.surfaceBorder else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+            )
 
-            Text("6-Step Unlock Sequence", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "6-Step Unlock Sequence",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
             Text(
                 "Stage: ${unlock.stage.label}. Between sessions, unplug and hold the boot key again before reconnecting.",
                 style = MaterialTheme.typography.bodySmall,

@@ -72,7 +72,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install test dependencies
         run: |
@@ -176,7 +176,7 @@ jobs:
     outputs:
       release_tag: ${{ steps.meta.outputs.release_tag }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install cross-build dependencies
         run: |
@@ -191,7 +191,7 @@ jobs:
           echo "$HOME/.local/bin" >>"$GITHUB_PATH"
 
       - name: Cache static libusb sysroots
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             no-root/.cross-arm32/sysroot
@@ -199,7 +199,7 @@ jobs:
           key: ${{ runner.os }}-libusb-${{ env.LIBUSB_TAG }}-${{ hashFiles('no-root/scripts/cross-arm32.sh', 'no-root/scripts/cross-arm64.sh') }}
 
       - name: Cache zig compiler cache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/zig
           key: ${{ runner.os }}-zig-${{ env.ZIGLANG_VERSION }}-${{ hashFiles('no-root/src/**', 'no-root/spd_dump/*.c', 'no-root/spd_dump/*.h') }}
@@ -261,7 +261,7 @@ jobs:
           unzip -l dist/arm64/spdhost-arm64-static-*.zip
 
       - name: Upload cross-build dist
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-${{ github.sha }}
           retention-days: 14
@@ -278,26 +278,26 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up JDK
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           java-version: ${{ env.JAVA_VERSION }}
           distribution: ${{ env.JAVA_DISTRIBUTION }}
 
       - name: Set up the Android SDK
-        uses: android-actions/setup-android@v4
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           cmdline-tools-version: ${{ env.ANDROID_CMDLINE_TOOLS }}
           packages: ${{ env.ANDROID_PACKAGES }}
           log-accepted-android-sdk-licenses: false
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v6
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       - name: Cache Robolectric runtime JARs
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/repository/org/robolectric
           key: ${{ runner.os }}-robolectric-${{ hashFiles('android/gradle/libs.versions.toml', 'android/app/build.gradle.kts', 'android/app/src/test/**/LifecycleE8Test.kt', 'android/app/src/test/**/FakeChildE8Test.kt') }}
@@ -318,16 +318,16 @@ jobs:
       app_version: ${{ steps.gradle.outputs.app_version }}
       signed: ${{ steps.gradle.outputs.signed }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up JDK
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           java-version: ${{ env.JAVA_VERSION }}
           distribution: ${{ env.JAVA_DISTRIBUTION }}
 
       - name: Set up the Android SDK + NDK r26c
-        uses: android-actions/setup-android@v4
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           cmdline-tools-version: ${{ env.ANDROID_CMDLINE_TOOLS }}
           packages: ${{ env.ANDROID_PACKAGES }} ndk;${{ env.ANDROID_NDK_VERSION }}
@@ -340,7 +340,7 @@ jobs:
             autoconf automake libtool pkg-config file unzip binutils >/dev/null
 
       - name: Cache libusb source tree
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/libusb-src
           key: ${{ runner.os }}-libusb-src-${{ env.LIBUSB_TAG }}
@@ -381,7 +381,7 @@ jobs:
           echo "short=$(printf '%s' "$sha" | cut -c1-7)" >>"$GITHUB_OUTPUT"
 
       - name: Upload APK native core
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: apk-native-core-${{ github.sha }}
           retention-days: 14
@@ -389,7 +389,7 @@ jobs:
           if-no-files-found: error
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v6
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       - name: Assemble signed release or debug APK
         id: gradle
@@ -479,7 +479,7 @@ jobs:
           echo "signed=$([ "$variant" = release ] && echo true || echo false)" >>"$GITHUB_OUTPUT"
 
       - name: Upload APK artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: spdhost-apk-${{ github.sha }}
           retention-days: 14
@@ -501,18 +501,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Download cross-build dist
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist-${{ github.sha }}
           path: release-dist
 
       - name: Download APK artifact
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: spdhost-apk-${{ github.sha }}
           path: release-apk
@@ -662,7 +662,7 @@ jobs:
           echo "is_prerelease=$is_prerelease" >>"$GITHUB_OUTPUT"
 
       - name: Attest release build provenance
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             stage/spdhost-app-*.apk
@@ -708,7 +708,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/scripts
           fetch-depth: 1

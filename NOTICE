@@ -34,3 +34,5 @@ Upstream & Third-Party Credits
 - libusb 1.0 (https://github.com/libusb/libusb) — LGPL-2.1-or-later.
 - musl libc (https://musl.libc.org) — MIT License.
 - AndroidX & Jetpack Compose — Apache License 2.0.
+- Plus Jakarta Sans (https://github.com/tokotype/PlusJakartaSans) — SIL Open
+  Font License 1.1 (OFL-1.1), bundled in android/app/src/main/res/font/.

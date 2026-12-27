@@ -1,5 +1,6 @@
 package io.github.seuj09.spdhost.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -74,6 +75,8 @@ fun ExpertDiagnosticsSheet(
     onDismiss: () -> Unit,
 ) {
     val sem = LocalSpdhostColors.current
+    val style = LocalUiStyle.current
+    val exp = LocalExpressiveColors.current
     val shapes = LocalGlassShapes.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val isRootMode = options.transportMode == TransportMode.ROOT_DIRECT
@@ -122,6 +125,7 @@ fun ExpertDiagnosticsSheet(
         sheetState = sheetState,
         shape = shapes.sheet,
         containerColor = glassSheetContainerColor(),
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Column(
             modifier = Modifier
@@ -438,7 +442,9 @@ fun ExpertDiagnosticsSheet(
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            HorizontalDivider(
+                color = if (style == UiStyle.MINIMAL_OBSIDIAN) exp.surfaceBorder else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+            )
 
             // 3. Read-Only Hardware Probes
             GlassCard(shape = shapes.inner, contentPadding = 12.dp) {
@@ -512,6 +518,8 @@ fun ExpertDiagnosticsSheet(
 @Composable
 private fun RootUsbDeviceRow(dev: RootUsbDevice) {
     val sem = LocalSpdhostColors.current
+    val style = LocalUiStyle.current
+    val exp = LocalExpressiveColors.current
     val shapes = LocalGlassShapes.current
     val tag = when {
         dev.isBrom -> "BROM" to sem.success
@@ -520,9 +528,14 @@ private fun RootUsbDeviceRow(dev: RootUsbDevice) {
         else -> null
     }
     Surface(
-        color = sem.monoSurface.copy(alpha = 0.78f),
+        color = if (style == UiStyle.MINIMAL_OBSIDIAN) exp.canvas else sem.monoSurface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         shape = shapes.inner,
-        border = glassSpecularBorder(accent = tag?.second),
+        border = if (style == UiStyle.MINIMAL_OBSIDIAN) {
+            BorderStroke(1.dp, tag?.second?.copy(alpha = 0.45f) ?: exp.surfaceBorder)
+        } else {
+            tag?.second?.let { BorderStroke(1.dp, it.copy(alpha = 0.30f)) }
+        },
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
@@ -569,6 +582,8 @@ private fun RootUsbDeviceRow(dev: RootUsbDevice) {
 @Composable
 private fun NoRootUsbDeviceRow(dev: DeviceInfo, stateLabel: String) {
     val sem = LocalSpdhostColors.current
+    val style = LocalUiStyle.current
+    val exp = LocalExpressiveColors.current
     val shapes = LocalGlassShapes.current
     val tag = when {
         dev.isBrom -> "BROM" to sem.success
@@ -577,9 +592,14 @@ private fun NoRootUsbDeviceRow(dev: DeviceInfo, stateLabel: String) {
         else -> null
     }
     Surface(
-        color = sem.monoSurface.copy(alpha = 0.78f),
+        color = if (style == UiStyle.MINIMAL_OBSIDIAN) exp.canvas else sem.monoSurface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         shape = shapes.inner,
-        border = glassSpecularBorder(accent = tag?.second),
+        border = if (style == UiStyle.MINIMAL_OBSIDIAN) {
+            BorderStroke(1.dp, tag?.second?.copy(alpha = 0.45f) ?: exp.surfaceBorder)
+        } else {
+            tag?.second?.let { BorderStroke(1.dp, it.copy(alpha = 0.30f)) }
+        },
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(

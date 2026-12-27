@@ -22,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -31,7 +32,6 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
@@ -96,8 +96,15 @@ fun AboutScreen(
 ) {
     val ctx = LocalContext.current
     val sem = LocalSpdhostColors.current
+    val style = LocalUiStyle.current
+    val exp = LocalExpressiveColors.current
     val shapes = LocalGlassShapes.current
     val density = LocalUiDensity.current
+    val dividerColor = if (style == UiStyle.MINIMAL_OBSIDIAN) {
+        exp.surfaceBorder
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+    }
 
     var showBuildInfo by rememberSaveable { mutableStateOf(false) }
     var showCapabilities by rememberSaveable { mutableStateOf(false) }
@@ -124,9 +131,16 @@ fun AboutScreen(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(density.sectionGap),
     ) {
+        Text(
+            text = "Settings",
+            style = MaterialTheme.typography.headlineSmall,
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+
         // 1. Live-preview Appearance Studio Hero Tile
         GlassCard(
             accent = MaterialTheme.colorScheme.primary,
@@ -153,12 +167,11 @@ fun AboutScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = "Appearance Studio",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "${appearance.canvas.label} · $accentLabel · Glass ${appearance.glassIntensity.label}",
+                            text = "${appearance.summaryText()} · $accentLabel",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -176,9 +189,10 @@ fun AboutScreen(
 
             // Compact live swatch & spec preview strip
             Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                color = if (style == UiStyle.MINIMAL_OBSIDIAN) exp.canvas else MaterialTheme.colorScheme.surfaceContainerLow,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 shape = shapes.inner,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                border = if (style == UiStyle.MINIMAL_OBSIDIAN) BorderStroke(1.dp, exp.surfaceBorder) else null,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 FlowRow(
@@ -205,7 +219,7 @@ fun AboutScreen(
                         )
                     }
                     Text(
-                        text = "${appearance.cornerStyle.label} corners",
+                        text = "Expressive & Minimal Obsidian styles",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -365,7 +379,7 @@ fun AboutScreen(
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (updates.hasAppUpdate && rel != null) {
                     GlassButton(onClick = { onOpenUrl(rel.htmlUrl) }) {
-                        Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.size(6.dp))
                         Text("Download v${rel.latestAppVersion}", fontWeight = FontWeight.SemiBold)
                     }
@@ -437,7 +451,7 @@ fun AboutScreen(
                 BentoActionTile(
                     title = "Releases",
                     subtitle = "APKs & FDL packs",
-                    icon = Icons.Rounded.OpenInNew,
+                    icon = Icons.AutoMirrored.Rounded.OpenInNew,
                     accent = sem.warning,
                     onClick = { onOpenUrl(GitHubHosts.RELEASES_WEB_URL) },
                     modifier = Modifier
@@ -555,7 +569,7 @@ fun AboutScreen(
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            HorizontalDivider(color = dividerColor)
 
             // Collapsible Build Info
             CollapsibleRow(
@@ -592,7 +606,7 @@ fun AboutScreen(
             }
 
             if (caps != null) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                HorizontalDivider(color = dividerColor)
                 CollapsibleRow(
                     title = "Core capabilities",
                     subtitle = "${caps.caps.size} reported",
@@ -605,7 +619,7 @@ fun AboutScreen(
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+            HorizontalDivider(color = dividerColor)
 
             // Collapsible Open-Source Licenses
             CollapsibleRow(

@@ -91,7 +91,14 @@ fun CustomLoaderDialog(
     val ctx = LocalContext.current
     val focusManager = LocalFocusManager.current
     val sem = LocalSpdhostColors.current
+    val style = LocalUiStyle.current
+    val exp = LocalExpressiveColors.current
     val scope = rememberCoroutineScope()
+    val dividerColor = if (style == UiStyle.MINIMAL_OBSIDIAN) {
+        exp.surfaceBorder
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+    }
 
     var label by rememberSaveable { mutableStateOf(existing?.label ?: "Custom Chip") }
     var fdl1Addr by rememberSaveable { mutableStateOf(existing?.fdl1Addr ?: "0x65000800") }
@@ -198,7 +205,7 @@ fun CustomLoaderDialog(
             }
         }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+        HorizontalDivider(color = dividerColor)
 
         // Scrollable Body (flattened layout — no card-in-card nesting)
         Column(
@@ -254,7 +261,7 @@ fun CustomLoaderDialog(
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+            HorizontalDivider(color = dividerColor)
 
             // FDL1
             GlassSectionLabel("FDL1 (REQUIRED)")
@@ -290,7 +297,7 @@ fun CustomLoaderDialog(
                 } else null,
             )
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+            HorizontalDivider(color = dividerColor)
 
             // FDL2
             GlassSectionLabel("FDL2 (REQUIRED)")
@@ -326,7 +333,7 @@ fun CustomLoaderDialog(
                 } else null,
             )
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+            HorizontalDivider(color = dividerColor)
 
             // Optional No-Verify Stub
             Row(

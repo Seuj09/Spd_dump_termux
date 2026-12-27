@@ -195,11 +195,9 @@ static int danger_step_at(int j, char *key, size_t ksz, char *label, size_t lsz)
 		snprintf(label, lsz, "%s verity", a[0] == '0' ? "disable" : "enable");
 		return 1;
 	}
-	if (!strcmp(c, "repartition")) {
-		snprintf(key, ksz, "repartition %d", j);
-		snprintf(label, lsz, "repartition from %.64s", a);
-		return 1;
-	}
+	/* repartition is not listed here on purpose: whether it moves rows is only
+	 * known after the live table is read, so it asks at its own step with the
+	 * count rather than riding on an earlier typed word. */
 	return 0;
 }
 

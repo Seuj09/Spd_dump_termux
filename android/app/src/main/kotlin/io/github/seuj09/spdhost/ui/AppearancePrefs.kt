@@ -20,24 +20,43 @@ import androidx.compose.ui.unit.dp
 import java.util.Locale
 import kotlin.math.roundToInt
 
-enum class ThemeCanvas(val key: String, val label: String) {
-    AMOLED("amoled", "AMOLED"),
-    MIDNIGHT_NAVY("midnight", "Midnight"),
-    SLATE_DARK("slate", "Slate"),
-    WARM_PAPER("paper", "Paper"),
-    LIGHT("light", "Light"),
-    SYSTEM("system", "System");
+enum class UiStyle(val key: String, val label: String) {
+    EXPRESSIVE("expressive", "Expressive"),
+    MINIMAL_OBSIDIAN("obsidian", "Minimal Obsidian");
 
     companion object {
+        fun fromKey(raw: String?): UiStyle =
+            entries.firstOrNull { it.key == raw } ?: EXPRESSIVE
+    }
+}
+
+enum class ThemeCanvas(val key: String, val label: String) {
+    AMOLED("amoled", "AMOLED"),
+    MIDNIGHT_NAVY("midnight", "Dark"),
+    SLATE_DARK("slate", "Dark"),
+    WARM_PAPER("paper", "Light"),
+    LIGHT("light", "Light"),
+    SYSTEM("system", "Auto");
+
+    /** Maps legacy dark/light variants onto the 4 streamlined UI choices. */
+    fun normalizedForUi(): ThemeCanvas = when (this) {
+        MIDNIGHT_NAVY -> SLATE_DARK
+        WARM_PAPER -> LIGHT
+        else -> this
+    }
+
+    companion object {
+        val uiChoices: List<ThemeCanvas> = listOf(SYSTEM, SLATE_DARK, LIGHT, AMOLED)
+
         fun fromKey(raw: String?): ThemeCanvas =
-            entries.firstOrNull { it.key == raw } ?: AMOLED
+            entries.firstOrNull { it.key == raw } ?: SYSTEM
     }
 }
 
 enum class AccentMode(val key: String, val label: String) {
     PRESET("preset", "Presets"),
     CUSTOM_HEX("hex", "Custom"),
-    MATERIAL_YOU("dynamic", "Wallpaper");
+    MATERIAL_YOU("dynamic", "Material You");
 
     companion object {
         fun fromKey(raw: String?): AccentMode =
@@ -46,7 +65,8 @@ enum class AccentMode(val key: String, val label: String) {
 }
 
 enum class AccentPreset(val key: String, val label: String, val hex: String) {
-    EMERALD("emerald", "Emerald", "#4ADE80"),
+    LIME("lime", "Expressive Lime", "#C6F378"),
+    EMERALD("emerald", "Emerald", "#3CE582"),
     CYAN("cyan", "Cyan", "#22D3EE"),
     COBALT("cobalt", "Cobalt", "#60A5FA"),
     VIOLET("violet", "Violet", "#A78BFA"),
@@ -56,7 +76,7 @@ enum class AccentPreset(val key: String, val label: String, val hex: String) {
 
     companion object {
         fun fromKey(raw: String?): AccentPreset =
-            entries.firstOrNull { it.key == raw } ?: EMERALD
+            entries.firstOrNull { it.key == raw } ?: LIME
     }
 }
 
@@ -92,7 +112,7 @@ enum class GlassIntensity(val key: String, val label: String) {
 
     companion object {
         fun fromKey(raw: String?): GlassIntensity =
-            entries.firstOrNull { it.key == raw } ?: BALANCED
+            entries.firstOrNull { it.key == raw } ?: OFF
     }
 }
 
@@ -119,13 +139,14 @@ enum class UiDensity(val key: String, val label: String) {
 
 @Immutable
 data class UiAppearance(
-    val canvas: ThemeCanvas = ThemeCanvas.AMOLED,
+    val uiStyle: UiStyle = UiStyle.EXPRESSIVE,
+    val canvas: ThemeCanvas = ThemeCanvas.SYSTEM,
     val accentMode: AccentMode = AccentMode.PRESET,
-    val accentPreset: AccentPreset = AccentPreset.EMERALD,
-    val customAccentHex: String = "#4ADE80",
+    val accentPreset: AccentPreset = AccentPreset.LIME,
+    val customAccentHex: String = "#C6F378",
     val motionPreset: MotionPreset = MotionPreset.SMOOTH,
     val motionSpeed: MotionSpeed = MotionSpeed.NORMAL,
-    val glassIntensity: GlassIntensity = GlassIntensity.BALANCED,
+    val glassIntensity: GlassIntensity = GlassIntensity.OFF,
     val cornerStyle: CornerStyle = CornerStyle.BALANCED,
     val density: UiDensity = UiDensity.COMFORTABLE,
     val hapticsEnabled: Boolean = true,
@@ -146,9 +167,12 @@ data class UiAppearance(
         ThemeCanvas.SYSTEM -> ThemeMode.SYSTEM
     }
 
+    fun summaryText(): String = "${uiStyle.label} · ${canvas.normalizedForUi().label}"
+
     companion object {
         val Default = UiAppearance()
 
+        private const val KEY_UI_STYLE = "ui_style"
         private const val KEY_LEGACY_THEME_MODE = "ui_theme_mode"
         private const val KEY_LEGACY_LIQUID_GLASS = "ui_liquid_glass"
         private const val KEY_CANVAS = "ui_canvas"
@@ -162,7 +186,7 @@ data class UiAppearance(
         private const val KEY_DENSITY = "ui_density"
         private const val KEY_HAPTICS = "ui_haptics"
 
-        private val DARK_ON_COLOR = Color(0xFF050806)
+        private val DARK_ON_COLOR = Color(0xFF0E1409)
 
         fun normalizeHex(raw: String): String? {
             val cleaned = raw.trim().removePrefix("#").uppercase(Locale.ROOT)
@@ -184,7 +208,7 @@ data class UiAppearance(
             return if (darkContrast >= whiteContrast) DARK_ON_COLOR else Color.White
         }
 
-        fun fromLegacy(mode: ThemeMode, liquidGlass: Boolean = true): UiAppearance {
+        fun fromLegacy(mode: ThemeMode, liquidGlass: Boolean = false): UiAppearance {
             val canvas = when (mode) {
                 ThemeMode.AMOLED -> ThemeCanvas.AMOLED
                 ThemeMode.DARK -> ThemeCanvas.SLATE_DARK
@@ -198,25 +222,33 @@ data class UiAppearance(
         }
 
         fun loadFrom(prefs: SharedPreferences): UiAppearance {
+            val uiStyle = UiStyle.fromKey(prefs.getString(KEY_UI_STYLE, null))
+
             val canvasRaw = prefs.getString(KEY_CANVAS, null)
             val canvas = if (canvasRaw != null) {
                 ThemeCanvas.fromKey(canvasRaw)
-            } else {
+            } else if (prefs.contains(KEY_LEGACY_THEME_MODE)) {
                 when (ThemeMode.fromKey(prefs.getString(KEY_LEGACY_THEME_MODE, null))) {
                     ThemeMode.AMOLED -> ThemeCanvas.AMOLED
                     ThemeMode.DARK -> ThemeCanvas.SLATE_DARK
                     ThemeMode.LIGHT -> ThemeCanvas.LIGHT
                     ThemeMode.SYSTEM -> ThemeCanvas.SYSTEM
                 }
+            } else {
+                Default.canvas
             }
 
             val glassRaw = prefs.getString(KEY_GLASS_INTENSITY, null)
             val glassIntensity = if (glassRaw != null) {
                 GlassIntensity.fromKey(glassRaw)
-            } else if (prefs.contains(KEY_LEGACY_LIQUID_GLASS) && !prefs.getBoolean(KEY_LEGACY_LIQUID_GLASS, true)) {
-                GlassIntensity.OFF
+            } else if (prefs.contains(KEY_LEGACY_LIQUID_GLASS)) {
+                if (prefs.getBoolean(KEY_LEGACY_LIQUID_GLASS, false)) {
+                    GlassIntensity.BALANCED
+                } else {
+                    GlassIntensity.OFF
+                }
             } else {
-                GlassIntensity.BALANCED
+                Default.glassIntensity
             }
 
             val accentMode = AccentMode.fromKey(prefs.getString(KEY_ACCENT_MODE, null))
@@ -231,6 +263,7 @@ data class UiAppearance(
             val hapticsEnabled = prefs.getBoolean(KEY_HAPTICS, Default.hapticsEnabled)
 
             return UiAppearance(
+                uiStyle = uiStyle,
                 canvas = canvas,
                 accentMode = accentMode,
                 accentPreset = accentPreset,
@@ -247,6 +280,7 @@ data class UiAppearance(
         fun saveTo(prefs: SharedPreferences, value: UiAppearance) {
             val safeHex = normalizeHex(value.customAccentHex) ?: Default.customAccentHex
             prefs.edit()
+                .putString(KEY_UI_STYLE, value.uiStyle.key)
                 .putString(KEY_CANVAS, value.canvas.key)
                 .putString(KEY_ACCENT_MODE, value.accentMode.key)
                 .putString(KEY_ACCENT_PRESET, value.accentPreset.key)
@@ -360,43 +394,84 @@ data class SpdhostGlassShapes(
     val topBar: RoundedCornerShape get() = RoundedCornerShape(topBarRadius)
 
     companion object {
-        fun from(style: CornerStyle): SpdhostGlassShapes = when (style) {
-            CornerStyle.SHARP -> SpdhostGlassShapes(
-                cardRadius = 12.dp,
-                bentoRadius = 10.dp,
-                sheetRadius = 16.dp,
-                dialogRadius = 14.dp,
-                innerRadius = 8.dp,
-                buttonRadius = 8.dp,
-                iconTileRadius = 8.dp,
-                dockRadius = 14.dp,
-                topBarRadius = 12.dp,
-                chipShape = RoundedCornerShape(8.dp),
-            )
-            CornerStyle.BALANCED -> SpdhostGlassShapes(
-                cardRadius = 22.dp,
-                bentoRadius = 18.dp,
-                sheetRadius = 26.dp,
-                dialogRadius = 24.dp,
-                innerRadius = 14.dp,
-                buttonRadius = 14.dp,
-                iconTileRadius = 12.dp,
-                dockRadius = 28.dp,
-                topBarRadius = 20.dp,
-                chipShape = CircleShape,
-            )
-            CornerStyle.PILL -> SpdhostGlassShapes(
-                cardRadius = 28.dp,
-                bentoRadius = 24.dp,
-                sheetRadius = 32.dp,
-                dialogRadius = 28.dp,
-                innerRadius = 20.dp,
-                buttonRadius = 24.dp,
-                iconTileRadius = 16.dp,
-                dockRadius = 34.dp,
-                topBarRadius = 26.dp,
-                chipShape = CircleShape,
-            )
+        fun from(style: CornerStyle, uiStyle: UiStyle = UiStyle.EXPRESSIVE): SpdhostGlassShapes = when (uiStyle) {
+            UiStyle.MINIMAL_OBSIDIAN -> when (style) {
+                CornerStyle.SHARP -> SpdhostGlassShapes(
+                    cardRadius = 14.dp,
+                    bentoRadius = 12.dp,
+                    sheetRadius = 18.dp,
+                    dialogRadius = 16.dp,
+                    innerRadius = 10.dp,
+                    buttonRadius = 12.dp,
+                    iconTileRadius = 10.dp,
+                    dockRadius = 24.dp,
+                    topBarRadius = 14.dp,
+                    chipShape = CircleShape,
+                )
+                CornerStyle.BALANCED -> SpdhostGlassShapes(
+                    cardRadius = 20.dp,
+                    bentoRadius = 16.dp,
+                    sheetRadius = 24.dp,
+                    dialogRadius = 20.dp,
+                    innerRadius = 14.dp,
+                    buttonRadius = 24.dp,
+                    iconTileRadius = 12.dp,
+                    dockRadius = 28.dp,
+                    topBarRadius = 18.dp,
+                    chipShape = CircleShape,
+                )
+                CornerStyle.PILL -> SpdhostGlassShapes(
+                    cardRadius = 24.dp,
+                    bentoRadius = 20.dp,
+                    sheetRadius = 28.dp,
+                    dialogRadius = 24.dp,
+                    innerRadius = 18.dp,
+                    buttonRadius = 28.dp,
+                    iconTileRadius = 14.dp,
+                    dockRadius = 32.dp,
+                    topBarRadius = 22.dp,
+                    chipShape = CircleShape,
+                )
+            }
+
+            UiStyle.EXPRESSIVE -> when (style) {
+                CornerStyle.SHARP -> SpdhostGlassShapes(
+                    cardRadius = 16.dp,
+                    bentoRadius = 14.dp,
+                    sheetRadius = 20.dp,
+                    dialogRadius = 18.dp,
+                    innerRadius = 12.dp,
+                    buttonRadius = 14.dp,
+                    iconTileRadius = 12.dp,
+                    dockRadius = 24.dp,
+                    topBarRadius = 16.dp,
+                    chipShape = RoundedCornerShape(12.dp),
+                )
+                CornerStyle.BALANCED -> SpdhostGlassShapes(
+                    cardRadius = 26.dp,
+                    bentoRadius = 24.dp,
+                    sheetRadius = 28.dp,
+                    dialogRadius = 26.dp,
+                    innerRadius = 18.dp,
+                    buttonRadius = 28.dp,
+                    iconTileRadius = 16.dp,
+                    dockRadius = 32.dp,
+                    topBarRadius = 22.dp,
+                    chipShape = CircleShape,
+                )
+                CornerStyle.PILL -> SpdhostGlassShapes(
+                    cardRadius = 28.dp,
+                    bentoRadius = 26.dp,
+                    sheetRadius = 32.dp,
+                    dialogRadius = 28.dp,
+                    innerRadius = 22.dp,
+                    buttonRadius = 32.dp,
+                    iconTileRadius = 18.dp,
+                    dockRadius = 36.dp,
+                    topBarRadius = 26.dp,
+                    chipShape = CircleShape,
+                )
+            }
         }
     }
 }
@@ -422,29 +497,29 @@ data class SpdhostDensityMetrics(
                 cardPadding = 12.dp,
                 cardSpacing = 8.dp,
                 sectionGap = 10.dp,
-                tilePadding = 11.dp,
-                tileMinHeight = 92.dp,
-                buttonHorizontalPadding = 13.dp,
-                buttonVerticalPadding = 8.dp,
-                buttonMinHeight = 38.dp,
-                chipHorizontalPadding = 10.dp,
-                chipVerticalPadding = 5.dp,
-                bannerHorizontalPadding = 10.dp,
-                bannerVerticalPadding = 8.dp,
+                tilePadding = 12.dp,
+                tileMinHeight = 88.dp,
+                buttonHorizontalPadding = 14.dp,
+                buttonVerticalPadding = 9.dp,
+                buttonMinHeight = 40.dp,
+                chipHorizontalPadding = 12.dp,
+                chipVerticalPadding = 6.dp,
+                bannerHorizontalPadding = 12.dp,
+                bannerVerticalPadding = 9.dp,
             )
             UiDensity.COMFORTABLE -> SpdhostDensityMetrics(
                 cardPadding = 16.dp,
                 cardSpacing = 10.dp,
                 sectionGap = 14.dp,
-                tilePadding = 14.dp,
-                tileMinHeight = 108.dp,
-                buttonHorizontalPadding = 16.dp,
-                buttonVerticalPadding = 11.dp,
-                buttonMinHeight = 42.dp,
-                chipHorizontalPadding = 12.dp,
-                chipVerticalPadding = 7.dp,
-                bannerHorizontalPadding = 12.dp,
-                bannerVerticalPadding = 10.dp,
+                tilePadding = 16.dp,
+                tileMinHeight = 104.dp,
+                buttonHorizontalPadding = 18.dp,
+                buttonVerticalPadding = 12.dp,
+                buttonMinHeight = 44.dp,
+                chipHorizontalPadding = 14.dp,
+                chipVerticalPadding = 8.dp,
+                bannerHorizontalPadding = 14.dp,
+                bannerVerticalPadding = 11.dp,
             )
         }
     }
