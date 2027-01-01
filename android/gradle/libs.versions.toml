@@ -13,7 +13,7 @@ robolectric = "4.18.1"
 androidxTestCore = "1.6.1"
 shizuku = "13.1.5"
 # Pinned to 6.1 (minCompileSdk=1); 6.2 sets minCompileSdk=37 while app compiles against 35.
-hiddenapibypass = "6.1"
+hiddenapibypass = "6.2"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
